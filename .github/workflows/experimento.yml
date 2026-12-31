@@ -22,4 +22,6 @@ jobs:
       - run: |
           mkdir -p "$RUNNER_TEMP/OpenDive.app/Contents/MacOS"
           cp src-tauri/target/debug/opendive "$RUNNER_TEMP/OpenDive.app/Contents/MacOS/opendive"
-          ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/OpenDive.app" "$RUNNER_TEMP/fotos"
+          ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/OpenDive.app" "$RUNNER_TEMP/fotos" || true
+          grep -h TECLADO "$RUNNER_TEMP"/fotos/*.log
+          echo "Falhas: fim"

@@ -85,8 +85,10 @@ pub unsafe fn take_keyboard(window: *mut c_void) {
 /// `window` is a live NSWindow.
 pub unsafe fn give_keyboard(window: *mut c_void) -> bool {
     let (Some(mtm), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) else { return false };
+    let app = NSApplication::sharedApplication(mtm);
+    eprintln!("TECLADO chave={} ativo={} visivel={}", window.isKeyWindow(), app.isActive(), window.isVisible());
     // With OpenDive itself in front, another app has to come forward, and ax.rs does that.
-    let had = window.isKeyWindow() && !NSApplication::sharedApplication(mtm).isActive();
+    let had = window.isKeyWindow();
     if had {
         window.orderOut(None);
         window.orderFrontRegardless();

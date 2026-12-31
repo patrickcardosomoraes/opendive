@@ -14,7 +14,7 @@ foto() { screencapture -x "$OUT/$1.png"; }
 aparencia() { osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1"; sleep 1.5; }
 certo() { echo "  certo: $1"; }
 frente() { lsappinfo info -only name "$(lsappinfo front)" | cut -d'"' -f4; }
-errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | cut -d' ' -f5- | sort -u | cut -c1-60 | paste -sd'|' - | sed 's/^/      /'; mao texts "$(pgrep -x TextEdit)" 2>/dev/null | cut -d' ' -f5- | sort -u | cut -c1-60 | head -12 | paste -sd'|' - | sed 's/^/      TextEdit: /'; }
+errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | cut -d' ' -f5- | sort -u | cut -c1-60 | paste -sd'|' - | sed 's/^/      /'; mao texts "$(pgrep -x TextEdit)" 2>/dev/null | cut -d' ' -f5- | sort -u | cut -c1-60 | head -4 | paste -sd'|' - | sed 's/^/      TextEdit: /'; }
 # acha TEXTO: x y largura altura do primeiro elemento do OpenDive que tem esse texto
 acha() { mao texts "$PID" | grep -E " AX(StaticText|Heading|Button|TextArea|RadioButton) " | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
 tem() { if [ -n "$(acha "$1")" ]; then certo "${2:-aparece} \"$1\""; else errado "não aparece \"$1\""; fi; }
@@ -77,7 +77,8 @@ for look in claro escuro; do
   tem "Escrevi" "a nota conta:"
   presas="$(mao held)"; [ -z "$presas" ] && certo "nenhuma tecla ficou presa depois do atalho" || errado "ficou presa: $presas"
   mao click "$X" "$Y"; sleep 0.6
-  mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 4; foto "$look-8-autorizacao"
+  mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 1.2; foto "$look-8-fechando"
+  sleep 2.8; foto "$look-8-autorizacao"
   tem "Agora não"; tem "Parar"; tem "$SOMA" "recolhida, continua lá:"
   vidro "$look-8-autorizacao" "Esperando você" "$look"
   read -r x y w h <<< "$(acha "Agora não")"

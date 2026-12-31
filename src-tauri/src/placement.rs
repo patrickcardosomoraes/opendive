@@ -156,15 +156,19 @@ pub async fn give_keyboard(window: WebviewWindow) {
             let gave = bar.ns_window().is_ok_and(|ns| unsafe { crate::macos::panel::give_keyboard(ns) });
             let _ = done.send(gave);
         });
-        if asked.is_err() || !wait.await.unwrap_or(false) {
+        let had = wait.await.unwrap_or(false);
+        eprintln!("TECLADO tinha={had} nosso={}", crate::macos::native::keyboard_is_ours());
+        if asked.is_err() || !had && !crate::macos::native::keyboard_is_ours() {
             return;
         }
         for _ in 0..25 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             if !crate::macos::native::keyboard_is_ours() {
+                eprintln!("TECLADO passou");
                 return;
             }
         }
+        eprintln!("TECLADO ficou");
     }
     #[cfg(not(target_os = "macos"))]
     let _ = window;
