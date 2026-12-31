@@ -24,6 +24,7 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
   mode: 'copilot',
   globalShortcut: 'CommandOrControl+Shift+Space',
   voiceLanguage: 'pt-BR',
+  jev: { enabled: false, hasApiKey: false },
   providers: [
     {
       id: 'claude-code-sub',
@@ -195,13 +196,20 @@ export async function saveApiKey(providerId: string, apiKey: string): Promise<Ap
   if (isTauriRuntime()) {
     return invoke<AppConfig>('save_api_key', { providerId, apiKey });
   }
+  const hasApiKey = apiKey.trim().length > 0;
   previewConfig = {
     ...previewConfig,
+    jev: providerId === 'jev' ? { enabled: previewConfig.jev.enabled && hasApiKey, hasApiKey } : previewConfig.jev,
     providers: previewConfig.providers.map((p) =>
       p.id === providerId ? { ...p, hasApiKey: apiKey.trim().length > 0 } : p
     ),
   };
   return structuredClone(previewConfig);
+}
+
+/** Pergunta à TypeSafe se a chave salva vale. Só a chave é enviada. */
+export async function checkJevKey(): Promise<void> {
+  if (isTauriRuntime()) await invoke('check_jev_key');
 }
 
 export async function checkPermissions(): Promise<PermissionStatus> {

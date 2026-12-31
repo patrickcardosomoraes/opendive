@@ -337,6 +337,33 @@ describe('ajustes', () => {
     expect(saved).toMatchObject({ model: 'gpt-6.1-terra', fastModel: 'gpt-6-luna' });
   });
 
+  it('o Jev só liga com uma chave, e a chave não fica na tela', async () => {
+    const user = await open('IA');
+    const onOff = screen.getByRole('switch', { name: 'Deixar o Jev escolher o próximo botão' });
+    expect(onOff).not.toBeChecked();
+    expect(onOff).toBeDisabled();
+
+    const check = vi.spyOn(bridge, 'checkJevKey').mockRejectedValueOnce('O Jev não aceitou esta chave.');
+    const field = screen.getByLabelText('Chave do Jev');
+    const form = within(field.closest('form')!);
+    await user.type(field, 'chave-errada');
+    await user.click(form.getByRole('button', { name: 'Salvar chave' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('não aceitou esta chave');
+    expect(field).toHaveValue('');
+
+    await user.type(field, 'chave-certa');
+    await user.click(form.getByRole('button', { name: 'Salvar chave' }));
+    expect(await screen.findByText(/A chave funciona/)).toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(onOff).not.toBeChecked();
+    await user.click(onOff);
+    expect(onOff).toBeChecked();
+
+    await user.click(form.getByRole('button', { name: 'Remover' }));
+    await waitFor(() => expect(onOff).toBeDisabled());
+    expect(onOff).not.toBeChecked();
+  });
+
   it('aceita um modelo que não está na lista, e Esc desiste', async () => {
     const user = await open('IA');
     await user.click(screen.getByRole('button', { name: 'Configurar ChatGPT, Sua assinatura Plus ou Pro' }));

@@ -21,7 +21,8 @@ pub enum Proof {
     /// A document has this text.
     Written(String),
     /// Still to do: close the document in front and answer the panel that asks about saving.
-    CloseUnsaved,
+    /// With a name, only while that is the document in front.
+    CloseUnsaved { named: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -170,11 +171,15 @@ fn new_document(goal: &str) -> Option<Shortcut> {
 }
 
 fn close_unsaved(goal: &str, conversation: &[Turn]) -> Option<Shortcut> {
+    // "Feche sem salvar o documento X" says the same as "feche o documento X sem salvar".
+    let goal = pattern!(r"(?i)^(fech(?:e|a|ar))\s+sem\s+salvar\s+(.+?)[.!]?$").replace(goal.trim(), "$1 $2 sem salvar");
     let found = pattern!(concat!(
         r"(?i)^fech(?:e|a|ar)\s+(?:(?:o|a|esse|essa|este|esta)\s+(?:documento|arquivo|janela)(?:\s+(?:novo|nova|de\s+teste|em\s+branco))?",
-        r"(?:\s+(?:que\s+está\s+)?abert[oa])?\s+)?(?:(?:n|d)?o\s+(editor\s+de\s+texto|textedit)\s+)?sem\s+salvar[.!]?$"
+        r#"(?:\s+(?:que\s+está\s+)?abert[oa])?\s+(?:["“'‘]?([^"“”'‘’]{1,60}?)["”'’]?\s+)??)?"#,
+        r"(?:(?:n|d)?o\s+(editor\s+de\s+texto|textedit)\s+)?sem\s+salvar[.!]?$"
     ))
-    .captures(goal.trim())?;
+    .captures(&goal)?;
+    let named = found.get(1).map(|name| name.as_str().trim().to_string());
     // Without the name of the app, it is the last one that the person asked to open or write in.
     // Questions in between do not change that, and the yes that comes later names the document.
     let last_app = conversation
@@ -185,7 +190,7 @@ fn close_unsaved(goal: &str, conversation: &[Turn]) -> Option<Shortcut> {
         .map(|t| t.text.trim().to_lowercase())
         .find(|text| ["abr", "escrev"].iter().any(|verb| text.starts_with(verb)))
         .unwrap_or_default();
-    if found.get(1).is_none() && !last_app.contains("editor de texto") && !last_app.contains("textedit") {
+    if found.get(2).is_none() && !last_app.contains("editor de texto") && !last_app.contains("textedit") {
         return None;
     }
     Some(Shortcut {
@@ -196,7 +201,7 @@ fn close_unsaved(goal: &str, conversation: &[Turn]) -> Option<Shortcut> {
             done: true,
             ..Default::default()
         },
-        proof: Proof::CloseUnsaved,
+        proof: Proof::CloseUnsaved { named },
     })
 }
 
@@ -228,9 +233,32 @@ impl Proof {
                 let start: String = bare(text).chars().take(100).collect();
                 texts(&["AXTextArea", "AXTextField"]).any(|t| t.starts_with(&start))
             }
-            Proof::CloseUnsaved => false,
+            Proof::CloseUnsaved { .. } => false,
         }
     }
+}
+
+/// "sem titulo.txt" for "Sem Título": the way a person says the name of a document.
+pub fn is_same_document(said: &str, title: &str) -> bool {
+    let plain = |t: &str| {
+        let t = t.trim().to_lowercase();
+        let t = t.trim_end_matches(".txt").trim_end_matches(".rtf");
+        t.chars()
+            .filter(|c| c.is_alphanumeric())
+            .map(|c| match c {
+                'á' | 'à' | 'â' | 'ã' => 'a',
+                'é' | 'ê' => 'e',
+                'í' => 'i',
+                'ó' | 'ô' | 'õ' => 'o',
+                'ú' => 'u',
+                'ç' => 'c',
+                other => other,
+            })
+            .collect::<String>()
+    };
+    let untitled = |t: &str| ["semtitulo", "untitled"].contains(&t);
+    let (said, title) = (plain(said), plain(title));
+    !said.is_empty() && (said == title || untitled(&said) && untitled(&title))
 }
 
 pub fn discards(label: &str) -> bool {
@@ -269,7 +297,8 @@ pub fn object_on_screen(screen: &ScreenContext) -> Option<String> {
     if let Some(asked) = question_on_screen(screen) {
         return pattern!(r#"[“"«]\s*([^”"»]+?)\s*[”"»]"#).captures(&asked).map(|found| found[1].to_string());
     }
-    let title = pattern!(r"(?i)\s+[—–-]\s+(?:editad[oa]|edited)$").replace(screen.window_title.trim(), "").to_string();
+    let title = crate::truth::without_browser(&screen.window_title);
+    let title = pattern!(r"(?i)\s+[—–-]\s+(?:editad[oa]|edited)$").replace(&title, "").to_string();
     (!title.is_empty() && !title.eq_ignore_ascii_case(&screen.active_app)).then_some(title)
 }
 
@@ -327,6 +356,19 @@ mod tests {
         let said = |text: &str| vec![Turn { from_user: true, text: text.into() }];
         assert!(shortcut("Feche esse documento de teste no Editor de Texto sem salvar", &[]).is_some());
         assert!(shortcut("Feche sem salvar", &said("Abra o Editor de Texto e escreva: Oi")).is_some());
+        // Real case, Dec 31: with the name of the document it went to the AI, twice, and took 15 s.
+        let named = |goal: &str| match shortcut(goal, &[]).expect(goal).proof {
+            Proof::CloseUnsaved { named } => named,
+            _ => None,
+        };
+        for goal in [
+            "Feche o documento Sem Título do Editor de Texto sem salvar",
+            "feche o documento “Sem Título” no editor de texto sem salvar.",
+            "Feche sem salvar o documento Sem Título do Editor de Texto",
+        ] {
+            assert_eq!(named(goal).as_deref(), Some("Sem Título"), "{goal}");
+        }
+        assert_eq!(named("Feche o documento aberto do Editor de Texto sem salvar"), None);
         assert!(shortcut("Feche sem salvar", &said("Abra o Pages")).is_none());
         let mut talk = said("Abra o Editor de Texto e escreva: Oi");
         talk.extend(said("Qual a previsão do tempo para Campinas?"));
@@ -336,7 +378,11 @@ mod tests {
         talk.extend(said("Abra o Pages"));
         assert!(shortcut("Feche o documento sem salvar", &talk).is_none());
         assert!(shortcut("Feche sem salvar", &[]).is_none());
-        assert!(shortcut("Feche o documento contrato no Editor de Texto sem salvar", &[]).is_none());
+        // Closed only while that is the document in front.
+        assert_eq!(named("Feche o documento contrato no Editor de Texto sem salvar").as_deref(), Some("contrato"));
+        assert!(is_same_document("sem titulo", "Sem Título") && is_same_document("Contrato", "contrato.txt"));
+        assert!(is_same_document("Sem Título", "Untitled"));
+        assert!(!is_same_document("contrato", "Sem Título") && !is_same_document("contrato", "contrato 2"));
     }
 
     #[test]

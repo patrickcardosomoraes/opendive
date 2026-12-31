@@ -3,7 +3,8 @@ import { aiCopy, aiReadiness } from '../../lib/ai';
 import { listModels } from '../../lib/tauriBridge';
 import type { AppConfig, AuthMethod, CliBridgeStatus, ModelList, ProviderProfile } from '../../types/opendive';
 import { ModelPicker } from './ModelPicker';
-import { SettingRow } from './parts';
+import { JevSettings } from './JevSettings';
+import { KeyField, SettingRow } from './parts';
 
 interface AiSettingsProps {
   config: AppConfig;
@@ -75,6 +76,8 @@ export function AiSettings({ config, clis, onRefreshClis, onSave, onSaveKey }: A
           </select>
         </SettingRow>
       </div>
+
+      <JevSettings config={config} onSave={onSave} onSaveKey={onSaveKey} />
     </>
   );
 }
@@ -92,7 +95,6 @@ interface AiRowProps {
 function AiRow(props: AiRowProps) {
   const { provider, clis, active } = props;
   const [open, setOpen] = useState(false);
-  const [key, setKey] = useState('');
   const copy = aiCopy(provider);
   const readiness = aiReadiness(provider, clis);
   const cli = clis.find((c) => c.providerId === provider.id);
@@ -147,36 +149,7 @@ function AiRow(props: AiRowProps) {
             </>
           )}
           {provider.authMethod === 'api_key' && (
-            <form
-              className="field"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!key.trim()) return;
-                await props.onSaveKey(key.trim());
-                setKey('');
-              }}
-            >
-              <label htmlFor={`key-${provider.id}`}>Chave de API</label>
-              <div className="field-row">
-                <input
-                  id={`key-${provider.id}`}
-                  type="password"
-                  autoComplete="off"
-                  placeholder={provider.hasApiKey ? 'Salva. Cole outra para trocar' : 'Cole a chave aqui'}
-                  value={key}
-                  onChange={(e) => setKey(e.target.value)}
-                />
-                <button type="submit" className="btn btn-small" disabled={!key.trim()}>
-                  Salvar chave
-                </button>
-                {provider.hasApiKey && (
-                  <button type="button" className="link" onClick={() => void props.onSaveKey('')}>
-                    Remover
-                  </button>
-                )}
-              </div>
-              <small>Fica guardada nas Chaves do macOS.</small>
-            </form>
+            <KeyField id={provider.id} label="Chave de API" hasKey={provider.hasApiKey} onSaveKey={props.onSaveKey} />
           )}
           {provider.authMethod === 'local_server' && (
             <SavedField

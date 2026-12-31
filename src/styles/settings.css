@@ -406,3 +406,9 @@ select {
   gap: 10px;
   min-height: 32px;
 }
+
+/* O aviso de privacidade não gruda na linha da chave. */
+.field + .models-note,
+.models-note + .models-note {
+  margin-top: 12px;
+}

@@ -44,6 +44,7 @@ pub struct AppState {
     pub conversation: Arc<Mutex<Vec<models::Turn>>>,
     pub steering: Steering,
     pub claude: ClaudePool,
+    pub jev: Arc<providers::jev::Jev>,
     pub config_store: ConfigStore,
     pub platform: Arc<dyn PlatformController>,
     pub audit: AuditLogger,
@@ -102,7 +103,7 @@ impl AppState {
     fn runtime(&self, mac: Arc<dyn PlatformController>) -> AgentRuntime {
         AgentRuntime::new(
             mac,
-            Arc::new(MultiLlmRouter::new(self.config_store.clone(), self.claude.clone())),
+            Arc::new(MultiLlmRouter::new(self.config_store.clone(), self.claude.clone(), self.jev.clone())),
             self.audit.clone(),
             self.kill_switch.clone(),
             self.pending_approvals.clone(),
@@ -142,6 +143,13 @@ async fn save_api_key(
 ) -> Result<AppConfig, String> {
     state.config_store.set_api_key(&provider_id, &api_key)?;
     Ok(state.config_store.load())
+}
+
+/// Whether the saved key of Jev works. Sends only the key.
+#[tauri::command]
+async fn check_jev_key(state: State<'_, AppState>) -> Result<(), String> {
+    let key = state.config_store.get_api_key(providers::jev::KEY).ok_or("Cole a chave do Jev primeiro.")?;
+    state.jev.check_key(&key).await
 }
 
 #[tauri::command]
@@ -401,7 +409,7 @@ async fn start_agent_task(
     let steering = state.steering.clone();
     steering.clear();
     let platform = state.mac_behind_bar(&app);
-    let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone()));
+    let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone(), state.jev.clone()));
     let audit = state.audit.clone();
     let kill_switch = state.kill_switch.clone();
     let approvals = state.pending_approvals.clone();
@@ -596,6 +604,7 @@ pub fn run() {
         conversation: Arc::new(Mutex::new(Vec::new())),
         steering: Steering::default(),
         claude: ClaudePool::default(),
+        jev: Arc::new(providers::jev::Jev::new(Default::default())),
         config_store,
         platform,
         audit,
@@ -663,6 +672,7 @@ pub fn run() {
             get_config,
             save_config,
             save_api_key,
+            check_jev_key,
             check_permissions,
             reopen_app,
             install_app,

@@ -123,7 +123,7 @@ mao type "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive
 for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Escrevi")" ] && break; done
 foto "palco-1-escreveu"; tem "Escrevi" "escreveu (volta $t):"
 mao click "$X" "$Y"; sleep 0.8; segue TextEdit "barra aberta"
-mao type "Feche o documento sem salvar"; sleep 0.3; mao key 36
+mao type "Feche o documento Sem Título do Editor de Texto sem salvar"; sleep 0.3; mao key 36
 for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Agora não")" ] && break; done
 foto "palco-2-autorizacao"; echo "  cartão na volta $t"
 aperta "Clicar"; sleep 3; foto "palco-3-fechou"

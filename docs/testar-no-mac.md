@@ -66,6 +66,7 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 | 10 | Abra o app Senhas e peça "o que tem nesta tela?" | Ele diz que não olhou por privacidade |
 | 11 | Arraste a barrinha aos quatro cantos, com notas na tela. Abra os Ajustes e volte | Ela chega ao alto e aos cantos, inteira, as notas abrem para o lado livre, e ela volta para onde você deixou |
 | 11b | Feche uma nota do meio no × | Só ela some |
+| 11c | Com o Jev ligado: "abra os Ajustes do Sistema e entre em Geral, Sobre" | Ele chega lá. O **Histórico** diz "escolhido pelo Jev" nos passos dele |
 | 12 | Ajustes, **Histórico** | Cada passo mostra quantos segundos levou |
 
 ### Ensinar uma vez e repetir
