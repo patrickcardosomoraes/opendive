@@ -138,6 +138,14 @@ export function Chat({ chat, hasMarks, onDecision, onClearMarks, onFix }: ChatPr
                   live={isActive(status) && i === blocks.length - 1}
                 />
               );
+            case 'answer':
+              return (
+                <div key={block.id} className="answer">
+                  <strong data-text>{block.answer.headline}</strong>
+                  {block.answer.detail && <p data-text>{block.answer.detail}</p>}
+                  {block.answer.source && <small data-text>Fonte: {block.answer.source}</small>}
+                </div>
+              );
             case 'notice':
               return (
                 <p key={block.id} className="chat-notice">

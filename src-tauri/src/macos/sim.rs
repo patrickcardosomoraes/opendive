@@ -32,7 +32,10 @@ impl SimulatedMacController {
             background_window: Mutex::new(None),
             screenshots: Mutex::new(0),
             executed_log: Mutex::new(Vec::new()),
-            pages: Mutex::default(),
+            // A page to read, to see the screens of an answer without a Mac.
+            pages: Mutex::new(
+                std::env::var("OPENDIVE_SIM_PAGE").map(|text| WebPage { text, loading: false }).into_iter().collect(),
+            ),
         }
     }
 

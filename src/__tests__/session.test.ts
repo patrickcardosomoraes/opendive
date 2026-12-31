@@ -45,9 +45,29 @@ const request = (action: AgentAction): ApprovalRequest => ({
   action,
 });
 const lines = (c: Conversation) =>
-  c.items.map((i) => (i.kind === 'step' ? `passo ${i.state}` : `${i.kind}: ${i.text}`));
+  c.items.map((i) => {
+    if (i.kind === 'step') return `passo ${i.state}`;
+    return i.kind === 'answer' ? `resposta: ${i.answer.headline}` : `${i.kind}: ${i.text}`;
+  });
 
 describe('conversa', () => {
+  it('tira a frase que o motor retirou e mostra a resposta em destaque', () => {
+    const chat = [
+      { kind: 'started', session_id: 's', goal: 'Vai chover?', mode: 'copilot', provider_name: 'x' },
+      { kind: 'saying', turn: 1, text: 'Abri a busca.' },
+      { kind: 'saying', turn: 1, text: '' },
+      { kind: 'saying', turn: 2, text: 'Deve chover.' },
+      {
+        kind: 'completed',
+        summary: 'Deve chover.',
+        steps: 1,
+        answer: { headline: '70% de chance', detail: 'Domingo 3/1', source: 'Google Clima' },
+      },
+    ].reduce((c, ev) => conversationReducer(c, ev as never), EMPTY_CONVERSATION);
+    expect(lines(chat)).toEqual(['person: Vai chover?', 'say: Deve chover.', 'resposta: 70% de chance']);
+    expect(chat.status).toBe('done');
+  });
+
   it('junta pedido, fala, passo e resposta, na ordem', () => {
     const end = run(
       { kind: 'person_said', text: 'Organizar a Mesa' },

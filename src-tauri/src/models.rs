@@ -138,19 +138,28 @@ fn yes() -> bool {
     true
 }
 
-const MODELS_VERSION: u32 = 1;
+const MODELS_VERSION: u32 = 2;
 
-/// Standard models of older versions that stopped answering or were replaced: provider, before, now.
-const REPLACED_MODELS: [(&str, &str, &str); 9] = [
-    ("codex-sub", "gpt-5.4", "gpt-6.1-terra"),
-    ("codex-sub", "gpt-5.4-mini", "gpt-6-luna"),
-    ("gemini-sub", "gemini-2.5-flash", "gemini-3-flash-preview"),
-    ("gemini-api", "gemini-2.5-flash", "gemini-3.5-flash-lite"),
-    ("anthropic-api", "claude-sonnet-4-5-20250929", "claude-sonnet-5-6"),
-    ("anthropic-api", "claude-haiku-4-5-20251001", "claude-haiku-5-5"),
-    ("openai-api", "gpt-4o", "gpt-6.1-terra"),
-    ("openai-api", "gpt-4o-mini", "gpt-6-luna"),
-    ("openrouter-api", "anthropic/claude-sonnet-4", "anthropic/claude-sonnet-5.6"),
+/// The standard pairs (main, fast) of older versions, by provider, and never what the person typed.
+const OLD_STANDARDS: [(&str, &str, Option<&str>); 12] = [
+    ("claude-code-sub", "sonnet", Some("haiku")),
+    ("codex-sub", "gpt-5.4", Some("gpt-5.4-mini")),
+    ("codex-sub", "gpt-6.1-terra", Some("gpt-6-luna")),
+    ("gemini-sub", "gemini-2.5-pro", Some("gemini-2.5-flash")),
+    ("gemini-api", "gemini-2.5-flash", Some("gemini-2.5-flash")),
+    ("gemini-api", "gemini-3.5-flash-lite", Some("gemini-3.5-flash-lite")),
+    ("anthropic-api", "claude-sonnet-4-5-20250929", Some("claude-haiku-4-5-20251001")),
+    ("anthropic-api", "claude-sonnet-5-6", Some("claude-haiku-5-5")),
+    ("openai-api", "gpt-4o", Some("gpt-4o-mini")),
+    ("openai-api", "gpt-6.1-terra", Some("gpt-6-luna")),
+    ("openrouter-api", "anthropic/claude-sonnet-4", Some("google/gemini-2.5-flash")),
+    ("openrouter-api", "anthropic/claude-sonnet-5.6", None),
+];
+
+/// These stopped answering: they change even in a pair that the person mixed.
+const RETIRED: [&str; 8] = [
+    "gpt-5.4", "gpt-5.4-mini", "gpt-4o", "gpt-4o-mini", "gemini-2.5-flash", "claude-sonnet-4-5-20250929",
+    "claude-haiku-4-5-20251001", "anthropic/claude-sonnet-4",
 ];
 
 impl AppConfig {
@@ -160,17 +169,21 @@ impl AppConfig {
         if self.models_version >= MODELS_VERSION {
             return;
         }
+        let standards = default_providers();
         for profile in &mut self.providers {
-            for (id, before, now) in REPLACED_MODELS {
-                if profile.id != id {
-                    continue;
-                }
-                if profile.model == before {
-                    profile.model = now.to_string();
-                }
-                if profile.fast_model.as_deref() == Some(before) {
-                    profile.fast_model = Some(now.to_string());
-                }
+            let Some(standard) = standards.iter().find(|p| p.id == profile.id) else { continue };
+            let is_standard = OLD_STANDARDS
+                .iter()
+                .any(|(id, main, fast)| profile.id == *id && profile.model == *main && profile.fast_model.as_deref() == *fast);
+            if is_standard {
+                profile.model = standard.model.clone();
+                profile.fast_model = standard.fast_model.clone();
+            }
+            if RETIRED.contains(&profile.model.as_str()) {
+                profile.model = standard.model.clone();
+            }
+            if profile.fast_model.as_deref().is_some_and(|m| RETIRED.contains(&m)) {
+                profile.fast_model = standard.fast_model.clone();
             }
             if !self.smart_routing_enabled {
                 profile.fast_model = None;
@@ -204,8 +217,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "Claude Pro / Max (Claude Code CLI)".to_string(),
             kind: ProviderKind::ClaudeCodeCli,
             auth_method: AuthMethod::SubscriptionCli,
-            model: "sonnet".to_string(),
-            fast_model: Some("haiku".to_string()),
+            model: "opus".to_string(),
+            fast_model: Some("sonnet".to_string()),
             base_url: None,
             cli_binary: Some("claude".to_string()),
             enabled: true,
@@ -218,8 +231,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "ChatGPT Plus / Pro (Codex CLI)".to_string(),
             kind: ProviderKind::CodexCli,
             auth_method: AuthMethod::SubscriptionCli,
-            model: "gpt-6.1-terra".to_string(),
-            fast_model: Some("gpt-6-luna".to_string()),
+            model: "gpt-6.2-sol".to_string(),
+            fast_model: None,
             base_url: None,
             cli_binary: Some("codex".to_string()),
             enabled: true,
@@ -246,8 +259,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "Google Gemini API (BYOK)".to_string(),
             kind: ProviderKind::GeminiApi,
             auth_method: AuthMethod::ApiKey,
-            model: "gemini-3.5-flash-lite".to_string(),
-            fast_model: Some("gemini-3.5-flash-lite".to_string()),
+            model: "gemini-helium".to_string(),
+            fast_model: None,
             base_url: Some("https://generativelanguage.googleapis.com/v1beta".to_string()),
             cli_binary: None,
             enabled: true,
@@ -260,8 +273,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "Anthropic Claude API (BYOK)".to_string(),
             kind: ProviderKind::AnthropicApi,
             auth_method: AuthMethod::ApiKey,
-            model: "claude-sonnet-5-6".to_string(),
-            fast_model: Some("claude-haiku-5-5".to_string()),
+            model: "claude-opus-5-6".to_string(),
+            fast_model: Some("claude-sonnet-5-6".to_string()),
             base_url: Some("https://api.anthropic.com/v1/messages".to_string()),
             cli_binary: None,
             enabled: true,
@@ -274,8 +287,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "OpenAI API (BYOK)".to_string(),
             kind: ProviderKind::OpenAiApi,
             auth_method: AuthMethod::ApiKey,
-            model: "gpt-6.1-terra".to_string(),
-            fast_model: Some("gpt-6-luna".to_string()),
+            model: "gpt-6.2-sol".to_string(),
+            fast_model: None,
             base_url: Some("https://api.openai.com/v1/chat/completions".to_string()),
             cli_binary: None,
             enabled: true,
@@ -377,7 +390,7 @@ pub struct WebPage {
     pub loading: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenContext {
     pub timestamp: DateTime<Utc>,
@@ -444,6 +457,7 @@ pub enum AgentAction {
     Scroll {
         x: f64,
         y: f64,
+        #[serde(default)]
         delta_x: i32,
         delta_y: i32,
     },
@@ -461,14 +475,17 @@ pub enum AgentAction {
     #[serde(rename = "run_applescript", alias = "run_apple_script")]
     RunAppleScript {
         script: String,
+        #[serde(default)]
         summary: String,
     },
     RunShell {
         command: String,
+        #[serde(default)]
         summary: String,
     },
     AnnotateOverlay {
         annotations: Vec<OverlayAnnotation>,
+        #[serde(default)]
         message: String,
     },
     ClearOverlay,
@@ -497,6 +514,16 @@ fn default_clicks() -> u32 {
     1
 }
 
+/// A short fact, shown big: "24–29 °C", "Santos, domingo 3/1 · 55% de chuva", "Google Clima".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    pub headline: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub source: String,
+}
+
 /// One answer from the model: a sentence for the person and what to do now, in order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelPlan {
@@ -506,6 +533,10 @@ pub struct ModelPlan {
     pub done: bool,
     /// The model gives up: it did not find the answer or could not do it.
     pub unsure: bool,
+    /// What the person asked to know, to show apart from the sentence.
+    pub answer: Option<Answer>,
+    /// It asked for something, but nothing that can be done.
+    pub unreadable: bool,
 }
 
 /// One line of the conversation, kept while the app is open so the next request has context.
@@ -608,6 +639,8 @@ pub enum SessionEvent {
     Completed {
         summary: String,
         steps: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answer: Option<Answer>,
     },
     Error {
         message: String,

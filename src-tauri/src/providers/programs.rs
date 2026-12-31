@@ -20,8 +20,8 @@ pub struct Program {
 /// The oldest version that takes the options used here and the current models.
 fn oldest_usable(binary: &str) -> Version {
     match binary {
-        // `--ignore-user-config` came in 0.122, and GPT-6 Luna asks for 0.155.
-        "codex" => (0, 155, 0),
+        // `--ignore-user-config` came in 0.122, and GPT-6.2 Sol asks for 0.166.
+        "codex" => (0, 166, 0),
         // `--safe-mode`
         "claude" => (2, 1, 170),
         _ => (0, 0, 0),

@@ -1,4 +1,4 @@
-import type { AgentAction, ApprovalRequest, SessionEvent } from '../types/opendive';
+import type { AgentAction, Answer, ApprovalRequest, SessionEvent } from '../types/opendive';
 
 export type SessionStatus = 'idle' | 'running' | 'approval' | 'question' | 'done' | 'stopped' | 'blocked' | 'error';
 
@@ -15,6 +15,7 @@ export interface StepItem {
 export type ChatItem =
   | { kind: 'person'; id: string; text: string; from: string | null }
   | { kind: 'say'; id: string; text: string }
+  | { kind: 'answer'; id: string; answer: Answer }
   | { kind: 'problem'; id: string; status: 'blocked' | 'error'; text: string }
   | { kind: 'notice'; id: string; text: string }
   | StepItem;
@@ -129,11 +130,14 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       }
       return { ...state, status: 'running', approval: null, items, activeApp: ev.active_app };
     }
-    case 'saying':
-      return {
-        ...state,
-        items: put(state.items, { kind: 'say', id: `${state.task}-say-${ev.turn}`, text: ev.text }),
-      };
+    case 'saying': {
+      const id = `${state.task}-say-${ev.turn}`;
+      // Vazia, o motor retirou a frase: ela não era verdade ou não deu para ler.
+      const items = ev.text
+        ? put(state.items, { kind: 'say', id, text: ev.text })
+        : state.items.filter((i) => i.id !== id);
+      return { ...state, items };
+    }
     case 'planned': {
       const next = { ...state, lastAction: ev.action };
       if (['done', 'ask_user', 'look'].includes(ev.action.type)) return next;
@@ -178,7 +182,9 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       };
     }
     case 'completed': {
-      const items = endSteps(state.items, 'done');
+      let items = endSteps(state.items, 'done');
+      if (lastSaid(items) !== ev.summary) items = [...items, { kind: 'say', id: newId, text: ev.summary }];
+      if (ev.answer) items = [...items, { kind: 'answer', id: `${newId}-a`, answer: ev.answer }];
       return {
         ...state,
         // O motor encerra a rodada quando a IA pergunta algo; para a pessoa, ainda falta responder.
@@ -187,8 +193,7 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
             ? 'question'
             : 'done',
         approval: null,
-        items:
-          lastSaid(items) === ev.summary ? items : [...items, { kind: 'say', id: newId, text: ev.summary }],
+        items,
       };
     }
     case 'stopped':
@@ -310,6 +315,8 @@ export function actionPhrase(action: AgentAction, done: boolean): string {
 
 /** O que está acontecendo enquanto não há um passo em andamento. */
 export function waitingPhrase(state: Conversation): string {
+  if (state.lastAction?.type === 'open_url' && state.items.at(-1)?.kind === 'step') return 'Lendo a página';
+  if (state.activeApp === '') return 'Pensando';
   return state.activeApp ? `Olhando o ${state.activeApp}` : 'Olhando a tela';
 }
 

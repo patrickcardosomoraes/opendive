@@ -108,7 +108,8 @@
   display: flex;
   flex-direction: column;
   gap: 9px;
-  max-height: 372px;
+  /* A janela cresce um instante depois da conversa. Até lá, --room segura a lista. */
+  max-height: min(372px, var(--room, 372px));
   padding: 9px 18px 12px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -158,6 +159,31 @@
 .turn-steps[aria-expanded='true'] {
   background: var(--surface-2);
   color: var(--ink);
+}
+.answer {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 11px 17px 12px 15px;
+  border-left: 3px solid var(--blue);
+  border-radius: 5px 16px 16px 5px;
+  background: var(--surface-2);
+}
+.answer strong {
+  display: block;
+  font-size: 23px;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  line-height: 1.22;
+  font-variant-numeric: tabular-nums;
+}
+.answer p {
+  margin-top: 3px;
+}
+.answer small {
+  display: block;
+  margin-top: 6px;
+  color: var(--ink-2);
+  font-size: 12.5px;
 }
 .chat-notice {
   color: var(--ink-2);

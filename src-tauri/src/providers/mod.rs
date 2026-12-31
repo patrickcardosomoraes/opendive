@@ -29,12 +29,33 @@ pub(crate) fn connection_error(name: &str, err: &reqwest::Error) -> String {
     }
 }
 
+const MODEL_REFUSED: &str = "não encontrou o modelo escolhido";
+
+/// The recommended models are not in every plan. When the account does not have one, the next best
+/// takes its place, only while the app is open. A model outside this list is never replaced.
+fn second_choice(model: &str) -> Option<&'static str> {
+    match model {
+        "gpt-6.2-sol" => Some("gpt-6.1-terra"),
+        "gpt-6.1-terra" => Some("gpt-6-luna"),
+        "opus" => Some("sonnet"),
+        "claude-opus-5-6" => Some("claude-sonnet-5-6"),
+        _ => None,
+    }
+}
+
+/// Models that an AI refused since the app opened, by provider.
+static REFUSED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn is_refused(profile: &ProviderProfile, model: &str) -> bool {
+    REFUSED.lock().unwrap().iter().any(|(p, m)| *p == profile.id && m == model)
+}
+
 /// Says in plain words what an HTTP refusal means and keeps the service's own reason.
 pub(crate) fn refusal(name: &str, status: u16, reason: Option<&str>) -> String {
     let what = match status {
         401 | 403 => format!("{name} não aceitou a chave de API. Confira em Ajustes, IA."),
         402 | 429 => format!("A cota de {name} acabou ou está no limite. Espere um pouco ou escolha outra IA em Ajustes."),
-        404 => format!("{name} não encontrou o modelo escolhido. Troque o modelo em Ajustes, IA."),
+        404 => format!("{name} {MODEL_REFUSED}. Troque o modelo em Ajustes, IA."),
         500..=599 => format!("{name} está com problemas agora. Tente de novo em alguns minutos."),
         _ => format!("{name} recusou o pedido."),
     };
@@ -154,7 +175,30 @@ impl MultiLlmRouter {
         request: &PlanRequest<'_>,
         on_say: &UnboundedSender<String>,
     ) -> Result<ModelPlan, String> {
-        let model = pick_model(config, profile, request.needs_main_model);
+        let mut model = pick_model(config, profile, request.needs_main_model);
+        loop {
+            let next = second_choice(model);
+            if let Some(next) = next.filter(|_| is_refused(profile, model)) {
+                model = next;
+                continue;
+            }
+            match self.ask_model(config, profile, model, request, on_say).await {
+                Err(err) if err.contains(MODEL_REFUSED) && next.is_some() => {
+                    REFUSED.lock().unwrap().push((profile.id.clone(), model.to_string()));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn ask_model(
+        &self,
+        config: &AppConfig,
+        profile: &ProviderProfile,
+        model: &str,
+        request: &PlanRequest<'_>,
+        on_say: &UnboundedSender<String>,
+    ) -> Result<ModelPlan, String> {
         let context = request.context;
         let system_prompt = prompt::build_system_prompt(config.mode, config.safety.prefer_hybrid_tools);
         let user_prompt = prompt::build_user_prompt(
@@ -280,7 +324,14 @@ impl ModelPlanner for MultiLlmRouter {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_model_refusal, refusal};
+    use super::{is_model_refusal, refusal, second_choice, MODEL_REFUSED};
+
+    #[test]
+    fn only_recommended_models_have_a_second_choice() {
+        assert!(refusal("ChatGPT", 404, None).contains(MODEL_REFUSED));
+        assert_eq!(second_choice("gpt-6.2-sol"), Some("gpt-6.1-terra"));
+        assert_eq!(second_choice("gpt-6.3-astra"), None);
+    }
 
     #[test]
     fn knows_a_refused_model_from_a_missing_login() {

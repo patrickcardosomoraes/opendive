@@ -208,28 +208,29 @@ describe('ajustes', () => {
     await user.click(screen.getByRole('button', { name: 'Configurar OpenAI, Chave de API da OpenAI' }));
     const save = vi.spyOn(bridge, 'saveConfig');
     const main = screen.getByRole('combobox', { name: 'Modelo principal' });
-    await waitFor(() => expect(main).toHaveValue('GPT-6.1 Terra'));
-    await user.click(main);
-    await user.type(main, 'sol');
-    expect(save).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ }));
-    expect(save).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(main).toHaveValue('GPT-6.2 Sol'));
+    await user.click(main);
+    await user.type(main, 'terra');
+    expect(save).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('option', { name: /GPT-6.1 Terra/ }));
+    expect(save).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(main).toHaveValue('GPT-6.1 Terra'));
+    expect(screen.getByText(/Recomendado: GPT-6.2 Sol/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('combobox', { name: 'Modelo dos passos simples' }));
-    await user.click(screen.getByRole('option', { name: 'Usar o principal em tudo' }));
+    await user.click(screen.getByRole('option', { name: /GPT-6 Luna/ }));
     const saved = save.mock.lastCall![0].providers.find((p) => p.id === 'openai-api')!;
-    expect(saved).toMatchObject({ model: 'gpt-6.2-sol', fastModel: null });
+    expect(saved).toMatchObject({ model: 'gpt-6.1-terra', fastModel: 'gpt-6-luna' });
   });
 
   it('aceita um modelo que não está na lista, e Esc desiste', async () => {
     const user = await open('IA');
     await user.click(screen.getByRole('button', { name: 'Configurar ChatGPT, Sua assinatura Plus ou Pro' }));
     const main = screen.getByRole('combobox', { name: 'Modelo principal' });
-    await waitFor(() => expect(main).toHaveValue('GPT-6.1 Terra'));
+    await waitFor(() => expect(main).toHaveValue('GPT-6.2 Sol'));
     await user.click(main);
-    await user.type(main, 'sol{Escape}');
-    expect(main).toHaveValue('GPT-6.1 Terra');
+    await user.type(main, 'terra{Escape}');
+    expect(main).toHaveValue('GPT-6.2 Sol');
 
     await user.click(main);
     await user.type(main, 'modelo-novo{Enter}');

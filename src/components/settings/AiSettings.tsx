@@ -238,6 +238,7 @@ function Models({ provider, programVersion, outdated, onChange }: ModelsProps) {
         detail="Assume os passos difíceis e o que não deu certo de primeira."
         value={provider.model}
         models={models}
+        recommended={list?.recommended?.main}
         onPick={(model) => model && onChange({ model })}
       />
       <ModelPicker
@@ -247,6 +248,7 @@ function Models({ provider, programVersion, outdated, onChange }: ModelsProps) {
         value={provider.fastModel || null}
         models={models}
         emptyLabel="Usar o principal em tudo"
+        recommended={list?.recommended?.fast}
         onPick={(fastModel) => onChange({ fastModel })}
       />
       <p className="models-note" role="status">

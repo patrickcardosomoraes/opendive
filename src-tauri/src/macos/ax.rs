@@ -255,7 +255,9 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         AXUIElementSetMessagingTimeout(everything.0.as_CFTypeRef(), 0.4);
         AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4);
     }
-    if CHROMIUM.iter().any(|id| bundle_id.starts_with(id)) {
+    if max_elements == 0 {
+        // Only which app and window are in front.
+    } else if CHROMIUM.iter().any(|id| bundle_id.starts_with(id)) {
         app.turn_on("AXEnhancedUserInterface");
     } else {
         // Apps made with Electron. The others ignore it.
@@ -273,7 +275,8 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         .or_else(|| windows.iter().find(|w| w.pid == pid).map(|w| w.window.title.clone()))
         .unwrap_or_default();
 
-    let (elements, page) = window.map(|w| read_window(w, max_elements)).unwrap_or_default();
+    let (elements, page) =
+        window.filter(|_| max_elements > 0).map(|w| read_window(w, max_elements)).unwrap_or_default();
     Ok(Inspection {
         active_app,
         bundle_id,

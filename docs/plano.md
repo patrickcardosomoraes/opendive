@@ -2,6 +2,19 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.4.0
+
+Veio da comparação com o Skydive no Mac, em 31/12/2026.
+
+- Não diz que fez algo sem um passo executado. Se a IA afirmar isso, o app manda refazer e, se ela insistir, conta a verdade.
+- Resposta fora do formato: tenta de novo sozinho, com o modelo principal. Na segunda vez, aproveita o texto em vez de parar.
+- Pergunta termina com a resposta. "Abri a busca" não vale como resposta.
+- Previsão do tempo, chuva e cotação abrem a busca na hora, com a data completa, sem gastar uma resposta da IA e sem ler antes a janela da frente.
+- O dado pedido aparece em destaque, com a fonte. Os números só vão para o destaque se estiverem na página ou se a IA tiver visto a imagem da tela.
+- Abrir um app ou uma página nunca segura a tarefa por mais de 6 segundos.
+- Modelos recomendados em cada IA, com a comparação em [modelos.md](modelos.md).
+- O topo da barra não fica mais cortado enquanto a conversa cresce.
+
 ## Pronto na 1.3.2
 
 - Depois de abrir uma página, espera a página nova carregar antes de olhar. Antes ele podia ler a aba antiga.

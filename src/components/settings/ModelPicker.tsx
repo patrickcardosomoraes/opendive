@@ -9,12 +9,14 @@ interface ModelPickerProps {
   models: ModelOption[];
   /** Texto da opção que deixa o campo vazio. Sem ele, um modelo é obrigatório. */
   emptyLabel?: string;
+  /** O sugerido pelo OpenDive. `null` sugere a opção vazia, e sem valor nada é sugerido. */
+  recommended?: string | null;
   onPick: (model: string | null) => void;
 }
 
 /** Lista com busca. O que a pessoa digitar e não estiver na lista também pode ser usado. */
 export function ModelPicker(props: ModelPickerProps) {
-  const { id, value, models, emptyLabel } = props;
+  const { id, value, models, emptyLabel, recommended } = props;
   // `null` é a lista fechada. Vazio é a lista aberta, ainda sem busca.
   const [search, setSearch] = useState<string | null>(null);
   const [marked, setMarked] = useState(0);
@@ -31,6 +33,9 @@ export function ModelPicker(props: ModelPickerProps) {
     options.push({ model: typed, name: `Usar “${typed}”`, note: 'digitado por você' });
   }
 
+  // Só o que está na lista: o plano da pessoa pode não ter o sugerido.
+  const suggestion =
+    recommended === null ? emptyLabel : models.find((m) => m.id === recommended)?.name;
   const current = models.find((m) => m.id === value)?.name ?? value ?? emptyLabel ?? '';
 
   useEffect(() => {
@@ -108,14 +113,20 @@ export function ModelPicker(props: ModelPickerProps) {
                   pick(option.model);
                 }}
               >
-                <span>{option.name}</span>
+                <span>
+                  {option.name}
+                  {option.model === recommended && !typed && <em>recomendado</em>}
+                </span>
                 {option.note && <small>{option.note}</small>}
               </li>
             ))}
           </ul>
         )}
       </div>
-      <small id={`${id}-detail`}>{props.detail}</small>
+      <small id={`${id}-detail`}>
+        {props.detail}
+        {suggestion && recommended !== value && ` Recomendado: ${suggestion}.`}
+      </small>
     </div>
   );
 }

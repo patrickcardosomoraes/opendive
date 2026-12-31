@@ -52,6 +52,7 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 | --- | --- | --- |
 | 1 | Aperte ⌘⇧Espaço em qualquer app | A barra aparece |
 | 2 | **Fazer comigo:** "abra o Safari e pesquise a previsão do tempo" | A busca abre quase na hora, sem pedir autorização |
+| 2b | "qual a previsão do tempo pra Santos no domingo?" | A resposta vem em destaque, com temperatura, dia e fonte |
 | 3 | Na mesma conversa: "e a de amanhã em Guarulhos?" | Ele entende que você ainda fala do tempo |
 | 4 | **Mostrar:** "onde eu mudo a fonte?" | Uma marca azul no lugar certo, sem nenhum clique |
 | 5 | **Fazer comigo:** "abra a Calculadora e some 27 com 15" | A Calculadora mostra 42 |

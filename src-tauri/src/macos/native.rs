@@ -267,12 +267,7 @@ impl PlatformController for MacOsController {
                 Ok(format!("Scroll ({delta_x}, {delta_y}) em ({x:.0}, {y:.0})"))
             }
             AgentAction::OpenApp { app_name } => {
-                let status = Command::new("/usr/bin/open")
-                    .args(["-a", app_name])
-                    .status()
-                    .await
-                    .map_err(|e| format!("Falha ao abrir app {app_name}: {e}"))?;
-                if status.success() {
+                if open_with(&["-a", app_name]).await {
                     Ok(format!("Aplicativo '{app_name}' aberto/focado."))
                 } else {
                     Err(format!("Não foi possível abrir o aplicativo '{app_name}'."))
@@ -282,15 +277,12 @@ impl PlatformController for MacOsController {
                 let browser = app_name
                     .as_deref()
                     .and_then(|name| BROWSERS.iter().find(|b| b.eq_ignore_ascii_case(name)));
-                // The address goes as one argument to `open`, never through a shell.
                 if let Some(browser) = browser {
-                    let opened = Command::new("/usr/bin/open").args(["-a", browser, url]).output().await;
-                    if opened.is_ok_and(|o| o.status.success()) {
+                    if open_with(&["-a", browser, url]).await {
                         return Ok(format!("Página aberta no {browser}."));
                     }
                 }
-                let opened = Command::new("/usr/bin/open").arg(url).output().await;
-                if opened.is_ok_and(|o| o.status.success()) {
+                if open_with(&[url]).await {
                     Ok("Página aberta no navegador padrão.".to_string())
                 } else {
                     Err("Não consegui abrir esta página.".to_string())
@@ -356,6 +348,17 @@ impl PlatformController for MacOsController {
 }
 
 /// Main screen, no sound, no cursor. The full-size file only lives in a private temporary folder.
+/// The address goes as one argument to `open`, never through a shell. `open` waits for the app to
+/// start, which can take long the first time: after a while the task goes on and looks at the screen.
+async fn open_with(args: &[&str]) -> bool {
+    let mut open = Command::new("/usr/bin/open");
+    open.args(args).stdin(std::process::Stdio::null()).kill_on_drop(false);
+    match tokio::time::timeout(std::time::Duration::from_secs(6), open.output()).await {
+        Ok(done) => done.is_ok_and(|o| o.status.success()),
+        Err(_) => true,
+    }
+}
+
 async fn take_picture(max_side: u32) -> Option<Vec<u8>> {
     let file = std::env::temp_dir().join(format!("opendive-capture-{}.jpg", uuid::Uuid::new_v4()));
     let taken = Command::new("/usr/sbin/screencapture")

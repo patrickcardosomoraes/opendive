@@ -4,7 +4,7 @@
 use super::claude_session::session_args;
 use super::cli_bridges::CallDir;
 use super::programs;
-use crate::models::{ProviderKind, ProviderProfile};
+use crate::models::{default_providers, ProviderKind, ProviderProfile};
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -30,6 +30,25 @@ pub struct ModelList {
     pub live: bool,
     /// Why it did not, in words for the person.
     pub problem: Option<String>,
+    /// What this app suggests, by speed and intelligence. See docs/modelos.md.
+    pub recommended: Option<Recommended>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recommended {
+    pub main: String,
+    /// None: the main one for everything.
+    pub fast: Option<String>,
+}
+
+fn recommended(profile: &ProviderProfile) -> Option<Recommended> {
+    // Only for AIs that were compared.
+    if matches!(profile.kind, ProviderKind::GeminiCli | ProviderKind::OpenRouterApi | ProviderKind::OllamaLocal) {
+        return None;
+    }
+    let standard = default_providers().into_iter().find(|p| p.id == profile.id)?;
+    Some(Recommended { main: standard.model, fast: standard.fast_model })
 }
 
 fn option(id: &str, name: &str) -> ModelOption {
@@ -59,8 +78,9 @@ fn known(kind: ProviderKind) -> Vec<ModelOption> {
             ("gemini-2.5-flash", "Gemini 2.5 Flash"),
         ],
         ProviderKind::GeminiApi => &[
-            ("gemini-3.8-flash", "Gemini 3.8 Flash"),
-            ("gemini-3.6-flash", "Gemini 3.6 Flash"),
+            ("gemini-helium", "Gemini Helium"),
+            ("gemini-4-neon", "Gemini 4 Neon"),
+            ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
             ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
         ],
         ProviderKind::AnthropicApi => &[
@@ -88,12 +108,12 @@ pub async fn list(client: &Client, profile: &ProviderProfile, api_key: Option<St
         ProviderKind::CodexCli => from_codex(profile).await,
         // This program has no way to say which models it has.
         ProviderKind::GeminiCli => {
-            return ModelList { models: known(profile.kind), live: false, problem: None };
+            return ModelList { models: known(profile.kind), live: false, problem: None, recommended: recommended(profile) };
         }
         _ => from_web(client, profile, api_key).await,
     };
     match found {
-        Ok(models) if !models.is_empty() => ModelList { models, live: true, problem: None },
+        Ok(models) if !models.is_empty() => ModelList { models, live: true, problem: None, recommended: recommended(profile) },
         Ok(_) => ModelList {
             models: known(profile.kind),
             live: false,
@@ -101,8 +121,9 @@ pub async fn list(client: &Client, profile: &ProviderProfile, api_key: Option<St
                 ProviderKind::OllamaLocal => "Nenhum modelo instalado neste servidor.".to_string(),
                 _ => "A lista veio vazia.".to_string(),
             }),
+            recommended: recommended(profile),
         },
-        Err(problem) => ModelList { models: known(profile.kind), live: false, problem: Some(problem) },
+        Err(problem) => ModelList { models: known(profile.kind), live: false, problem: Some(problem), recommended: recommended(profile) },
     }
 }
 
@@ -316,7 +337,6 @@ fn is_openai_chat_model(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::default_providers;
 
     fn ids(models: &[ModelOption]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()

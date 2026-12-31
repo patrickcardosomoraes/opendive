@@ -5,6 +5,7 @@ pub mod macos;
 pub mod models;
 pub mod providers;
 pub mod quick;
+pub mod truth;
 pub mod safety;
 
 use agent::{AgentRuntime, ApprovalMap, Steering};

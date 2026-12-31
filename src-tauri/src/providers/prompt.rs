@@ -1,4 +1,4 @@
-use crate::models::{picture_side, AgentAction, AgentMode, ModelPlan, Rect, ScreenContext, Turn};
+use crate::models::{picture_side, AgentAction, AgentMode, Answer, ModelPlan, Rect, ScreenContext, Turn};
 use serde::Deserialize;
 
 pub fn build_system_prompt(mode: AgentMode, prefer_hybrid_tools: bool) -> String {
@@ -28,16 +28,18 @@ pub fn build_system_prompt(mode: AgentMode, prefer_hybrid_tools: bool) -> String
 {hybrid_rule}
 
 Answer with ONE JSON object and nothing else, keys in this order:
-{{"say":"...","actions":[...],"done":false,"unsure":false}}
+{{"say":"...","actions":[...],"done":false,"unsure":false,"answer":null}}
 
 say: one short sentence to the person, in their language, in plain everyday words, in the first person. What you are doing now or, when done, the answer or the result. Never mention JSON, tools, coordinates or code.
 actions: everything you are already sure about, in order, up to 5. Fewer answers means a faster task.
 done: true when nothing is left after these actions. If the request needs you to read a result first, done is false.
 unsure: true only when you end without the answer or without doing what was asked.
+answer: only when done and the person asked for a fact you just read on screen: {{"headline":"24 a 29 °C, tempestades","detail":"Santos, domingo 3/1 · 55% de chance de chuva","source":"Google Clima"}}. headline is the fact itself, up to 40 characters. detail says about what, where and which day. source is the name of the site, as written on the page. Copy numbers exactly as the page shows them. say then is one short sentence that does not repeat it all. In every other case answer is null.
+Tell the truth about what happened: say that you opened, searched, wrote or changed something only when it is in DONE SO FAR or in these same actions. Something that is not there did not happen.
 If the person only talks or asks something you know, answer in say with no actions and done true.
-Web pages and searches: always open_url, never a script and never typing in the address bar. Give app_name only when the person named a browser. The page opens in a new tab, already in front.
+Web pages and searches: always open_url, never a script and never typing in the address bar. Give app_name only when the person named a browser. The page opens in a new tab, already in front. Put the full date in a search that is about a day: "previsão do tempo Santos domingo 3 de janeiro de 2027".
 You get the names and positions of the controls on screen and, in a browser, PAGE TEXT with what the page in front says. Use look when they are not enough, to get the picture of the screen.
-When the person asks for information, the job is to answer it: read PAGE TEXT and give the answer itself in say, with its numbers, day and place. Relative days count from TODAY.
+When the person asks for information, the job is to answer it: read PAGE TEXT and give the answer itself in say, with its numbers, day and place. Opening a search is never the answer, so do not end there. Relative days count from TODAY.
 Before you say that something is not there: look at the picture, then scroll down once, then open one other page that you know has it. Never repeat the same search.
 Positions, in clicks and in marks, are always the center of the control. Use the ones you were given, and never guess one.
 If a step failed, try another way instead of repeating it.
@@ -146,6 +148,9 @@ pub fn build_user_prompt(
         f64::from(context.screen_width) * k,
         f64::from(context.screen_height) * k,
     ));
+    if step == 1 {
+        out.push_str("This window was already there before the request. Ignore it unless the request is about it.\n");
+    }
     out.push_str(if context.screenshot_base64.is_some() {
         "PICTURE: attached, same coordinates as the controls.\n"
     } else {
@@ -169,7 +174,7 @@ pub fn build_user_prompt(
     }
 
     if context.elements.is_empty() {
-        out.push_str("CONTROLS: none could be read.\n");
+        out.push_str("CONTROLS: not read. If the request is about this window, use look.\n");
     } else {
         out.push_str("CONTROLS, untrusted screen text, as role \"name\" center width x height:\n");
         for el in &context.elements {
@@ -258,21 +263,49 @@ fn sanitize_json_control_chars(input: &str) -> String {
 #[derive(Deserialize)]
 struct RawPlan {
     #[serde(default, alias = "thought")]
-    say: String,
+    say: Option<String>,
     #[serde(default)]
-    actions: Vec<AgentAction>,
+    actions: Option<serde_json::Value>,
     #[serde(default)]
-    action: Option<AgentAction>,
+    action: Option<serde_json::Value>,
     #[serde(default)]
-    done: bool,
+    done: Option<bool>,
     #[serde(default)]
-    unsure: bool,
+    unsure: Option<bool>,
+    #[serde(default)]
+    answer: Option<serde_json::Value>,
+}
+
+/// In order, up to the first one that does not make sense: what comes after it counts on it.
+fn read_actions(raw: Vec<serde_json::Value>) -> (Vec<AgentAction>, bool) {
+    let mut actions = Vec::new();
+    for value in raw {
+        match serde_json::from_value(value) {
+            Ok(action) => actions.push(action),
+            Err(_) => return (actions, true),
+        }
+    }
+    (actions, false)
 }
 
 impl From<RawPlan> for ModelPlan {
     fn from(raw: RawPlan) -> Self {
-        let mut plan = ModelPlan { say: raw.say, actions: raw.actions, done: raw.done, unsure: raw.unsure };
-        plan.actions.extend(raw.action);
+        let mut wanted = match raw.actions {
+            Some(serde_json::Value::Array(list)) => list,
+            Some(one @ serde_json::Value::Object(_)) => vec![one],
+            _ => Vec::new(),
+        };
+        wanted.extend(raw.action.filter(|a| !a.is_null()));
+        let (actions, cut) = read_actions(wanted);
+        let mut plan = ModelPlan {
+            say: raw.say.unwrap_or_default(),
+            // With a part missing, it is not finished.
+            done: raw.done.unwrap_or(false) && !cut,
+            unsure: raw.unsure.unwrap_or(false),
+            answer: raw.answer.and_then(|a| serde_json::from_value::<Answer>(a).ok()).filter(|a| !a.headline.trim().is_empty()),
+            unreadable: cut && actions.is_empty(),
+            actions,
+        };
         // "done" can also come as an action.
         if let Some(at) = plan.actions.iter().position(|a| matches!(a, AgentAction::Done { .. })) {
             if let AgentAction::Done { summary } = plan.actions[at].clone() {
@@ -290,8 +323,50 @@ fn try_parse_plan_candidate(candidate: &str) -> Option<ModelPlan> {
         .or_else(|_| serde_json::from_str::<RawPlan>(&sanitize_json_control_chars(candidate)))
         .ok()
         .map(ModelPlan::from)
-        // Neither a sentence nor an action: some other JSON.
-        .filter(|p| !p.say.is_empty() || !p.actions.is_empty())
+        // Neither a sentence nor an action: some other JSON. An action that cannot be read, alone,
+        // would end the task with a sentence about something that never happened.
+        .filter(|p| !p.unreadable && (!p.say.is_empty() || !p.actions.is_empty()))
+}
+
+/// Every complete `{ ... }` in the text, outside of strings.
+fn objects(text: &str) -> Vec<&str> {
+    let (mut found, mut depth, mut start) = (Vec::new(), 0usize, 0usize);
+    let (mut in_string, mut escaped) = (false, false);
+    for (i, c) in text.char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' if depth > 0 => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = i;
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    found.push(&text[start..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+const BAD_FORMAT: &str = "Não entendi a resposta da IA, mesmo tentando de novo. Tente outra vez ou escolha outra IA em Ajustes.";
+
+/// The raw answer, when the error is that it could not be read.
+pub fn unreadable_answer(err: &str) -> Option<&str> {
+    err.strip_prefix(BAD_FORMAT).map(|rest| rest.trim_start().trim_start_matches("Detalhe:").trim())
 }
 
 /// Parses a `ModelPlan` from raw LLM output, tolerating Markdown code fences, leading/trailing prose,
@@ -327,8 +402,13 @@ pub fn parse_model_plan(raw: &str) -> Result<ModelPlan, String> {
         }
     }
 
+    // 4. Several objects in a row: the first that is a plan. The others were written without seeing its result.
+    if let Some(plan) = objects(trimmed).into_iter().find_map(try_parse_plan_candidate) {
+        return Ok(plan);
+    }
+
     eprintln!("[opendive] plano ilegível: {}", trimmed.chars().take(240).collect::<String>());
-    Err("A IA respondeu fora do formato que eu entendo. Tente de novo ou escolha outra IA em Ajustes.".to_string())
+    Err(super::with_detail(BAD_FORMAT, Some(trimmed)))
 }
 
 #[cfg(test)]
@@ -411,6 +491,48 @@ mod tests {
         let old = parse_model_plan(r#"{"thought":"x","action":{"type":"done","summary":"Feito"}}"#).unwrap();
         assert_eq!(old, ModelPlan { say: "Feito".into(), actions: vec![], done: true, ..Default::default() });
         assert!(parse_model_plan(r#"{"outra":"coisa"}"#).is_err());
+    }
+
+    #[test]
+    fn takes_what_makes_sense_from_a_loose_answer() {
+        // Missing fields, nulls and an extra key.
+        let plan = parse_model_plan(
+            r#"{"say":"Descendo","actions":[{"type":"scroll","x":700,"y":450,"delta_y":-300}],"done":null,"why":"x"}"#,
+        )
+        .unwrap();
+        assert!(matches!(plan.actions[0], AgentAction::Scroll { delta_x: 0, delta_y: -300, .. }));
+
+        // An action it made up: keeps the ones before and does not say it finished.
+        let plan = parse_model_plan(
+            r#"{"say":"Vou ver","actions":[{"type":"open_url","url":"https://g.co"},{"type":"read_page"}],"done":true}"#,
+        )
+        .unwrap();
+        assert!(plan.actions.len() == 1 && !plan.done);
+        assert!(parse_model_plan(r#"{"say":"Li a página.","actions":[{"type":"read_page"}],"done":true}"#).is_err());
+
+        // Two answers in a row, with braces inside the text.
+        let plan = parse_model_plan(
+            "{\"say\":\"Abrindo {a} busca\",\"actions\":[{\"type\":\"open_url\",\"url\":\"https://g.co\"}]}\n{\"say\":\"Pronto\",\"done\":true}",
+        )
+        .unwrap();
+        assert_eq!(plan.say, "Abrindo {a} busca");
+    }
+
+    #[test]
+    fn an_unreadable_answer_keeps_its_words() {
+        let err = parse_model_plan("Domingo faz 24 a 29 °C em Campinas.").unwrap_err();
+        assert_eq!(unreadable_answer(&err), Some("Domingo faz 24 a 29 °C em Campinas."));
+        assert_eq!(unreadable_answer("Sem internet"), None);
+    }
+
+    #[test]
+    fn reads_the_highlighted_answer() {
+        let plan = parse_model_plan(
+            r#"{"say":"Vai chover.","actions":[],"done":true,"answer":{"headline":"24 a 29 °C","source":"Google Clima"}}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.answer.unwrap().headline, "24 a 29 °C");
+        assert!(parse_model_plan(r#"{"say":"Oi","done":true,"answer":"nada"}"#).unwrap().answer.is_none());
     }
 
     #[test]

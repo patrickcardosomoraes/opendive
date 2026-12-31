@@ -32,11 +32,20 @@ export interface ModelOption {
   name: string;
 }
 
+/** Um fato curto que a pessoa pediu, conferido pelo motor com a página. */
+export interface Answer {
+  headline: string;
+  detail: string;
+  source: string;
+}
+
 export interface ModelList {
   models: ModelOption[];
   /** Verdadeiro quando a lista veio agora do programa ou do serviço da pessoa. */
   live: boolean;
   problem?: string | null;
+  /** O que o OpenDive sugere. `fast` vazio é usar o principal em tudo. */
+  recommended?: { main: string; fast: string | null } | null;
 }
 
 export interface SafetyPolicy {
@@ -215,7 +224,7 @@ export type SessionEvent =
     }
   | { kind: 'blocked'; reason: string }
   | { kind: 'stopped'; reason: string }
-  | { kind: 'completed'; summary: string; steps: number }
+  | { kind: 'completed'; summary: string; steps: number; answer?: Answer | null }
   | { kind: 'error'; message: string };
 
 export type SettingsSection = 'ai' | 'permissions' | 'safety' | 'history' | 'general';

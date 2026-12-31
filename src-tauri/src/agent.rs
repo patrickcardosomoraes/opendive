@@ -1,13 +1,15 @@
 use crate::macos::PlatformController;
 use crate::models::{
-    AgentAction, AgentMode, AppConfig, ApprovalRequest, ScreenContext, SessionEvent, StepTiming, Turn,
+    AgentAction, AgentMode, AppConfig, ApprovalRequest, ModelPlan, ScreenContext, SessionEvent, StepTiming, Turn,
 };
+use crate::providers::prompt::unreadable_answer;
 use crate::providers::{ModelPlanner, PlanRequest};
 use crate::quick::quick_plan;
 use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
+use crate::truth::{asks_about_the_past, checked_answer, claims_an_act, is_about_the_window, is_question};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,10 +30,39 @@ const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
 /// With less text than this, the page is in pictures or did not let itself be read.
 const THIN_PAGE: usize = 200;
 
+const NOT_DONE: &str = "Ainda não fiz isso: nada foi aberto nem mudado no seu Mac. Quer que eu tente de novo?";
+const NOT_SEEN: &str = "Pedi a página ao navegador, mas ela ainda não apareceu na tela.";
+/// The longest prose answer worth showing as it came.
+const PROSE_LIMIT: usize = 600;
+
+/// The browsers whose page can be read. In front of the person, it is often what they ask about.
+const BROWSERS: [&str; 13] = [
+    "com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.",
+    "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.chromium.Chromium", "ai.perplexity.comet",
+    "org.mozilla.", "com.kagi.", "app.zen-browser", "com.duckduckgo.macos",
+];
+
+/// Words for a person, and not a broken piece of code.
+fn is_prose(text: &str) -> bool {
+    !text.is_empty() && text.len() <= PROSE_LIMIT && !text.contains(['{', '}', '<'])
+}
+
 fn is_same_page(now: &ScreenContext, before: &ScreenContext) -> bool {
     now.active_app == before.active_app
         // The title can change first, with the text of the old page still there.
         && if now.page.is_some() { now.page == before.page } else { now.window_title == before.window_title }
+}
+
+/// A search shows its words in the title. Another tab may be in front for a moment before it.
+fn is_page_of(action: &AgentAction, now: &ScreenContext) -> bool {
+    let AgentAction::OpenUrl { url, .. } = action else { return true };
+    let Ok(url) = reqwest::Url::parse(url) else { return true };
+    if !url.host_str().is_some_and(|h| h.contains("google.")) {
+        return true;
+    }
+    let Some((_, words)) = url.query_pairs().find(|(k, _)| k == "q") else { return true };
+    let start: String = words.to_lowercase().chars().take(24).collect();
+    now.window_title.to_lowercase().contains(start.trim())
 }
 
 /// What the person writes while a task is running.
@@ -191,8 +222,24 @@ impl AgentRuntime {
     /// is needed, looks again and checks once more: the front app may have changed in between, and
     /// nothing may reach the model before the second check.
     async fn look(&self, config: &AppConfig, picture: bool) -> Result<Look, String> {
+        self.look_with(config, picture, MAX_ELEMENTS).await
+    }
+
+    /// For a request that does not depend on the window in front: only which app it is, which the
+    /// blocklist needs. Reading all the controls of a heavy app takes seconds. A browser is read.
+    async fn glance(&self, config: &AppConfig, even_browsers: bool) -> Result<Look, String> {
+        let look = self.look_with(config, false, 0).await?;
+        match &look {
+            Look::Seen(seen) if !even_browsers && BROWSERS.iter().any(|id| seen.context.bundle_id.starts_with(id)) => {
+                self.look(config, false).await
+            }
+            _ => Ok(look),
+        }
+    }
+
+    async fn look_with(&self, config: &AppConfig, picture: bool, controls: usize) -> Result<Look, String> {
         let start = Instant::now();
-        let mut context = self.platform.capture_context(false, MAX_ELEMENTS).await?;
+        let mut context = self.platform.capture_context(false, controls).await?;
         let mut blocked = check_app_blocklist(&context, &config.safety);
         let mut hidden = has_blocked_window_on_screen(&context, &config.safety);
         if picture && blocked.is_none() && !hidden {
@@ -270,7 +317,7 @@ impl AgentRuntime {
                 continue;
             }
             // The page that was there before looks still too, until the new one takes its place.
-            if opens_page && is_same_page(&now, before) && start.elapsed() < SAME_PAGE_LIMIT {
+            if opens_page && (is_same_page(&now, before) || !is_page_of(action, &now)) && start.elapsed() < SAME_PAGE_LIMIT {
                 last = None;
                 continue;
             }
@@ -285,6 +332,23 @@ impl AgentRuntime {
             }
             last = Some(shape);
         }
+    }
+
+    /// The page asked for is on screen: a browser came to the front, or what was there changed.
+    async fn page_appeared(&self, config: &AppConfig, before: &ScreenContext) -> bool {
+        let start = Instant::now();
+        while config.safety.action_delay_ms > 0 && !self.kill_switch.is_tripped() {
+            match self.platform.capture_context(false, 0).await {
+                Ok(now) if now.active_app != before.active_app || now.window_title != before.window_title => return true,
+                // The same search again changes nothing on screen.
+                Ok(now) if start.elapsed() >= SAME_PAGE_LIMIT => {
+                    return BROWSERS.iter().any(|id| now.bundle_id.starts_with(id));
+                }
+                Ok(_) => tokio::time::sleep(Duration::from_millis(120)).await,
+                Err(_) => return false,
+            }
+        }
+        true
     }
 
     pub async fn run_goal<F>(
@@ -316,6 +380,12 @@ impl AgentRuntime {
         let mut wants_picture = config.mode == AgentMode::Guide;
         let mut opened_page = false;
         let mut insisted = false;
+        let mut asked_format_again = false;
+        let mut doubted = false;
+        let mut acts = 0;
+        let asks = config.mode != AgentMode::Guide && is_question(&goal);
+        // Reading the window in front first is a waste when the request is about something else.
+        let stands_alone = config.mode != AgentMode::Guide && asks && !is_about_the_window(&goal);
         let mut plain_request = (config.mode != AgentMode::Guide).then(|| quick_plan(&goal)).flatten();
         let max_turns = config.safety.max_steps_per_task.max(1);
 
@@ -332,7 +402,12 @@ impl AgentRuntime {
                 return Err(fail(&mut emit, reason.to_string()));
             }
 
-            let mut seen = match self.look(&config, wants_picture).await {
+            let first_look = if turn == 1 && (plain_request.is_some() || stands_alone) {
+                self.glance(&config, plain_request.as_ref().is_some_and(|p| p.done)).await
+            } else {
+                self.look(&config, wants_picture).await
+            };
+            let mut seen = match first_look {
                 Ok(Look::Seen(seen)) => seen,
                 Ok(Look::Blocked { app, reason }) => {
                     return Ok(self.blocked_by_privacy(&config, &provider_name, &app, reason, &mut emit));
@@ -351,9 +426,11 @@ impl AgentRuntime {
                     Err(err) => return Err(fail(&mut emit, err)),
                 };
             }
+            // Nothing of it was read: the screen says it is thinking, not looking at that app.
+            let glanced = turn == 1 && seen.context.elements.is_empty() && seen.context.page.is_none();
             emit(SessionEvent::Perceived {
                 step: turn,
-                active_app: seen.context.active_app.clone(),
+                active_app: if glanced { String::new() } else { seen.context.active_app.clone() },
                 window_title: seen.context.window_title.clone(),
                 elements_count: seen.context.elements.len(),
                 injection_warnings: seen.warnings.clone(),
@@ -372,22 +449,37 @@ impl AgentRuntime {
                     history: &history,
                     conversation: &self.conversation,
                     context: &seen.context,
-                    needs_main_model: failures > 0 || turn > 6,
+                    needs_main_model: failures > 0 || asked_format_again || doubted || insisted || turn > 6,
                 };
-                let planning = self.planner.plan_next_action(&config, request, say_tx);
-                tokio::pin!(planning);
-                let answer = loop {
-                    tokio::select! {
-                        biased;
-                        _ = self.kill_switch.cancelled() => return Ok(stopped(&mut emit, STOPPED)),
-                        _ = self.steering.arrived() => break None,
-                        Some(text) = say_rx.recv() => emit(SessionEvent::Saying { turn, text }),
-                        answer = &mut planning => break Some(answer),
+                let answer = {
+                    let planning = self.planner.plan_next_action(&config, request, say_tx);
+                    tokio::pin!(planning);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = self.kill_switch.cancelled() => return Ok(stopped(&mut emit, STOPPED)),
+                            _ = self.steering.arrived() => break None,
+                            Some(text) = say_rx.recv() => emit(SessionEvent::Saying { turn, text }),
+                            answer = &mut planning => break Some(answer),
+                        }
                     }
                 };
                 match answer {
                     None => continue,
                     Some(Ok(answer)) => answer,
+                    Some(Err(err)) if !asked_format_again && unreadable_answer(&err).is_some() => {
+                        self.audit.record(&provider_name, config.mode, &seen.context.active_app, &err, "bad_format", None, None);
+                        asked_format_again = true;
+                        // What was half written on screen goes away.
+                        emit(SessionEvent::Saying { turn, text: String::new() });
+                        history.push("Your last answer could not be read, so NOTHING of it was done. Answer again with only the JSON object, using only the listed action types.".to_string());
+                        continue;
+                    }
+                    // Twice in plain words: the words are worth more to the person than an error.
+                    Some(Err(err)) if unreadable_answer(&err).is_some_and(is_prose) => {
+                        let say = unreadable_answer(&err).unwrap_or_default().to_string();
+                        (ModelPlan { say, done: true, ..Default::default() }, provider_name.clone())
+                    }
                     Some(Err(err)) => {
                         self.audit.record(
                             &provider_name,
@@ -403,6 +495,30 @@ impl AgentRuntime {
                 }
             };
             let mut think_ms = elapsed_ms(thinking);
+            // Said it did something, with nothing done so far and nothing to do now.
+            let ends = plan.done || plan.actions.is_empty();
+            let empty_claim = ends && plan.actions.is_empty() && acts == 0 && claims_an_act(&plan.say) && !asks_about_the_past(&goal);
+            // Asked something and got "I opened the search" for an answer.
+            let no_answer = ends && plan.actions.is_empty() && asks && !plan.unsure && acts > 0 && claims_an_act(&plan.say)
+                && !plan.say.contains(|c: char| c.is_ascii_digit()) && !asks_about_the_past(&goal);
+            if config.mode != AgentMode::Guide && (empty_claim || no_answer) && !doubted {
+                doubted = true;
+                self.audit.record(&used_provider, config.mode, &seen.context.active_app, &plan.say, "claim_refused", None, None);
+                emit(SessionEvent::Saying { turn, text: String::new() });
+                history.push(if empty_claim {
+                    format!("You said \"{}\", but NOTHING was done yet: no action ran in this request. Do it now with actions, or answer what was asked.", plan.say)
+                } else {
+                    "The person asked a question and you only said what you opened. Read the page, with look if needed, and give the answer itself.".to_string()
+                });
+                wants_picture = no_answer;
+                continue;
+            }
+            if config.mode != AgentMode::Guide && empty_claim {
+                emit(SessionEvent::Saying { turn, text: String::new() });
+                self.audit.record(&used_provider, config.mode, &seen.context.active_app, &plan.say, "claim_refused", None, None);
+                emit(SessionEvent::Completed { summary: NOT_DONE.to_string(), steps: step, answer: None });
+                return Ok(NOT_DONE.to_string());
+            }
             if !plan.say.is_empty() {
                 emit(SessionEvent::Saying { turn, text: plan.say.clone() });
                 history.push(format!("You said: {}", plan.say));
@@ -460,7 +576,7 @@ impl AgentRuntime {
                     .await;
                 last_action = Some(action);
                 match outcome {
-                    Step::Next => {}
+                    Step::Next => acts += 1,
                     Step::Replan => {
                         interrupted = true;
                         break;
@@ -479,8 +595,11 @@ impl AgentRuntime {
                 history.push("You were giving up without looking. The picture is attached now: read it, scroll, or try one other page before you end.".to_string());
                 continue;
             }
+            let opened = matches!(last_action, Some(AgentAction::OpenUrl { .. }));
+            // A question does not end on the search: the answer is on the page that just opened.
+            let still_to_read = asks && opened;
             // Pointing at the screen, or an answer with nothing to do, ends the turn.
-            if plan.done || plan.actions.is_empty() || config.mode == AgentMode::Guide {
+            if (plan.done && !still_to_read) || plan.actions.is_empty() || config.mode == AgentMode::Guide {
                 self.audit.record(
                     &used_provider,
                     config.mode,
@@ -490,8 +609,15 @@ impl AgentRuntime {
                     None,
                     None,
                 );
-                let summary = if plan.say.is_empty() { "Pronto.".to_string() } else { plan.say };
-                emit(SessionEvent::Completed { summary: summary.clone(), steps: step });
+                let summary = if opened && !self.page_appeared(&config, &seen.context).await {
+                    NOT_SEEN.to_string()
+                } else if plan.say.is_empty() {
+                    "Pronto.".to_string()
+                } else {
+                    plan.say
+                };
+                let answer = checked_answer(plan.answer, &seen.context);
+                emit(SessionEvent::Completed { summary: summary.clone(), steps: step, answer });
                 return Ok(summary);
             }
             if let Some(action) = last_action {
@@ -501,7 +627,7 @@ impl AgentRuntime {
         }
 
         let msg = format!("Parei depois de {max_turns} rodadas para não me perder. Quer que eu continue?");
-        emit(SessionEvent::Completed { summary: msg.clone(), steps: step });
+        emit(SessionEvent::Completed { summary: msg.clone(), steps: step, answer: None });
         Ok(msg)
     }
 
@@ -583,12 +709,12 @@ impl AgentRuntime {
         match action {
             AgentAction::AskUser { question } => {
                 record("awaiting_user_input", None, None);
-                emit(SessionEvent::Completed { summary: question.clone(), steps: step });
+                emit(SessionEvent::Completed { summary: question.clone(), steps: step, answer: None });
                 return Step::End(Ok(question.clone()));
             }
             AgentAction::Done { summary } => {
                 record("completed", None, None);
-                emit(SessionEvent::Completed { summary: summary.clone(), steps: step });
+                emit(SessionEvent::Completed { summary: summary.clone(), steps: step, answer: None });
                 return Step::End(Ok(summary.clone()));
             }
             AgentAction::AnnotateOverlay { annotations, message } => {
@@ -1203,7 +1329,7 @@ mod tests {
     #[tokio::test]
     async fn waits_for_the_new_page_before_asking_again() {
         let sim = Arc::new(SimulatedMacController::new());
-        sim.set_active_window("Safari", "Notícias");
+        sim.set_active_window("Safari", "tempo - Pesquisa Google");
         let forecast = format!("Guarulhos seg. 29° {}", "tempestades esparsas ".repeat(12));
         let old = || page("notícias de ontem", false);
         sim.set_pages([old(), old(), old(), page("", true), page("Guarulhos", true), page(&forecast, false)]);
@@ -1236,5 +1362,122 @@ mod tests {
         // Only once: the second time it is the answer.
         let (seen, result) = read_with(sim, vec![give_up(), give_up()]).await;
         assert_eq!((seen.len(), result.as_str()), (2, "Não encontrei"));
+    }
+
+    /// Answers with the exact text a model would send, and records what it was told each time.
+    struct Raw {
+        texts: Vec<&'static str>,
+        told: Mutex<Vec<(String, bool)>>,
+    }
+
+    #[async_trait]
+    impl ModelPlanner for Raw {
+        async fn plan_next_action(
+            &self,
+            _config: &AppConfig,
+            request: PlanRequest<'_>,
+            _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> Result<(ModelPlan, String), String> {
+            let mut told = self.told.lock().await;
+            told.push((request.history.join("\n"), request.context.elements.is_empty()));
+            let text = self.texts.get(told.len() - 1).expect("perguntou mais vezes do que devia");
+            crate::providers::prompt::parse_model_plan(text).map(|plan| (plan, "Mock".into()))
+        }
+    }
+
+    struct Ran {
+        end: Result<String, String>,
+        told: Vec<(String, bool)>,
+        answer: Option<crate::models::Answer>,
+        said: Vec<String>,
+        did: Vec<String>,
+    }
+
+    /// The page of the real test: a forecast that is there in text.
+    const FORECAST: &str = "Visão geral criada por IA\nNo domingo, 3 de janeiro, Campinas terá 19° a 31°, com 70% de chance de chuva\nseg. 30° 19°\nGoogle Clima";
+
+    async fn run_raw(goal: &str, texts: &[&'static str]) -> Ran {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_active_window("Claude Duet", "Claude Duet");
+        let text = format!("{FORECAST}{}", "\noutros resultados".repeat(12));
+        sim.set_pages([page(&text, false)]);
+        let planner = Arc::new(Raw { texts: texts.to_vec(), told: Default::default() });
+        let runtime = AgentRuntime::new(
+            sim.clone(),
+            planner.clone(),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Default::default(),
+        );
+        let (mut answer, mut said) = (None, Vec::new());
+        let end = runtime
+            .run_goal(quick_config(), goal.into(), |ev| match ev {
+                SessionEvent::Completed { answer: found, .. } => answer = found,
+                SessionEvent::Saying { text, .. } => said.push(text),
+                _ => {}
+            })
+            .await;
+        let told = planner.told.lock().await.clone();
+        Ran { end, told, answer, said, did: sim.executed_actions() }
+    }
+
+    const GOOD: &str = r#"{"say":"No domingo deve chover em Campinas.","actions":[],"done":true,"answer":{"headline":"19 a 31 °C","detail":"Campinas, domingo 3/1 · 70% de chance de chuva","source":"Google Clima"}}"#;
+    const CLAIM: &str = r#"{"say":"Abri a busca da previsão para Guarulhos na segunda-feira.","actions":[],"done":true}"#;
+
+    /// Real case, Dec 31: 8 seconds looking at the chat app, then "Abri a busca" with nothing opened.
+    #[tokio::test]
+    async fn never_says_it_did_something_that_did_not_happen() {
+        let goal = "Quero saber da previsão para Guarulhos na segunda";
+        let open = r#"{"say":"Vou abrir a busca.","actions":[{"type":"open_url","url":"https://www.google.com/search?q=tempo"}]}"#;
+        let ran = run_raw(goal, &[CLAIM, open, GOOD]).await;
+        assert_eq!(ran.did.len(), 1);
+        assert!(ran.told[1].0.contains("NOTHING was done yet"));
+        assert_eq!(ran.said[0], "", "a frase falsa saiu da tela");
+        assert!(ran.end.unwrap().contains("Campinas"));
+
+        // It insists: the person gets the truth.
+        let ran = run_raw(goal, &[CLAIM, CLAIM]).await;
+        assert!(ran.did.is_empty());
+        assert_eq!(ran.end.unwrap(), NOT_DONE);
+        assert!(!ran.said.iter().any(|s| s.starts_with("Abri")));
+    }
+
+    /// Real case, Dec 31: the search was open with the answer on it, and the task stopped with an error.
+    #[tokio::test]
+    async fn an_answer_out_of_the_format_gets_another_try() {
+        let goal = "Qual a previsão do tempo pra Campinas no domingo";
+        let ran = run_raw(goal, &["Li a página: {resposta", GOOD]).await;
+        assert!(ran.told[1].0.contains("could not be read"));
+        let answer = ran.answer.unwrap();
+        assert_eq!((answer.headline.as_str(), answer.source.as_str()), ("19 a 31 °C", "Google Clima"));
+        // The search opened by itself, with the full date, before any question to the AI.
+        assert!(ran.did.len() == 1 && ran.did[0].contains("domingo+"), "{:?}", ran.did);
+        assert!(ran.told[0].0.contains("google.com"));
+
+        // Twice in plain words: the words are the answer.
+        let words = "No domingo faz de 19 a 31 °C em Campinas, com 70% de chance de chuva.";
+        assert_eq!(run_raw(goal, &[words, words]).await.end.unwrap(), words);
+        // Twice something that cannot be read: an error, and not a third try.
+        assert!(run_raw(goal, &["{\"x\":", "{\"x\":"]).await.end.unwrap_err().contains("Não entendi a resposta"));
+    }
+
+    #[tokio::test]
+    async fn a_question_ends_with_the_answer_and_not_with_the_search() {
+        let goal = "Quanto custa a passagem de ônibus em Campinas?";
+        let search = r#"{"say":"Pesquisei a passagem.","actions":[{"type":"open_url","url":"https://www.google.com/search?q=x"}],"done":true}"#;
+        let lazy = r#"{"say":"Pronto, abri a busca.","actions":[],"done":true}"#;
+        let ran = run_raw(goal, &[search, lazy, GOOD]).await;
+        assert!(ran.told[2].0.contains("give the answer itself"));
+        assert!(ran.end.unwrap().starts_with("No domingo"));
+        assert_eq!(ran.did.len(), 1);
+        // The chat app in front was not read: the question is not about it.
+        assert!(!ran.told[1].1);
+    }
+
+    #[tokio::test]
+    async fn numbers_that_are_not_on_the_page_are_not_highlighted() {
+        let wrong = r#"{"say":"Faz calor.","actions":[],"done":true,"answer":{"headline":"25 a 40 °C","source":"Google Clima"}}"#;
+        assert_eq!(run_raw("Qual a previsão do tempo pra Campinas no domingo", &[wrong]).await.answer, None);
     }
 }

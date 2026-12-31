@@ -209,7 +209,10 @@ mod tests {
                     provider["model"] = "gpt-5.4".into();
                     provider["fastModel"] = "gpt-5.4-mini".into();
                 }
-                "claude-code-sub" => provider["model"] = "opus".into(),
+                "claude-code-sub" => {
+                    provider["model"] = "fable".into();
+                    provider["fastModel"] = "haiku".into();
+                }
                 "openai-api" => provider["model"] = "meu-modelo".into(),
                 _ => {}
             }
@@ -221,8 +224,8 @@ mod tests {
             (p.model.clone(), p.fast_model.clone().unwrap_or_default())
         };
         let mut config = store.load();
-        assert_eq!(model(&config, "codex-sub"), ("gpt-6.1-terra".into(), "gpt-6-luna".into()));
-        assert_eq!(model(&config, "claude-code-sub").0, "opus");
+        assert_eq!(model(&config, "codex-sub"), ("gpt-6.2-sol".into(), String::new()));
+        assert_eq!(model(&config, "claude-code-sub"), ("fable".into(), "haiku".into()));
         assert_eq!(model(&config, "openai-api").0, "meu-modelo");
 
         // Chosen again on purpose: it stays.

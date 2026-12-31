@@ -17,7 +17,7 @@ import {
   type SessionStatus,
 } from './lib/session';
 import * as bridge from './lib/tauriBridge';
-import { closeSettingsFrame, fitBar, hideBar, openSettingsFrame } from './lib/windowFrame';
+import { closeSettingsFrame, fitBar, hideBar, holdToWindow, openSettingsFrame } from './lib/windowFrame';
 import type {
   AgentMode,
   AppConfig,
@@ -160,12 +160,16 @@ export function App() {
     }
     const bar = barRef.current;
     if (!bar) return;
-    const fit = () => void fitBar(bar.offsetHeight);
+    const fit = () => void fitBar(holdToWindow(bar));
     fit();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(fit);
     observer.observe(bar);
-    return () => observer.disconnect();
+    window.addEventListener('resize', fit);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', fit);
+    };
   }, [settings, config === null]);
 
   const saveConfig = async (next: AppConfig) => setConfig(await bridge.saveConfig(next));

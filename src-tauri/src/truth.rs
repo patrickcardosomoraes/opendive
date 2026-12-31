@@ -1,0 +1,154 @@
+//! What the AI says is compared with what really happened before it reaches the person.
+
+use crate::models::{Answer, ScreenContext};
+use regex::Regex;
+use std::sync::OnceLock;
+
+macro_rules! pattern {
+    ($text:expr) => {{
+        static FOUND: OnceLock<Regex> = OnceLock::new();
+        FOUND.get_or_init(|| Regex::new($text).unwrap())
+    }};
+}
+
+/// "Abri a busca", "Pronto, pesquisei": says that something was done on the Mac.
+pub fn claims_an_act(say: &str) -> bool {
+    pattern!(concat!(
+        r"(?i)(?:^|[.!:;,]\s*|\b(?:já|eu|e)\s+)(?:pronto\W+)?",
+        r"(?:abri|pesquisei|busquei|procurei|cliquei|digitei|escrevi|enviei|mandei|apaguei|exclu[ií]|criei|salvei|movi|",
+        r"mudei|alterei|troquei|copiei|colei|baixei|instalei|fechei|renomeei|organizei|marquei|agendei|toquei|liguei|desliguei|",
+        r"i(?:'ve| have)? (?:opened|searched|clicked|typed|sent|deleted|created|saved|moved|changed))\b"
+    ))
+    .is_match(say)
+}
+
+/// "O que você fez?": here talking about past acts is the answer.
+pub fn asks_about_the_past(goal: &str) -> bool {
+    pattern!(r"(?i)\b(?:você|vc|tu)\b.*\b(?:fez|abriu|pesquisou|clicou|enviou|mandou|escreveu|mudou|apagou|criou|salvou)\b").is_match(goal)
+}
+
+/// Wants to know something, instead of having something done.
+pub fn is_question(goal: &str) -> bool {
+    let goal = goal.trim();
+    pattern!(concat!(
+        r"(?i)^(?:(?:oi|ol[aá]|e|me)\W+)?(?:(?:me\s+)?(?:diga|diz|fala|fale|conta)\s+)?",
+        r"(?:qual|quais|quanto|quantos|quantas|quando|quem|onde|por\s+qu[eê]|que\s+(?:horas|dia)|o\s+que|como\s+(?:est[aá]|fica|foi|vai))\b"
+    ))
+    .is_match(goal)
+        || pattern!(r"(?i)\b(?:vai chover|vai fazer (?:sol|frio|calor)|quanto (?:est[aá]|t[aá]|custa|vale|foi))\b").is_match(goal)
+        || pattern!(r"(?i)^(?:a\s+)?previs[aã]o do tempo\b").is_match(goal)
+}
+
+/// Speaks of what is in front of the person, so the first thing is to look at it.
+pub fn is_about_the_window(goal: &str) -> bool {
+    pattern!(concat!(
+        r"(?i)\b(?:aqui|aí|isso|isto|esse|essa|esses|essas|este|esta|estes|estas|desse|dessa|deste|desta|nesse|nessa|neste|nesta|",
+        r"tela|janela|página|aba|botão|botao|menu|campo|selecion\w*|aberto|aberta|this|here|screen|window|button)\b"
+    ))
+    .is_match(goal)
+}
+
+fn numbers(text: &str) -> Vec<&str> {
+    pattern!(r"\d+(?:[.,:/]\d+)*").find_iter(text).map(|m| m.as_str()).collect()
+}
+
+/// The highlighted answer goes on screen only when its numbers are on the page, or when the AI had
+/// the picture of the screen to read them from. The site is named only when the page names it.
+pub fn checked_answer(answer: Option<Answer>, seen: &ScreenContext) -> Option<Answer> {
+    let mut answer = answer?;
+    let page = seen.page.as_ref().map(|p| p.text.as_str()).unwrap_or_default();
+    let had_picture = seen.screenshot_base64.is_some();
+    if page.is_empty() && !had_picture {
+        return None;
+    }
+    let known = numbers(page);
+    // "24-29" and "3/1" on one side can be "24" and "29" on the other.
+    let is_there = |n: &str| {
+        known.iter().any(|k| *k == n || (n.contains([',', '.']) && k.starts_with(n)))
+            || n.split('/').all(|part| known.contains(&part))
+    };
+    if !had_picture {
+        if !numbers(&answer.headline).into_iter().all(is_there) {
+            return None;
+        }
+        // Days and dates are often written another way on the page; amounts are not.
+        let amounts = pattern!(r"(?:R\$|US\$|€|\$)\s*(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s*(?:%|°|º)");
+        let all = amounts.captures_iter(&answer.detail).all(|c| {
+            c.get(1).or_else(|| c.get(2)).is_none_or(|n| is_there(n.as_str()))
+        });
+        if !all {
+            answer.detail.clear();
+        }
+    }
+    let clean = |text: &str, max: usize| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect::<String>();
+    let source = clean(&answer.source, 60);
+    let named = |place: &str| place.to_lowercase().contains(&source.to_lowercase());
+    answer.source = if !source.is_empty() && (named(page) || named(&seen.window_title)) {
+        source
+    } else {
+        clean(&seen.window_title, 60)
+    };
+    answer.headline = clean(&answer.headline, 60);
+    answer.detail = clean(&answer.detail, 120);
+    Some(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::WebPage;
+
+    #[test]
+    fn tells_a_claim_from_an_answer() {
+        for say in [
+            "Abri a busca da previsão para Guarulhos na segunda-feira.",
+            "Pronto, pesquisei no Google.",
+            "Tudo certo: enviei a mensagem.",
+            "Já criei a pasta.",
+        ] {
+            assert!(claims_an_act(say), "{say}");
+        }
+        for say in ["Domingo faz 24 a 29 °C em Campinas.", "Vou abrir a busca.", "Não consegui abrir.", "O abril foi quente."] {
+            assert!(!claims_an_act(say), "{say}");
+        }
+        assert!(asks_about_the_past("o que você abriu?"));
+        assert!(!asks_about_the_past("Qual a previsão do tempo?"));
+    }
+
+    #[test]
+    fn tells_a_question_from_a_task() {
+        for goal in ["Qual a previsão do tempo pra Campinas no domingo", "vai chover amanhã em Santos?", "me diz quanto está o dólar", "previsão do tempo em Guarulhos na segunda"] {
+            assert!(is_question(goal), "{goal}");
+        }
+        for goal in ["Abra o Safari e pesquise a previsão do tempo", "Pode abrir o YouTube?", "crie uma nota"] {
+            assert!(!is_question(goal), "{goal}");
+        }
+        assert!(is_about_the_window("Qual botão exporta nesta tela?"));
+        assert!(!is_about_the_window("Qual a previsão do tempo pra Campinas no domingo"));
+    }
+
+    fn weather() -> ScreenContext {
+        ScreenContext {
+            window_title: "previsão do tempo Guarulhos - Pesquisa Google".into(),
+            page: Some(WebPage { text: "Visão geral\nseg. 31° 19°\nChuva: 70%\nGoogle Clima\ndólar 5,4321".into(), loading: false }),
+            ..Default::default()
+        }
+    }
+
+    fn answer(headline: &str, detail: &str, source: &str) -> Option<Answer> {
+        Some(Answer { headline: headline.into(), detail: detail.into(), source: source.into() })
+    }
+
+    #[test]
+    fn shows_only_numbers_that_are_on_the_page() {
+        let shown = checked_answer(answer("19 a 31 °C", "Guarulhos, segunda 4/1 · 70% de chuva", "Google Clima"), &weather()).unwrap();
+        assert_eq!((shown.detail.as_str(), shown.source.as_str()), ("Guarulhos, segunda 4/1 · 70% de chuva", "Google Clima"));
+
+        assert_eq!(checked_answer(answer("18 a 25 °C", "", ""), &weather()), None);
+        let shown = checked_answer(answer("19 a 31 °C", "90% de chuva", "Climatempo"), &weather()).unwrap();
+        assert_eq!(shown.detail, "");
+        assert!(shown.source.contains("Pesquisa Google"));
+        assert!(checked_answer(answer("R$ 5,43", "", ""), &weather()).is_some());
+        assert_eq!(checked_answer(answer("19 a 31 °C", "", ""), &ScreenContext::default()), None);
+    }
+}

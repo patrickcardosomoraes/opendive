@@ -275,6 +275,16 @@ select {
 .picker-box [role='option'] span {
   overflow-wrap: anywhere;
 }
+.picker-box [role='option'] em {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--blue-wash);
+  color: var(--blue-ink);
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 600;
+}
 .picker-box [role='option'] small {
   overflow: hidden;
   font: 12px/1.4 var(--mono);

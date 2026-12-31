@@ -102,6 +102,23 @@ async function currentAnchor(area: Area | null): Promise<Anchor | null> {
 }
 
 /**
+ * Mede a barra inteira e, enquanto a janela ainda é menor que ela, encolhe só a conversa.
+ * Sem isto, o topo da barra ficaria cortado até o sistema aumentar a janela.
+ */
+export function holdToWindow(bar: HTMLElement): number {
+  const list = bar.querySelector<HTMLElement>('.chat-list');
+  bar.style.removeProperty('--room');
+  const height = bar.offsetHeight;
+  const excess = height + FRAME * 2 - window.innerHeight;
+  if (list && excess > 0) {
+    const wasAtEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    bar.style.setProperty('--room', `${Math.max(list.offsetHeight - excess, 0)}px`);
+    if (wasAtEnd) list.scrollTop = list.scrollHeight;
+  }
+  return height;
+}
+
+/**
  * Ajusta a janela à altura da barra. A base fica parada e a conversa cresce para cima,
  * então o campo de texto não sai do lugar.
  */
