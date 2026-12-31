@@ -2,6 +2,18 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.6.1
+
+Veio do teste da 1.6.0 no Mac, em 31/12/2026.
+
+- A barra é um painel flutuante, como o do Spotlight: recebe cliques e o que você digita sem tirar o outro app da frente. Antes, clicar no cartão trazia o OpenDive para a frente, o Organizador Visual guardava a janela do documento, e o seu sim não achava mais o botão.
+- Se mesmo assim outro app vier para a frente depois do seu sim, o app do pedido volta uma vez. O documento e o botão continuam sendo conferidos.
+- Antes de apertar teclas, o OpenDive espera o macOS confirmar que o teclado voltou para o app.
+- O cartão de um atalho que joga fora o que não foi salvo, como ⌘⌫, também avisa que não dá para desfazer.
+- A barra sobe até o alto da tela mesmo com as notas abertas para cima. Ela só sai do lugar por causa de uma janela pequena, uma vez por tarefa, e troca de lugar sem deslizar.
+- O vidro deixa passar cerca do dobro do fundo. A medida está em `src/styles/bar.css`.
+- As tarefas sem IA esperam até 2 segundos pelo app antes de passar para a IA, e "feche sem salvar" vale mesmo depois de outras perguntas.
+
 ## Pronto na 1.6.0
 
 O visual Prumo, escolhido entre três desenhos em 31/12/2026: uma barrinha de vidro, com as notas penduradas nela por um fio.

@@ -18,7 +18,6 @@
     <header><h1>Linho que filtra a luz da manhã</h1></header>
     <main></main>
     <script>
-      document.body.className = location.hash.slice(1);
       document.querySelector('main').textContent = 'Cortina de linho natural, com caimento leve e barra pronta para instalar. '.repeat(24);
       let n = 0;
       addEventListener('mousedown', () => (document.getElementById('n').textContent = `Cliques na página: ${++n}`));

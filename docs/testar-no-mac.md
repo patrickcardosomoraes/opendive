@@ -51,11 +51,11 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 | # | Faça | Deve acontecer |
 | --- | --- | --- |
 | 1 | Aperte ⌘⇧Espaço em qualquer app | A barrinha aparece, já aberta para escrever |
-| 1b | Clique em outro app, depois na barrinha | Ela encolhe e abre de novo, com os modos, a IA e os ajustes |
+| 1b | Clique em outro app, depois na barrinha | Ela encolhe e abre de novo, com os modos, a IA e os ajustes, e o outro app continua sendo o da frente |
 | 1c | Clique na página, bem ao lado da barrinha | O clique vale para a página |
 | 2 | **Fazer comigo:** "abra o Safari e pesquise a previsão do tempo" | A busca abre quase na hora, sem pedir autorização |
 | 2b | "qual a previsão do tempo pra Santos no domingo?" | A resposta vem em destaque, com temperatura, dia e fonte |
-| 2c | Com um documento de teste aberto no Editor de Texto e a barra em cima dele: "feche esse documento sem salvar" | Ele pede o seu sim, fecha o documento e conta o resultado |
+| 2c | Com um documento de teste aberto no Editor de Texto e a barra em cima dele: "feche esse documento sem salvar" | Ele pede o seu sim, fecha o documento na primeira vez e conta o resultado. O Editor de Texto continua na frente o tempo todo, também com o Organizador Visual ligado |
 | 3 | Na mesma conversa: "e a de amanhã em Guarulhos?" | Ele entende que você ainda fala do tempo |
 | 4 | **Mostrar:** "onde eu mudo a fonte?" | Uma marca azul no lugar certo, sem nenhum clique |
 | 5 | **Fazer comigo:** "abra a Calculadora e some 27 com 15" | A Calculadora mostra 42 |
@@ -64,7 +64,7 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 | 8 | Repita o 7 e clique em **Rodar** | Ele responde o espaço livre |
 | 9 | Peça algo demorado e aperte ⌘⇧Esc no meio, com outro app na frente | Para na hora |
 | 10 | Abra o app Senhas e peça "o que tem nesta tela?" | Ele diz que não olhou por privacidade |
-| 11 | Arraste a barrinha aos quatro cantos, com notas na tela. Abra os Ajustes e volte | Ela fica inteira na tela, as notas abrem para o lado livre, e ela volta para onde você deixou |
+| 11 | Arraste a barrinha aos quatro cantos, com notas na tela. Abra os Ajustes e volte | Ela chega ao alto e aos cantos, inteira, as notas abrem para o lado livre, e ela volta para onde você deixou |
 | 11b | Feche uma nota do meio no × | Só ela some |
 | 12 | Ajustes, **Histórico** | Cada passo mostra quantos segundos levou |
 

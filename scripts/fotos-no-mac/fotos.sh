@@ -29,7 +29,8 @@ cliques() { mao texts "$(pgrep -x Safari)" | grep -o "Cliques na página: [0-9]*
 read -r W H <<< "$(mao screen)"
 echo "Tela de $W x $H"
 abre() {
-  open -a Safari "file://$HERE/pagina.html#$1"; sleep 4
+  sed "s/<body>/<body class=\"$1\">/" "$HERE/pagina.html" > "$OUT/pagina-${1:-clara}.html"
+  open -a Safari "$OUT/pagina-${1:-clara}.html"; sleep 4
   "$APP" > "$OUT/app-$2.log" 2>&1 & PID=$!
   sleep 5
   # A primeira leitura só acorda a página: os textos chegam um pouco depois.

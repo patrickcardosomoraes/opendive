@@ -5,7 +5,7 @@
 
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSPanel, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
+use objc2_app_kit::{NSPanel, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
 use objc2_foundation::NSRect;
 use std::ffi::c_void;
 
@@ -84,10 +84,7 @@ pub unsafe fn take_keyboard(window: *mut c_void) {
 /// # Safety
 /// `window` is a live NSWindow.
 pub unsafe fn give_keyboard(window: *mut c_void) -> bool {
-    let (Some(mtm), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) else { return false };
-    let app = NSApplication::sharedApplication(mtm);
-    eprintln!("TECLADO chave={} ativo={} visivel={}", window.isKeyWindow(), app.isActive(), window.isVisible());
-    // With OpenDive itself in front, another app has to come forward, and ax.rs does that.
+    let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) else { return false };
     let had = window.isKeyWindow();
     if had {
         window.orderOut(None);
