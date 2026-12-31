@@ -1,0 +1,229 @@
+use crate::models::{CliBridgeStatus, ModelPlan, ProviderKind, ProviderProfile, ScreenContext};
+use crate::providers::prompt::parse_model_plan;
+use base64::Engine;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::process::Command;
+
+/// Extra search paths for macOS GUI bundles where shell PATH may not include Homebrew or npm globals.
+fn candidate_bin_paths(binary: &str) -> Vec<PathBuf> {
+    let mut candidates = vec![PathBuf::from(binary)];
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    let dirs_to_check = [
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        home.join(".local/bin"),
+        home.join(".npm-global/bin"),
+        home.join(".volta/bin"),
+        home.join(".bun/bin"),
+    ];
+    for d in dirs_to_check {
+        candidates.push(d.join(binary));
+    }
+    candidates
+}
+
+pub fn resolve_binary(binary: &str) -> Option<PathBuf> {
+    // Check explicit macOS paths first
+    for path in candidate_bin_paths(binary).into_iter().skip(1) {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    // Check PATH via `which`
+    std::process::Command::new("which")
+        .arg(binary)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+}
+
+pub async fn detect_all_cli_bridges() -> Vec<CliBridgeStatus> {
+    let specs = [
+        (
+            "claude-code-sub",
+            ProviderKind::ClaudeCodeCli,
+            "claude",
+            "claude login",
+            "npm install -g @anthropic-ai/claude-code",
+        ),
+        (
+            "codex-sub",
+            ProviderKind::CodexCli,
+            "codex",
+            "codex login",
+            "npm install -g @openai/codex",
+        ),
+        (
+            "gemini-sub",
+            ProviderKind::GeminiCli,
+            "gemini",
+            "gemini",
+            "npm install -g @google/gemini-cli",
+        ),
+    ];
+
+    let mut results = Vec::new();
+    for (provider_id, kind, binary, login_command, install_hint) in specs {
+        let resolved = resolve_binary(binary);
+        let (installed, version) = match resolved {
+            Some(bin_path) => {
+                let ver = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    Command::new(&bin_path).arg("--version").output(),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .filter(|o| o.status.success())
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                })
+                .filter(|s| !s.is_empty());
+                (true, ver)
+            }
+            None => (false, None),
+        };
+
+        results.push(CliBridgeStatus {
+            provider_id: provider_id.to_string(),
+            kind,
+            binary: binary.to_string(),
+            installed,
+            version,
+            login_command: login_command.to_string(),
+            install_hint: install_hint.to_string(),
+        });
+    }
+
+    results
+}
+
+/// Builds the official non-interactive invocation arguments for each subscription CLI.
+pub fn build_cli_args(kind: ProviderKind, model: &str, full_prompt: &str) -> Vec<String> {
+    match kind {
+        ProviderKind::ClaudeCodeCli => vec![
+            "-p".to_string(),
+            full_prompt.to_string(),
+            "--model".to_string(),
+            model.to_string(),
+            "--output-format".to_string(),
+            "text".to_string(),
+        ],
+        ProviderKind::CodexCli => vec![
+            "exec".to_string(),
+            "--model".to_string(),
+            model.to_string(),
+            "--skip-git-repo-check".to_string(),
+            full_prompt.to_string(),
+        ],
+        ProviderKind::GeminiCli => vec![
+            "-m".to_string(),
+            model.to_string(),
+            "-p".to_string(),
+            full_prompt.to_string(),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Invokes an official vendor CLI (Claude Code, Codex CLI, Gemini CLI) authenticated via the user's own subscription.
+pub async fn call_subscription_cli(
+    profile: &ProviderProfile,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    context: &ScreenContext,
+) -> Result<ModelPlan, String> {
+    let binary_name = profile.cli_binary.as_deref().unwrap_or(match profile.kind {
+        ProviderKind::ClaudeCodeCli => "claude",
+        ProviderKind::CodexCli => "codex",
+        ProviderKind::GeminiCli => "gemini",
+        _ => return Err("Provedor não é um CLI de assinatura.".to_string()),
+    });
+
+    let bin_path = resolve_binary(binary_name).ok_or_else(|| {
+        format!(
+            "CLI oficial '{}' não encontrado no seu Mac. Instale-o e faça login com sua assinatura na aba Provedores.",
+            binary_name
+        )
+    })?;
+
+    // If we have a screenshot, write a short-lived temp file so multimodal CLIs can inspect it if needed
+    let mut temp_screenshot: Option<PathBuf> = None;
+    if let Some(ref b64) = context.screenshot_base64 {
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+            let p = std::env::temp_dir()
+                .join(format!("opendive-cli-screen-{}.jpg", uuid::Uuid::new_v4()));
+            if fs::write(&p, bytes).is_ok() {
+                temp_screenshot = Some(p);
+            }
+        }
+    }
+
+    let combined_prompt = format!("{system_prompt}\n\n---\n\n{user_prompt}");
+    let mut args = build_cli_args(profile.kind, model, &combined_prompt);
+
+    // Attach image flag for Codex CLI (`--image <path>`) when screenshot exists
+    if profile.kind == ProviderKind::CodexCli {
+        if let Some(ref img_path) = temp_screenshot {
+            args.insert(1, "--image".to_string());
+            args.insert(2, img_path.to_string_lossy().to_string());
+        }
+    }
+
+    let output_res = tokio::time::timeout(
+        Duration::from_secs(75),
+        Command::new(&bin_path).args(&args).output(),
+    )
+    .await;
+
+    if let Some(ref p) = temp_screenshot {
+        let _ = fs::remove_file(p);
+    }
+
+    let output = output_res
+        .map_err(|_| format!("Timeout aguardando resposta da CLI '{}'.", binary_name))?
+        .map_err(|e| format!("Falha ao executar '{}': {e}", binary_name))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if !output.status.success() {
+        return Err(format!(
+            "CLI '{}' retornou erro ({}). Verifique se você já rodou o comando de login da assinatura. Detalhes: {}",
+            binary_name,
+            output.status,
+            if stderr.is_empty() { stdout } else { stderr }
+        ));
+    }
+
+    parse_model_plan(&stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_expected_official_cli_flags() {
+        let claude_args = build_cli_args(ProviderKind::ClaudeCodeCli, "sonnet", "hello");
+        assert_eq!(claude_args[0], "-p");
+        assert!(claude_args.contains(&"--output-format".to_string()));
+
+        let codex_args = build_cli_args(ProviderKind::CodexCli, "gpt-5.4", "hello");
+        assert_eq!(codex_args[0], "exec");
+        assert!(codex_args.contains(&"--skip-git-repo-check".to_string()));
+
+        let gemini_args = build_cli_args(ProviderKind::GeminiCli, "gemini-2.5-pro", "hello");
+        assert_eq!(gemini_args[0], "-m");
+        assert!(gemini_args.contains(&"-p".to_string()));
+    }
+}

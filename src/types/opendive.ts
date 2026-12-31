@@ -1,0 +1,190 @@
+export type AgentMode = 'guide' | 'copilot' | 'autopilot';
+
+export type AuthMethod = 'api_key' | 'subscription_cli' | 'local_server';
+
+export type ProviderKind =
+  | 'claude_code_cli'
+  | 'codex_cli'
+  | 'gemini_cli'
+  | 'gemini_api'
+  | 'anthropic_api'
+  | 'open_ai_api'
+  | 'open_router_api'
+  | 'ollama_local';
+
+export interface ProviderProfile {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  authMethod: AuthMethod;
+  model: string;
+  fastModel?: string | null;
+  baseUrl?: string | null;
+  cliBinary?: string | null;
+  enabled: boolean;
+  supportsVision: boolean;
+  description: string;
+  hasApiKey: boolean;
+}
+
+export interface SafetyPolicy {
+  blockedApps: string[];
+  blockedTitleKeywords: string[];
+  requireApprovalForShell: boolean;
+  requireApprovalForDestructive: boolean;
+  requireApprovalForExternalSend: boolean;
+  scanPromptInjection: boolean;
+  maxStepsPerTask: number;
+  actionDelayMs: number;
+  preferHybridTools: boolean;
+}
+
+export interface AppConfig {
+  activeProviderId: string;
+  fallbackProviderId?: string | null;
+  smartRoutingEnabled: boolean;
+  mode: AgentMode;
+  globalShortcut: string;
+  voiceLanguage: string;
+  providers: ProviderProfile[];
+  safety: SafetyPolicy;
+}
+
+export interface PermissionStatus {
+  platform: string;
+  isNativeMacos: boolean;
+  screenRecording: boolean;
+  accessibility: boolean;
+  automationAppleEvents: boolean;
+  microphone: boolean;
+}
+
+export interface CliBridgeStatus {
+  providerId: string;
+  kind: ProviderKind;
+  binary: string;
+  installed: boolean;
+  version?: string | null;
+  loginCommand: string;
+  installHint: string;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface UiElement {
+  id: string;
+  role: string;
+  title: string;
+  value?: string | null;
+  bounds: Rect;
+}
+
+export interface ScreenContext {
+  timestamp: string;
+  activeApp: string;
+  bundleId: string;
+  windowTitle: string;
+  screenWidth: number;
+  screenHeight: number;
+  scaleFactor: number;
+  elements: UiElement[];
+  screenshotBase64?: string | null;
+  screenshotMime?: string | null;
+}
+
+export type AnnotationShape = 'circle' | 'box' | 'arrow' | 'callout';
+
+export interface OverlayAnnotation {
+  id: string;
+  shape: AnnotationShape;
+  x: number;
+  y: number;
+  width?: number | null;
+  height?: number | null;
+  label: string;
+  color?: string | null;
+  stepNumber?: number | null;
+}
+
+export type AgentAction =
+  | {
+      type: 'click';
+      x: number;
+      y: number;
+      button?: string;
+      clicks?: number;
+      target_label?: string | null;
+    }
+  | { type: 'type_text'; text: string; press_enter?: boolean }
+  | { type: 'press_hotkey'; keys: string[] }
+  | { type: 'scroll'; x: number; y: number; delta_x: number; delta_y: number }
+  | { type: 'open_app'; app_name: string }
+  | { type: 'run_applescript'; script: string; summary: string }
+  | { type: 'run_shell'; command: string; summary: string }
+  | { type: 'annotate_overlay'; annotations: OverlayAnnotation[]; message: string }
+  | { type: 'clear_overlay' }
+  | { type: 'wait'; ms: number }
+  | { type: 'ask_user'; question: string }
+  | { type: 'done'; summary: string };
+
+export interface ApprovalRequest {
+  requestId: string;
+  reason: string;
+  riskLevel: string;
+  actionSummary: string;
+  action: AgentAction;
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  providerId: string;
+  mode: AgentMode;
+  activeApp: string;
+  summary: string;
+  outcome: string;
+  riskFlag?: string | null;
+}
+
+export type SessionEvent =
+  | {
+      kind: 'started';
+      session_id: string;
+      goal: string;
+      mode: AgentMode;
+      provider_name: string;
+    }
+  | {
+      kind: 'perceived';
+      step: number;
+      active_app: string;
+      window_title: string;
+      elements_count: number;
+      injection_warnings: string[];
+    }
+  | {
+      kind: 'planned';
+      step: number;
+      thought: string;
+      action_summary: string;
+      action: AgentAction;
+    }
+  | { kind: 'approval_needed'; request: ApprovalRequest }
+  | { kind: 'executed'; step: number; action_summary: string; output: string }
+  | {
+      kind: 'overlay_updated';
+      annotations: OverlayAnnotation[];
+      message?: string | null;
+    }
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'stopped'; reason: string }
+  | { kind: 'completed'; summary: string; steps: number }
+  | { kind: 'error'; message: string };
+
+export type NavSection = 'command' | 'providers' | 'safety' | 'permissions';
+export type ThemePreference = 'system' | 'light' | 'dark';

@@ -1,0 +1,478 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMode {
+    /// Only observes screen and draws visual circles/arrows/callouts on the click-through overlay. Zero clicks.
+    Guide,
+    /// Executes safe actions automatically, pauses for explicit user approval on destructive/external actions.
+    Copilot,
+    /// Autonomous execution with kill-switch protection (still respects hard blocklist & terminal/payment guards).
+    Autopilot,
+}
+
+impl Default for AgentMode {
+    fn default() -> Self {
+        Self::Copilot
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    /// Direct API key (BYOK) for lowest latency and full multimodal control.
+    ApiKey,
+    /// Uses an official vendor CLI signed in with the user's own subscription (Claude Code, Codex CLI, Gemini CLI).
+    SubscriptionCli,
+    /// Local OpenAI-compatible inference server (Ollama, LM Studio, MLX).
+    LocalServer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    // Official Subscription CLI Bridges
+    ClaudeCodeCli,
+    CodexCli,
+    GeminiCli,
+    // Direct API Providers (BYOK)
+    GeminiApi,
+    AnthropicApi,
+    OpenAiApi,
+    OpenRouterApi,
+    // Local Private Models
+    OllamaLocal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfile {
+    pub id: String,
+    pub name: String,
+    pub kind: ProviderKind,
+    pub auth_method: AuthMethod,
+    pub model: String,
+    pub fast_model: Option<String>,
+    pub base_url: Option<String>,
+    pub cli_binary: Option<String>,
+    pub enabled: bool,
+    pub supports_vision: bool,
+    pub description: String,
+    /// Never serialized to disk directly when using Keychain; held in memory or masked on read.
+    #[serde(default)]
+    pub has_api_key: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyPolicy {
+    pub blocked_apps: Vec<String>,
+    pub blocked_title_keywords: Vec<String>,
+    pub require_approval_for_shell: bool,
+    pub require_approval_for_destructive: bool,
+    pub require_approval_for_external_send: bool,
+    pub scan_prompt_injection: bool,
+    pub max_steps_per_task: u32,
+    pub action_delay_ms: u64,
+    pub prefer_hybrid_tools: bool,
+}
+
+impl Default for SafetyPolicy {
+    fn default() -> Self {
+        Self {
+            blocked_apps: vec![
+                "1Password".to_string(),
+                "Keychain Access".to_string(),
+                "Bitwarden".to_string(),
+                "KeePassXC".to_string(),
+                "Passwords".to_string(),
+            ],
+            blocked_title_keywords: vec![
+                "1Password".to_string(),
+                "Keychain".to_string(),
+                "Internet Banking".to_string(),
+                "Nubank".to_string(),
+                "Itaú".to_string(),
+                "Bradesco".to_string(),
+                "Chase".to_string(),
+                "Stripe Dashboard".to_string(),
+                "Private Browsing".to_string(),
+                "Incognito".to_string(),
+            ],
+            require_approval_for_shell: true,
+            require_approval_for_destructive: true,
+            require_approval_for_external_send: true,
+            scan_prompt_injection: true,
+            max_steps_per_task: 15,
+            action_delay_ms: 250,
+            prefer_hybrid_tools: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    pub active_provider_id: String,
+    pub fallback_provider_id: Option<String>,
+    pub smart_routing_enabled: bool,
+    pub mode: AgentMode,
+    pub global_shortcut: String,
+    pub voice_language: String,
+    pub providers: Vec<ProviderProfile>,
+    pub safety: SafetyPolicy,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            active_provider_id: "claude-code-sub".to_string(),
+            fallback_provider_id: Some("gemini-api".to_string()),
+            smart_routing_enabled: true,
+            mode: AgentMode::Copilot,
+            global_shortcut: "CommandOrControl+Shift+Space".to_string(),
+            voice_language: "pt-BR".to_string(),
+            providers: default_providers(),
+            safety: SafetyPolicy::default(),
+        }
+    }
+}
+
+pub fn default_providers() -> Vec<ProviderProfile> {
+    vec![
+        ProviderProfile {
+            id: "claude-code-sub".to_string(),
+            name: "Claude Pro / Max (Claude Code CLI)".to_string(),
+            kind: ProviderKind::ClaudeCodeCli,
+            auth_method: AuthMethod::SubscriptionCli,
+            model: "sonnet".to_string(),
+            fast_model: Some("haiku".to_string()),
+            base_url: None,
+            cli_binary: Some("claude".to_string()),
+            enabled: true,
+            supports_vision: true,
+            description: "Usa sua assinatura Claude Pro/Max via CLI oficial da Anthropic (`claude login`).".to_string(),
+            has_api_key: false,
+        },
+        ProviderProfile {
+            id: "codex-sub".to_string(),
+            name: "ChatGPT Plus / Pro (Codex CLI)".to_string(),
+            kind: ProviderKind::CodexCli,
+            auth_method: AuthMethod::SubscriptionCli,
+            model: "gpt-5.4".to_string(),
+            fast_model: Some("gpt-5.4-mini".to_string()),
+            base_url: None,
+            cli_binary: Some("codex".to_string()),
+            enabled: true,
+            supports_vision: true,
+            description: "Usa sua assinatura ChatGPT Plus/Pro via Codex CLI oficial da OpenAI (`codex login`).".to_string(),
+            has_api_key: false,
+        },
+        ProviderProfile {
+            id: "gemini-sub".to_string(),
+            name: "Google AI / Gemini (Gemini CLI)".to_string(),
+            kind: ProviderKind::GeminiCli,
+            auth_method: AuthMethod::SubscriptionCli,
+            model: "gemini-2.5-pro".to_string(),
+            fast_model: Some("gemini-2.5-flash".to_string()),
+            base_url: None,
+            cli_binary: Some("gemini".to_string()),
+            enabled: true,
+            supports_vision: true,
+            description: "Usa sua conta Google / assinatura Gemini via Gemini CLI oficial (`gemini`).".to_string(),
+            has_api_key: false,
+        },
+        ProviderProfile {
+            id: "gemini-api".to_string(),
+            name: "Google Gemini API (BYOK)".to_string(),
+            kind: ProviderKind::GeminiApi,
+            auth_method: AuthMethod::ApiKey,
+            model: "gemini-2.5-flash".to_string(),
+            fast_model: Some("gemini-2.5-flash".to_string()),
+            base_url: Some("https://generativelanguage.googleapis.com/v1beta".to_string()),
+            cli_binary: None,
+            enabled: true,
+            supports_vision: true,
+            description: "API direta com visão multimodal ultrarrápida e baixíssima latência.".to_string(),
+            has_api_key: false,
+        },
+        ProviderProfile {
+            id: "anthropic-api".to_string(),
+            name: "Anthropic Claude API (BYOK)".to_string(),
+            kind: ProviderKind::AnthropicApi,
+            auth_method: AuthMethod::ApiKey,
+            model: "claude-sonnet-4-5-20250929".to_string(),
+            fast_model: Some("claude-haiku-4-5-20251001".to_string()),
+            base_url: Some("https://api.anthropic.com/v1/messages".to_string()),
+            cli_binary: None,
+            enabled: true,
+            supports_vision: true,
+            description: "Excelente precisão para Computer Use, raciocínio de interface e AppleScript.".to_string(),
+            has_api_key: false,
+        },
+        ProviderProfile {
+            id: "openai-api".to_string(),
+            name: "OpenAI API (BYOK)".to_string(),
+            kind: ProviderKind::OpenAiApi,
+            auth_method: AuthMethod::ApiKey,
+            model: "gpt-4o".to_string(),
+            fast_model: Some("gpt-4o-mini".to_string()),
+            base_url: Some("https://api.openai.com/v1/chat/completions".to_string()),
+            cli_binary: None,
+            enabled: true,
+            supports_vision: true,
+            description: "API direta da OpenAI compatível com visão de tela e JSON estruturado.".to_string(),
+            has_api_key: false,
+        },
+        ProviderProfile {
+            id: "openrouter-api".to_string(),
+            name: "OpenRouter (Multi-modelo)".to_string(),
+            kind: ProviderKind::OpenRouterApi,
+            auth_method: AuthMethod::ApiKey,
+            model: "anthropic/claude-sonnet-4".to_string(),
+            fast_model: Some("google/gemini-2.5-flash".to_string()),
+            base_url: Some("https://openrouter.ai/api/v1/chat/completions".to_string()),
+            cli_binary: None,
+            enabled: true,
+            supports_vision: true,
+            description: "Uma única chave para alternar entre centenas de modelos multimodais.".to_string(),
+            has_api_key: false,
+        },
+        ProviderProfile {
+            id: "ollama-local".to_string(),
+            name: "Ollama / MLX Local (100% Privado)".to_string(),
+            kind: ProviderKind::OllamaLocal,
+            auth_method: AuthMethod::LocalServer,
+            model: "qwen2.5vl:7b".to_string(),
+            fast_model: Some("qwen2.5vl:3b".to_string()),
+            base_url: Some("http://127.0.0.1:11434/v1/chat/completions".to_string()),
+            cli_binary: None,
+            enabled: true,
+            supports_vision: true,
+            description: "Roda 100% no seu Mac Apple Silicon sem enviar nenhum pixel para a nuvem.".to_string(),
+            has_api_key: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionStatus {
+    pub platform: String,
+    pub is_native_macos: bool,
+    pub screen_recording: bool,
+    pub accessibility: bool,
+    pub automation_apple_events: bool,
+    pub microphone: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliBridgeStatus {
+    pub provider_id: String,
+    pub kind: ProviderKind,
+    pub binary: String,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub login_command: String,
+    pub install_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiElement {
+    pub id: String,
+    pub role: String,
+    pub title: String,
+    pub value: Option<String>,
+    pub bounds: Rect,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenContext {
+    pub timestamp: DateTime<Utc>,
+    pub active_app: String,
+    pub bundle_id: String,
+    pub window_title: String,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub scale_factor: f64,
+    pub elements: Vec<UiElement>,
+    pub screenshot_base64: Option<String>,
+    pub screenshot_mime: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationShape {
+    Circle,
+    Box,
+    Arrow,
+    Callout,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayAnnotation {
+    pub id: String,
+    pub shape: AnnotationShape,
+    pub x: f64,
+    pub y: f64,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub label: String,
+    pub color: Option<String>,
+    pub step_number: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentAction {
+    Click {
+        x: f64,
+        y: f64,
+        #[serde(default = "default_button")]
+        button: String,
+        #[serde(default = "default_clicks")]
+        clicks: u32,
+        target_label: Option<String>,
+    },
+    TypeText {
+        text: String,
+        #[serde(default)]
+        press_enter: bool,
+    },
+    PressHotkey {
+        keys: Vec<String>,
+    },
+    Scroll {
+        x: f64,
+        y: f64,
+        delta_x: i32,
+        delta_y: i32,
+    },
+    OpenApp {
+        app_name: String,
+    },
+    RunAppleScript {
+        script: String,
+        summary: String,
+    },
+    RunShell {
+        command: String,
+        summary: String,
+    },
+    AnnotateOverlay {
+        annotations: Vec<OverlayAnnotation>,
+        message: String,
+    },
+    ClearOverlay,
+    Wait {
+        ms: u64,
+    },
+    AskUser {
+        question: String,
+    },
+    Done {
+        summary: String,
+    },
+}
+
+fn default_button() -> String {
+    "left".to_string()
+}
+
+fn default_clicks() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPlan {
+    pub thought: String,
+    pub confidence: f32,
+    pub action: AgentAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequest {
+    pub request_id: String,
+    pub reason: String,
+    pub risk_level: String,
+    pub action_summary: String,
+    pub action: AgentAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub id: String,
+    pub timestamp: DateTime<Utc>,
+    pub provider_id: String,
+    pub mode: AgentMode,
+    pub active_app: String,
+    pub summary: String,
+    pub outcome: String,
+    pub risk_flag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionEvent {
+    Started {
+        session_id: String,
+        goal: String,
+        mode: AgentMode,
+        provider_name: String,
+    },
+    Perceived {
+        step: u32,
+        active_app: String,
+        window_title: String,
+        elements_count: usize,
+        injection_warnings: Vec<String>,
+    },
+    Planned {
+        step: u32,
+        thought: String,
+        action_summary: String,
+        action: AgentAction,
+    },
+    ApprovalNeeded {
+        request: ApprovalRequest,
+    },
+    Executed {
+        step: u32,
+        action_summary: String,
+        output: String,
+    },
+    OverlayUpdated {
+        annotations: Vec<OverlayAnnotation>,
+        message: Option<String>,
+    },
+    Blocked {
+        reason: String,
+    },
+    Stopped {
+        reason: String,
+    },
+    Completed {
+        summary: String,
+        steps: u32,
+    },
+    Error {
+        message: String,
+    },
+}

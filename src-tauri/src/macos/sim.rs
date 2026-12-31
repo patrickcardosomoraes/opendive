@@ -1,0 +1,121 @@
+use crate::macos::PlatformController;
+use crate::models::{AgentAction, PermissionStatus, Rect, ScreenContext, UiElement};
+use async_trait::async_trait;
+use chrono::Utc;
+use std::sync::Mutex;
+
+/// Deterministic macOS desktop simulator used on non-macOS hosts (Linux CI, tests, dev preview).
+pub struct SimulatedMacController {
+    active_app: Mutex<String>,
+    window_title: Mutex<String>,
+    executed_log: Mutex<Vec<String>>,
+}
+
+impl SimulatedMacController {
+    pub fn new() -> Self {
+        Self {
+            active_app: Mutex::new("Figma".to_string()),
+            window_title: Mutex::new("OpenDive Launch Deck — Figma".to_string()),
+            executed_log: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_active_window(&self, app: &str, title: &str) {
+        *self.active_app.lock().unwrap() = app.to_string();
+        *self.window_title.lock().unwrap() = title.to_string();
+    }
+
+    #[cfg(test)]
+    pub fn executed_actions(&self) -> Vec<String> {
+        self.executed_log.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl PlatformController for SimulatedMacController {
+    async fn check_permissions(&self) -> PermissionStatus {
+        PermissionStatus {
+            platform: format!("{} (Simulador macOS)", std::env::consts::OS),
+            is_native_macos: false,
+            screen_recording: true,
+            accessibility: true,
+            automation_apple_events: true,
+            microphone: true,
+        }
+    }
+
+    async fn open_permission_pane(&self, permission: &str) -> Result<(), String> {
+        self.executed_log
+            .lock()
+            .unwrap()
+            .push(format!("open_permission_pane:{permission}"));
+        Ok(())
+    }
+
+    async fn capture_context(
+        &self,
+        _include_screenshot: bool,
+        max_elements: usize,
+    ) -> Result<ScreenContext, String> {
+        let app = self.active_app.lock().unwrap().clone();
+        let title = self.window_title.lock().unwrap().clone();
+
+        let mut elements = vec![
+            UiElement {
+                id: "ax-1".into(),
+                role: "AXButton".into(),
+                title: "Share".into(),
+                value: None,
+                bounds: Rect { x: 1320.0, y: 54.0, width: 78.0, height: 32.0 },
+            },
+            UiElement {
+                id: "ax-2".into(),
+                role: "AXButton".into(),
+                title: "Export PNG".into(),
+                value: None,
+                bounds: Rect { x: 1210.0, y: 690.0, width: 184.0, height: 36.0 },
+            },
+            UiElement {
+                id: "ax-3".into(),
+                role: "AXTextField".into(),
+                title: "Search Layers".into(),
+                value: Some("Hero Frame".into()),
+                bounds: Rect { x: 24.0, y: 96.0, width: 210.0, height: 28.0 },
+            },
+            UiElement {
+                id: "ax-4".into(),
+                role: "AXMenuItem".into(),
+                title: "Layer Mask".into(),
+                value: None,
+                bounds: Rect { x: 420.0, y: 188.0, width: 140.0, height: 26.0 },
+            },
+        ];
+        elements.truncate(max_elements);
+
+        Ok(ScreenContext {
+            timestamp: Utc::now(),
+            active_app: app.clone(),
+            bundle_id: format!("com.simulated.{}", app.to_lowercase().replace(' ', "")),
+            window_title: title,
+            screen_width: 1440,
+            screen_height: 900,
+            scale_factor: 2.0,
+            elements,
+            screenshot_base64: None,
+            screenshot_mime: None,
+        })
+    }
+
+    async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
+        let desc = crate::safety::describe_action(action);
+        self.executed_log.lock().unwrap().push(desc.clone());
+
+        if let AgentAction::OpenApp { app_name } = action {
+            *self.active_app.lock().unwrap() = app_name.clone();
+            *self.window_title.lock().unwrap() = format!("{app_name} — Janela Principal");
+        }
+
+        Ok(format!("[Simulado] {desc}"))
+    }
+}

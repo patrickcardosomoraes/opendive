@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>OpenDive precisa capturar a tela para enxergar o contexto visual, destacar elementos no Modo Guia e executar ações autorizadas por você.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>OpenDive usa Apple Events (AppleScript/JXA) para automação híbrida rápida e leitura de contexto de janelas no macOS.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>OpenDive usa o microfone para receber comandos de voz em tempo real quando você ativa a captura de voz.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>OpenDive usa reconhecimento de fala para converter sua voz em ações de controle do computador.</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+</dict>
+</plist>
