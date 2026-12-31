@@ -31,7 +31,6 @@ extern "C" {
         out: *mut CFArrayRef,
     ) -> i32;
     fn AXUIElementSetAttributeValue(el: AXUIElementRef, name: CFStringRef, value: CFTypeRef) -> i32;
-    fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, out: *mut AXUIElementRef) -> i32;
     fn AXUIElementPerformAction(el: AXUIElementRef, name: CFStringRef) -> i32;
     fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, seconds: f32) -> i32;
     fn AXUIElementGetTypeID() -> usize;
@@ -253,43 +252,58 @@ fn inside(frame: &Rect, x: f64, y: f64) -> bool {
 /// Presses the button at a point of the app that is there, even with the bar over it. `None` when
 /// it is not a button of a normal window: pages listen to the mouse itself.
 pub fn press_at(x: f64, y: f64) -> Option<bool> {
-    let pid = windows_on_screen().into_iter().find(|w| w.frame.as_ref().is_some_and(|f| inside(f, x, y)))?.pid;
+    let windows = windows_on_screen();
+    let pid = windows.iter().find(|w| w.frame.as_ref().is_some_and(|f| inside(f, x, y)))?.pid;
     let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
     unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 1.0) };
-    let mut out: AXUIElementRef = std::ptr::null();
-    let status = unsafe { AXUIElementCopyElementAtPosition(app.0.as_CFTypeRef(), x as f32, y as f32, &mut out) };
-    if status != 0 || out.is_null() {
-        return None;
-    }
-    let mut at = Element(unsafe { CFType::wrap_under_create_rule(out) });
-    let mut button = None;
-    // The point can be on the picture or the text inside the button.
-    for depth in 0..30 {
-        let role = text(at.attribute("AXRole").as_ref());
-        if role == "AXWebArea" {
-            return None;
-        }
-        let parent = at.attribute("AXParent").and_then(|p| Element::from_type(&p));
-        if button.is_none() && depth < 3 && PRESSABLE.contains(&role.as_str()) {
-            button = Some(at);
-        }
-        match parent {
-            Some(parent) => at = parent,
-            None => break,
-        }
-    }
-    let button = button?;
+    // The same tree that gave the position. Asking what is at a point does not reach save panels,
+    // which macOS draws from another process.
+    let button = ["AXFocusedWindow", "AXMainWindow"]
+        .iter()
+        .filter_map(|name| app.attribute(name).and_then(|w| Element::from_type(&w)))
+        .find_map(|window| button_at(window, x, y))?;
     if button.attribute("AXEnabled").and_then(|v| v.downcast::<CFBoolean>()).map(bool::from) == Some(false) {
         return Some(false);
     }
     unsafe { AXUIElementSetMessagingTimeout(button.0.as_CFTypeRef(), 1.0) };
     let press = CFString::new("AXPress");
-    match unsafe { AXUIElementPerformAction(button.0.as_CFTypeRef(), press.as_concrete_TypeRef()) } {
-        0 => Some(true),
-        // The app got it and is busy with what it opened. What changes on screen tells the rest.
-        CANNOT_COMPLETE => Some(true),
-        _ => None,
+    let status = unsafe { AXUIElementPerformAction(button.0.as_CFTypeRef(), press.as_concrete_TypeRef()) };
+    #[cfg(test)]
+    println!("  AXPress: {status}");
+    // Busy with what it opened, the app may not answer in time. What changes on screen tells the rest.
+    (status == 0 || status == CANNOT_COMPLETE).then_some(true)
+}
+
+/// The smallest button under a point, outside of web pages.
+fn button_at(window: Element, x: f64, y: f64) -> Option<Element> {
+    let reader = Reader::new();
+    let deadline = Instant::now() + TIME_LIMIT;
+    let mut best: Option<(f64, Element)> = None;
+    let mut queue = VecDeque::from([window]);
+    let mut seen = 0;
+    while let Some(element) = queue.pop_front() {
+        seen += 1;
+        if seen > MAX_NODES || Instant::now() > deadline {
+            break;
+        }
+        let Some(node) = reader.read(&element) else { continue };
+        if node.role == "AXWebArea" {
+            continue;
+        }
+        if node.role == "AXSheet" {
+            // A button of the window under it does not answer.
+            best = None;
+            queue.clear();
+        }
+        if let Some(b) = node.bounds.as_ref().filter(|b| PRESSABLE.contains(&node.role.as_str()) && inside(b, x, y)) {
+            let area = b.width * b.height;
+            if best.as_ref().is_none_or(|(smallest, _)| area < *smallest) {
+                best = Some((area, element));
+            }
+        }
+        queue.extend(node.children.into_iter().take(60));
     }
+    best.map(|(_, button)| button)
 }
 
 const CANNOT_COMPLETE: i32 = -25204;
