@@ -108,6 +108,12 @@ jobs:
         timeout-minutes: 9
         run: ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
+      # Teaches a task with made up invoices, rehearses it and repeats it in a real Safari.
+      - name: Teach and repeat on this Mac
+        continue-on-error: true
+        timeout-minutes: 5
+        run: ./scripts/fotos-no-mac/ensinar.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
+
       - name: Upload the pictures
         if: always()
         continue-on-error: true

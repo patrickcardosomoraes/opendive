@@ -38,6 +38,15 @@ copia() {
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$HERE/../../exemplos/notas-de-teste" >/dev/null 2>&1 & SITE=$!
 trap 'kill $SITE 2>/dev/null' EXIT
 sleep 1; open -a Safari "http://127.0.0.1:8765/lista.html"; sleep 5
+onde() { echo "  Safari $1: $(safari | grep -v "AXMenu\|AXToolbar" | cut -c1-70 | head -${2:-14} | paste -sd'|' -)"; }
+prova() { # nome comando
+  for _ in $(seq 1 12); do read -r x y w h <<< "$(na_pagina "Nota 1043")"; [ -n "${x:-}" ] && break; sleep 1; done
+  [ -z "${x:-}" ] && { echo "  $1: sem link"; return; }
+  "$OUT/mao" "$2" $((x + w / 2)) $((y + h / 2)); sleep 1.5
+  echo "  $1: $(safari | head -1 | cut -c1-60)"
+  [ -n "$(safari | head -1 | grep "Notas de teste")" ] || { "$OUT/mao" cmd 123; sleep 1.5; }
+}
+if [ -n "${DEBUG_CLIQUE:-}" ]; then prova "sem o app, clique" click; prova "sem o app, clique de novo" click; prova "sem o app, clique contado" click1; prova "sem o app, contado de novo" click1; fi
 "$APP" > "$OUT/ensinar.log" 2>&1 & PID=$!
 espera "Pergunte ou peça" 20; sleep 1
 read -r X Y _ <<< "$(todos "Pergunte ou peça" | head -1)"; X=$((X + 30)); Y=$((Y + 11))
@@ -46,11 +55,10 @@ comeca() {
   mao click "$X" "$Y"; sleep 0.8; aperta "Ensinar uma tarefa para eu repetir"; sleep 1
   aperta "Ensinar uma tarefa"; espera "Faça a tarefa com um item" 5; sleep 1.5
 }
-onde() { echo "  Safari $1: $(safari | grep -v "AXMenu\|AXToolbar" | cut -c1-70 | head -${2:-14} | paste -sd'|' -)"; }
 if [ -n "${DEBUG_CLIQUE:-}" ]; then
-  onde inicio 30
-  read -r x y w h <<< "$(na_pagina "Nota 1043")"; echo "  link em $x $y $w $h"; meio "$x" "$y" "$w" "$h"; sleep 2; onde "depois do clique sem ensinar" 30
-  mao cmd 123; sleep 2; onde "depois de voltar" 30
+  prova "app aberto, clique" click; prova "app aberto, contado" click1
+  comeca; prova "ensinando, contado" click1; prova "ensinando, contado de novo" click1; prova "ensinando, clique" click
+  aperta "Desistir de ensinar"; sleep 1.5
 fi
 echo "== mostrar uma vez"
 comeca; tem "Faça a tarefa com um item"
@@ -75,7 +83,6 @@ aperta "Guardar e ensaiar"; espera "Repetir para 5 itens?" 8; sleep 0.8; foto "3
 tem "Repetir para 5 itens?"; tem "Nada. Eu só abro e leio."
 [ -n "$(safari | grep "Notas de teste")" ] && certo "o ensaio não saiu da lista" || errado "o ensaio mexeu na página"
 
-[ -n "${DEBUG_CLIQUE:-}" ] && cat "$CASA"/recipes/recipe-*.json
 echo "== repetir"
 inicio=$(date +%s); aperta "Repetir os 5"
 for _ in $(seq 1 90); do [ -n "$(todos "Parei, porque")$(todos "Copiar tabela")" ] && break; sleep 0.33; done; foto "4-pausa"
