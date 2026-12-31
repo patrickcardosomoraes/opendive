@@ -38,15 +38,6 @@ copia() {
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$HERE/../../exemplos/notas-de-teste" >/dev/null 2>&1 & SITE=$!
 trap 'kill $SITE 2>/dev/null' EXIT
 sleep 1; open -a Safari "http://127.0.0.1:8765/lista.html"; sleep 5
-onde() { echo "  Safari $1: $(safari | grep -v "AXMenu\|AXToolbar" | cut -c1-70 | head -${2:-14} | paste -sd'|' -)"; }
-prova() { # nome comando
-  for _ in $(seq 1 12); do read -r x y w h <<< "$(na_pagina "Nota 1043")"; [ -n "${x:-}" ] && break; sleep 1; done
-  [ -z "${x:-}" ] && { echo "  $1: sem link"; return; }
-  "$OUT/mao" "$2" $((x + w / 2)) $((y + h / 2)); sleep 1.5
-  echo "  $1: $(safari | head -1 | cut -c1-60)"
-  [ -n "$(safari | head -1 | grep "Notas de teste")" ] || { "$OUT/mao" cmd 123; sleep 1.5; }
-}
-if [ -n "${DEBUG_CLIQUE:-}" ]; then prova "sem o app, clique" click; prova "sem o app, clique de novo" click; prova "sem o app, clique contado" click1; prova "sem o app, contado de novo" click1; fi
 "$APP" > "$OUT/ensinar.log" 2>&1 & PID=$!
 espera "Pergunte ou peça" 20; sleep 1
 read -r X Y _ <<< "$(todos "Pergunte ou peça" | head -1)"; X=$((X + 30)); Y=$((Y + 11))
@@ -55,15 +46,9 @@ comeca() {
   mao click "$X" "$Y"; sleep 0.8; aperta "Ensinar uma tarefa para eu repetir"; sleep 1
   aperta "Ensinar uma tarefa"; espera "Faça a tarefa com um item" 5; sleep 1.5
 }
-if [ -n "${DEBUG_CLIQUE:-}" ]; then
-  prova "app aberto, clique" click; prova "app aberto, contado" click1
-  comeca; prova "ensinando, contado" click1; prova "ensinando, contado de novo" click1; prova "ensinando, clique" click
-  aperta "Desistir de ensinar"; sleep 1.5
-fi
 echo "== mostrar uma vez"
 comeca; tem "Faça a tarefa com um item"
 read -r x y w h <<< "$(na_pagina "Nota 1042")"; meio "$x" "$y" "$w" "$h"; sleep 2.5
-[ -n "${DEBUG_CLIQUE:-}" ] && { echo "  link em $x $y $w $h"; onde "ensinando, depois do clique" 30; }
 [ -n "$(na_pagina "Nota fiscal 1042")$(safari | grep "Nota fiscal 1042")" ] && certo "a nota abriu" || errado "a nota não abriu"
 copia "Tecidos Aurora"; copia "R\\$ 1.250,00"
 foto "1-mostrando"
@@ -71,7 +56,6 @@ tem "Clicou em “Nota 1042”"; tem "Copiou “Tecidos Aurora”"; tem "Copiou 
 mao cmd 123; sleep 2; tem "Voltou para a página anterior"
 aperta "Terminar"; espera "Guardar e ensaiar" 6; sleep 0.5; foto "2-receita"
 
-[ -n "${DEBUG_CLIQUE:-}" ] && { onde "no fim" 8; }
 echo "== a receita"
 tem "Nota {item}"; tem "Fornecedor"; tem "Valor total"; tem "1042, 1043, 1044, 1045, 1046" "os outros itens da lista:"
 read -r x y w h <<< "$(mao texts "$PID" | grep -E " AXTextField (Separar valores acima de|sem limite)" | head -1 | cut -d' ' -f1-4)"

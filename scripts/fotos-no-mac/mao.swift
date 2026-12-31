@@ -7,9 +7,10 @@ import ImageIO
 let a = CommandLine.arguments
 func n(_ i: Int) -> Double { Double(a[i]) ?? 0 }
 func pause(_ s: Double) { Thread.sleep(forTimeInterval: s) }
-func mouse(_ type: CGEventType, _ x: Double, _ y: Double, _ count: Int64 = 0) {
+func mouse(_ type: CGEventType, _ x: Double, _ y: Double) {
   let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)
-  if count > 0 { e?.setIntegerValueField(.mouseEventClickState, value: count) }
+  // Um mouse de verdade diz que é o primeiro clique, e não um duplo.
+  if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
   e?.post(tap: .cghidEventTap)
 }
 
@@ -85,10 +86,6 @@ case "cmd":
     e?.flags = .maskCommand; e?.post(tap: .cghidEventTap); pause(0.04)
   }
   CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false)?.post(tap: .cghidEventTap)
-case "click1":
-  mouse(.mouseMoved, n(2), n(3)); pause(0.25)
-  mouse(.leftMouseDown, n(2), n(3), 1); pause(0.06)
-  mouse(.leftMouseUp, n(2), n(3), 1)
 case "drag":
   mouse(.mouseMoved, n(2), n(3)); pause(0.25)
   mouse(.leftMouseDown, n(2), n(3)); pause(0.1)
