@@ -73,11 +73,13 @@ impl Steering {
     }
 
     async fn arrived(&self) {
-        let notified = self.notify.notified();
-        if self.is_waiting() {
-            return;
+        loop {
+            let notified = self.notify.notified();
+            if self.is_waiting() {
+                return;
+            }
+            notified.await;
         }
-        notified.await;
     }
 }
 
@@ -1088,5 +1090,19 @@ mod tests {
         task.await.unwrap().unwrap();
         assert!(sim.executed_actions().is_empty());
         assert!(planner.saw.lock().unwrap()[1].iter().any(|h| h.contains("Troque por Maria")));
+    }
+
+    #[tokio::test]
+    async fn half_written_words_do_not_throw_the_answer_away() {
+        let steering = Steering::default();
+        let listener = steering.clone();
+        let heard = tokio::spawn(async move { listener.arrived().await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        steering.set_composing(true);
+        steering.set_composing(false);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!heard.is_finished());
+        steering.say("Agora sim".into());
+        heard.await.unwrap();
     }
 }
