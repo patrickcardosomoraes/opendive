@@ -408,6 +408,12 @@ pub enum AgentAction {
     },
 }
 
+/// Longest side of the picture sent to the AI. Up to this size one pixel is one point of the
+/// screen, so the coordinates the model reads in the picture are the ones to click.
+pub fn picture_side(screen_width: u32, screen_height: u32) -> u32 {
+    screen_width.max(screen_height).min(1568)
+}
+
 fn default_button() -> String {
     "left".to_string()
 }

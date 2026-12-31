@@ -1,7 +1,5 @@
 use crate::macos::PlatformController;
-use crate::models::{
-    AgentAction, PermissionStatus, Rect, ScreenContext, UiElement, VisibleWindow,
-};
+use crate::models::{picture_side, AgentAction, PermissionStatus, ScreenContext};
 use async_trait::async_trait;
 use base64::Engine;
 use chrono::Utc;
@@ -16,7 +14,6 @@ use core_graphics::event::{
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
-use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -114,179 +111,6 @@ async fn automation_works() -> bool {
         .unwrap_or(false)
 }
 
-#[derive(Debug, Deserialize)]
-struct JxaContextPayload {
-    active_app: String,
-    bundle_id: String,
-    window_title: String,
-    elements: Vec<JxaElement>,
-    #[serde(default)]
-    windows: Vec<VisibleWindow>,
-}
-
-#[derive(Debug, Deserialize)]
-struct JxaElement {
-    role: String,
-    title: String,
-    value: Option<String>,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-/// Without knowing which app is in front there is no privacy check, so there is no capture.
-fn parse_inspection(success: bool, stdout: &[u8]) -> Result<JxaContextPayload, String> {
-    serde_json::from_slice::<JxaContextPayload>(stdout)
-        .ok()
-        .filter(|p| success && !p.active_app.trim().is_empty())
-        .ok_or_else(|| {
-            "Não consegui ver qual app está aberto, então não olhei a tela. Confira as permissões de Acessibilidade e Automação.".to_string()
-        })
-}
-
-const JXA_INSPECT_SCRIPT: &str = r#"
-ObjC.import("CoreGraphics");
-ObjC.import("Foundation");
-
-function listWindows() {
-  const out = [];
-  try {
-    const opts = $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements;
-    const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(opts, 0))) || [];
-    for (let i = 0; i < list.length; i++) {
-      const w = list[i];
-      const app = String((w && w.kCGWindowOwnerName) || "");
-      if (!app || Number(w.kCGWindowLayer) !== 0 || app.toLowerCase() === "opendive") continue;
-      out.push({ app: app, title: String(w.kCGWindowName || "") });
-    }
-  } catch (e) {}
-  return out;
-}
-
-function resolveTopTargetProcess(se) {
-  let front = null;
-  try { front = se.applicationProcesses.whose({ frontmost: true })[0]; } catch (e) {}
-  if (front) {
-    let fname = "";
-    let fbundle = "";
-    try { fname = String(front.name() || ""); } catch (e) {}
-    try { fbundle = String(front.bundleIdentifier() || ""); } catch (e) {}
-    const isSelf = fname.toLowerCase() === "opendive" || fbundle === "dev.opendive.desktop";
-    if (!isSelf) {
-      return front;
-    }
-  }
-
-  // When OpenDive itself is frontmost (user clicked Executar inside OpenDive),
-  // inspect WindowServer z-order (layer 0) to target the window immediately behind OpenDive.
-  try {
-    const opts = $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements;
-    const rawList = $.CGWindowListCopyWindowInfo(opts, 0);
-    const list = ObjC.deepUnwrap(ObjC.castRefToObject(rawList)) || [];
-    for (let i = 0; i < list.length; i++) {
-      const w = list[i];
-      if (!w || Number(w.kCGWindowLayer) !== 0) continue;
-      const owner = String(w.kCGWindowOwnerName || "");
-      const pid = Number(w.kCGWindowOwnerPID || 0);
-      if (!owner || owner.toLowerCase() === "opendive" || owner === "Window Server") continue;
-      if (pid > 0) {
-        const matches = se.applicationProcesses.whose({ unixId: pid });
-        if (matches && matches.length > 0) {
-          return matches[0];
-        }
-      }
-      const byName = se.applicationProcesses.whose({ name: owner });
-      if (byName && byName.length > 0) {
-        return byName[0];
-      }
-    }
-  } catch (e) {}
-
-  return front;
-}
-
-function run(argv) {
-  const maxElements = argv.length > 0 ? parseInt(argv[0], 10) : 60;
-  const se = Application("System Events");
-  // Left empty on purpose: when the front app cannot be read, the capture must fail
-  // instead of passing the privacy check as if it were the desktop.
-  let activeApp = "";
-  let bundleId = "";
-  let windowTitle = "";
-  const elements = [];
-
-  try {
-    const target = resolveTopTargetProcess(se);
-    if (target) {
-      activeApp = target.name() || "";
-      try { bundleId = target.bundleIdentifier() || ""; } catch (e) {}
-      const wins = target.windows();
-      if (wins && wins.length > 0) {
-        const win = wins[0];
-        try { windowTitle = win.name() || ""; } catch (e) {}
-
-        const interestingRoles = new Set([
-          "AXButton", "AXTextField", "AXTextArea", "AXLink",
-          "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
-          "AXTabButton", "AXComboBox", "AXStaticText", "AXSearchField"
-        ]);
-
-        const queue = [win];
-        let visited = 0;
-        while (queue.length > 0 && elements.length < maxElements && visited < 350) {
-          const node = queue.shift();
-          visited++;
-          try {
-            const role = node.role();
-            if (interestingRoles.has(role)) {
-              let title = "";
-              let value = null;
-              try { title = node.title() || node.description() || node.name() || ""; } catch (e) {}
-              try {
-                const rawVal = node.value();
-                if (typeof rawVal === "string" && rawVal.length > 0 && rawVal.length <= 160) {
-                  value = rawVal;
-                }
-              } catch (e) {}
-              if (title || value) {
-                const pos = node.position();
-                const sz = node.size();
-                if (pos && sz && sz[0] > 4 && sz[1] > 4) {
-                  elements.push({
-                    role: String(role),
-                    title: String(title || value || "").slice(0, 120),
-                    value: value ? String(value).slice(0, 120) : null,
-                    x: Number(pos[0]),
-                    y: Number(pos[1]),
-                    width: Number(sz[0]),
-                    height: Number(sz[1])
-                  });
-                }
-              }
-            }
-            const children = node.uiElements();
-            if (children && children.length > 0) {
-              for (let i = 0; i < Math.min(children.length, 40); i++) {
-                queue.push(children[i]);
-              }
-            }
-          } catch (e) {}
-        }
-      }
-    }
-  } catch (e) {}
-
-  return JSON.stringify({
-    active_app: activeApp,
-    bundle_id: bundleId,
-    window_title: windowTitle,
-    elements: elements,
-    windows: listWindows()
-  });
-}
-"#;
-
 #[async_trait]
 impl PlatformController for MacOsController {
     async fn check_permissions(&self) -> PermissionStatus {
@@ -376,76 +200,29 @@ impl PlatformController for MacOsController {
         let pixel_w = display.pixels_wide().max(1) as f64;
         let scale_factor = (pixel_w / bounds.size.width.max(1.0)).clamp(1.0, 3.0);
 
-        // 1. Inspect frontmost app & Accessibility Tree via JXA
-        let jxa_out = Command::new("/usr/bin/osascript")
-            .args(["-l", "JavaScript", "-e", JXA_INSPECT_SCRIPT, &max_elements.to_string()])
-            .output()
+        let seen = tokio::task::spawn_blocking(move || super::ax::inspect(max_elements))
             .await
-            .map_err(|e| format!("Falha ao consultar Accessibility Tree: {e}"))?;
+            .map_err(|e| format!("Falha ao ler a tela: {e}"))??;
 
-        let parsed = parse_inspection(jxa_out.status.success(), &jxa_out.stdout)?;
-
-        let elements: Vec<UiElement> = parsed
-            .elements
-            .into_iter()
-            .enumerate()
-            .map(|(i, el)| UiElement {
-                id: format!("ax-{}", i + 1),
-                role: el.role,
-                title: el.title,
-                value: el.value,
-                bounds: Rect {
-                    x: el.x,
-                    y: el.y,
-                    width: el.width,
-                    height: el.height,
-                },
-            })
-            .collect();
-
-        // 2. Capture compact JPEG screenshot silently via native screencapture
-        let (screenshot_base64, screenshot_mime) = if include_screenshot {
-            let tmp_path = std::env::temp_dir()
-                .join(format!("opendive-capture-{}.jpg", uuid::Uuid::new_v4()));
-            let cap_status = Command::new("/usr/sbin/screencapture")
-                .args(["-x", "-t", "jpg", "-C"])
-                .arg(&tmp_path)
-                .status()
-                .await;
-
-            match cap_status {
-                Ok(s) if s.success() => {
-                    let data = fs::read(&tmp_path).ok();
-                    let _ = fs::remove_file(&tmp_path);
-                    match data {
-                        Some(bytes) => (
-                            Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-                            Some("image/jpeg".to_string()),
-                        ),
-                        None => (None, None),
-                    }
-                }
-                _ => {
-                    let _ = fs::remove_file(&tmp_path);
-                    (None, None)
-                }
-            }
+        let screenshot = if include_screenshot {
+            take_picture(picture_side(screen_width, screen_height)).await
         } else {
-            (None, None)
+            None
         };
 
         Ok(ScreenContext {
             timestamp: Utc::now(),
-            active_app: parsed.active_app,
-            bundle_id: parsed.bundle_id,
-            window_title: parsed.window_title,
+            active_app: seen.active_app,
+            bundle_id: seen.bundle_id,
+            window_title: seen.window_title,
             screen_width,
             screen_height,
             scale_factor,
-            elements,
-            visible_windows: parsed.windows,
-            screenshot_base64,
-            screenshot_mime,
+            elements: seen.elements,
+            visible_windows: seen.windows,
+            screenshot_mime: screenshot.as_ref().map(|_| "image/jpeg".to_string()),
+            screenshot_base64: screenshot
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
         })
     }
 
@@ -563,6 +340,25 @@ impl PlatformController for MacOsController {
             AgentAction::Done { summary } => Ok(summary.clone()),
         }
     }
+}
+
+/// Main screen, no sound, no cursor. The full-size file only lives in a private temporary folder.
+async fn take_picture(max_side: u32) -> Option<Vec<u8>> {
+    let file = std::env::temp_dir().join(format!("opendive-capture-{}.jpg", uuid::Uuid::new_v4()));
+    let taken = Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-m", "-t", "jpg"])
+        .arg(&file)
+        .kill_on_drop(true)
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+    let copy = file.clone();
+    let picture = tokio::task::spawn_blocking(move || super::shot::shrink(&copy, max_side))
+        .await
+        .ok()
+        .flatten();
+    let _ = fs::remove_file(&file);
+    if taken { picture } else { None }
 }
 
 fn ensure_accessibility_trusted() -> Result<(), String> {
@@ -695,15 +491,48 @@ fn map_macos_keycode(key: &str) -> Option<CGKeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
-    #[test]
-    fn refuses_to_look_when_the_front_app_is_unknown() {
-        let empty = br#"{"active_app":"","bundle_id":"","window_title":"","elements":[]}"#;
-        assert!(parse_inspection(true, empty).is_err());
-        assert!(parse_inspection(true, b"").is_err());
-
-        let finder = br#"{"active_app":"Finder","bundle_id":"com.apple.finder","window_title":"","elements":[],"windows":[{"app":"1Password","title":""}]}"#;
-        assert!(parse_inspection(false, finder).is_err());
-        assert_eq!(parse_inspection(true, finder).unwrap().windows.len(), 1);
+    /// Run by hand or on the build machine: `cargo test measures_the_screen -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn measures_the_screen() {
+        let mac = MacOsController::new();
+        println!("tela liberada: {}, acessibilidade: {}", mac.can_see_screen(), unsafe { AXIsProcessTrusted() });
+        for with_picture in [false, true] {
+            for _ in 0..4 {
+                let start = Instant::now();
+                match mac.capture_context(with_picture, 45).await {
+                    Ok(seen) => println!(
+                        "imagem={with_picture} {} ms, app={}, controles={}, imagem={} KB",
+                        start.elapsed().as_millis(),
+                        seen.active_app,
+                        seen.elements.len(),
+                        seen.screenshot_base64.map_or(0, |b| b.len() * 3 / 4096),
+                    ),
+                    Err(err) => println!("imagem={with_picture} erro: {err}"),
+                }
+            }
+        }
+        if let Ok(script) = std::env::var("OLD_INSPECT") {
+            for _ in 0..4 {
+                let start = Instant::now();
+                let out = Command::new("/usr/bin/osascript")
+                    .args(["-l", "JavaScript", &script, "45"])
+                    .output()
+                    .await
+                    .unwrap();
+                let read = start.elapsed().as_millis();
+                let start = Instant::now();
+                let file = std::env::temp_dir().join("opendive-old.jpg");
+                let _ = Command::new("/usr/sbin/screencapture").args(["-x", "-t", "jpg", "-C"]).arg(&file).status().await;
+                println!(
+                    "antes: leitura {read} ms, captura {} ms, imagem={} KB, {}",
+                    start.elapsed().as_millis(),
+                    fs::metadata(&file).map_or(0, |m| m.len() / 1024),
+                    String::from_utf8_lossy(&out.stdout).chars().take(160).collect::<String>()
+                );
+            }
+        }
     }
 }

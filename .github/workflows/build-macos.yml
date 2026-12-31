@@ -48,6 +48,17 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
+      - name: Measure screen reading
+        continue-on-error: true
+        env:
+          OLD_INSPECT: ${{ github.workspace }}/scripts/medir/leitura-antiga.js
+        run: |
+          for app in TextEdit Safari; do
+            open -a "$app"; sleep 6
+            [ "$app" = Safari ] && open -a Safari "https://pt.wikipedia.org/wiki/Brasil" && sleep 8
+            cargo test --locked --manifest-path src-tauri/Cargo.toml measures_the_screen -- --ignored --nocapture || true
+          done
+
       - name: Build macOS Universal App & DMG
         env:
           APPLE_SIGNING_IDENTITY: "-"

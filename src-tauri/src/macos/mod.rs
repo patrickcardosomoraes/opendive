@@ -3,7 +3,11 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 #[cfg(target_os = "macos")]
+mod ax;
+#[cfg(target_os = "macos")]
 pub mod native;
+#[cfg(target_os = "macos")]
+mod shot;
 
 #[cfg(any(test, not(target_os = "macos")))]
 pub mod sim;
