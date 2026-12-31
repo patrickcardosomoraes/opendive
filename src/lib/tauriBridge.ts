@@ -582,11 +582,18 @@ export async function subscribeSessionEvents(
   };
 }
 
+export interface OverlaySyncPayload {
+  annotations: OverlayAnnotation[];
+  message?: string | null;
+  sourceWidth?: number;
+  sourceHeight?: number;
+}
+
 export async function subscribeOverlaySync(
-  handler: (payload: { annotations: OverlayAnnotation[]; message?: string | null }) => void
+  handler: (payload: OverlaySyncPayload) => void
 ): Promise<UnlistenFn> {
   if (isTauriRuntime()) {
-    return listen<{ annotations: OverlayAnnotation[]; message?: string | null }>(
+    return listen<OverlaySyncPayload>(
       'opendive://overlay-sync',
       (e) => handler(e.payload)
     );

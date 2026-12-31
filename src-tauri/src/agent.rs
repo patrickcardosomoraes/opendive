@@ -62,7 +62,7 @@ impl AgentRuntime {
             session_id,
             goal: goal.clone(),
             mode: config.mode,
-            provider_name,
+            provider_name: provider_name.clone(),
         });
 
         let mut history: Vec<String> = Vec::new();
@@ -81,7 +81,7 @@ impl AgentRuntime {
             let initial_ctx = self.platform.capture_context(false, 45).await?;
             if let Some(block_reason) = check_app_blocklist(&initial_ctx, &config.safety) {
                 self.audit.record(
-                    &config.active_provider_id,
+                    &provider_name,
                     config.mode,
                     &initial_ctx.active_app,
                     &block_reason,
@@ -118,15 +118,22 @@ impl AgentRuntime {
                 return Ok(reason);
             }
 
-            let (plan, used_provider) = match self
-                .planner
-                .plan_next_action(&config, &goal, step, &history, &context)
-                .await
-            {
+            let plan_res = tokio::select! {
+                _ = self.kill_switch.cancelled() => {
+                    let reason = "Interrompido imediatamente pelo Kill Switch do usuário.".to_string();
+                    emit(SessionEvent::Stopped {
+                        reason: reason.clone(),
+                    });
+                    return Ok(reason);
+                }
+                res = self.planner.plan_next_action(&config, &goal, step, &history, &context) => res,
+            };
+
+            let (plan, used_provider) = match plan_res {
                 Ok(res) => res,
                 Err(err) => {
                     self.audit.record(
-                        &config.active_provider_id,
+                        &provider_name,
                         config.mode,
                         &context.active_app,
                         &err,

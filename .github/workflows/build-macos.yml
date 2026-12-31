@@ -39,7 +39,15 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build macOS Universal App & DMG
-        run: pnpm tauri build --target universal-apple-darwin
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pnpm tauri build --target universal-apple-darwin --bundles app
+          APP_BUNDLE="src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenDive.app"
+          codesign --force --deep --sign - --entitlements src-tauri/entitlements.plist --identifier dev.opendive.desktop "$APP_BUNDLE"
+          mkdir -p src-tauri/target/universal-apple-darwin/release/bundle/dmg
+          hdiutil create -volname "OpenDive" -srcfolder "$APP_BUNDLE" -ov -format UDZO "src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenDive_${VERSION}_universal.dmg"
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4

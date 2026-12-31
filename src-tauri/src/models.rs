@@ -84,13 +84,16 @@ impl Default for SafetyPolicy {
             blocked_apps: vec![
                 "1Password".to_string(),
                 "Keychain Access".to_string(),
+                "Acesso às Chaves".to_string(),
                 "Bitwarden".to_string(),
                 "KeePassXC".to_string(),
                 "Passwords".to_string(),
+                "Senhas".to_string(),
             ],
             blocked_title_keywords: vec![
                 "1Password".to_string(),
                 "Keychain".to_string(),
+                "Acesso às Chaves".to_string(),
                 "Internet Banking".to_string(),
                 "Nubank".to_string(),
                 "Itaú".to_string(),
@@ -365,6 +368,7 @@ pub enum AgentAction {
     OpenApp {
         app_name: String,
     },
+    #[serde(rename = "run_applescript", alias = "run_apple_script")]
     RunAppleScript {
         script: String,
         summary: String,

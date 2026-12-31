@@ -1,6 +1,6 @@
 [package]
 name = "opendive"
-version = "1.0.0"
+version = "1.0.1"
 description = "OpenDive — Open-source multi-LLM macOS computer-use & visual guide agent"
 authors = ["OpenDive Contributors"]
 edition = "2021"
@@ -34,3 +34,6 @@ core-graphics = { version = "0.24", features = ["highsierra"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release.build-override]
+debug = true
