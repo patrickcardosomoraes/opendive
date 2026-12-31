@@ -2,6 +2,33 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.7.0
+
+Ensinar uma vez e repetir, primeira etapa. A pessoa mostra a tarefa com um item, e o OpenDive repete com os outros. A IA não participa: cada passo procura na tela o que foi mostrado e confere antes e depois.
+
+- **Mostrar:** o OpenDive acompanha cliques, textos copiados com ⌘C e campos preenchidos, só enquanto a demonstração está aberta. Copiar um valor é o que ensina a ler aquele valor.
+- **Receita:** os passos aparecem escritos e podem ser mudados ou tirados. Os itens parecidos da lista entram sozinhos. Há limite de itens por vez, um valor acima do qual o item vai para a pessoa olhar, e o modo "Só abrir e ler", ligado quando a demonstração só abriu e leu.
+- **Ensaio:** diz o que vai fazer, o que muda no Mac e o que só dá para saber na hora, sem clicar em nada. A repetição só começa com o sim da pessoa, dado para aquele ensaio. Depois de 10 minutos, ou se a receita mudar, é preciso ensaiar de novo.
+- **Repetir:** o botão ou link é achado pelo nome, nunca pela posição. Se faltar, se houver dois iguais ou se a página aberta não for a do item, ele para e pergunta: olhar de novo, pular ou parar.
+- **Recibo:** o que foi lido em cada item, a linha de onde saiu, a hora de cada passo e o que ficou para a pessoa. Dá para copiar como tabela.
+
+### O que fica guardado
+
+Receitas e recibos ficam em `~/Library/Application Support/opendive/recipes`, em arquivos que só o usuário do Mac abre. Nada disso é enviado. As teclas apertadas não são gravadas, só o texto final do campo. Senhas, números de cartão e chaves de acesso não entram: no lugar fica um passo que é da pessoa. Com um app da lista de bloqueio na frente, nada é gravado.
+
+### O que não dá para simular nem desfazer
+
+- O ensaio não sabe o que há dentro de cada item: isso só aparece quando ele abre.
+- Abrir uma página pode ter efeito no site, como marcar uma mensagem como lida. Isso não tem como ser previsto nem desfeito daqui.
+- **Desfazer** existe só para texto que o OpenDive escreveu, no mesmo documento e enquanto o texto está lá. Um clique não tem desfazer.
+- Pagar, enviar, apagar e parecidos não rodam dentro de uma repetição. Ele para, e a pessoa faz.
+- Página que desenha a tela sem texto, como um PDF digitalizado, não pode ser lida nesta etapa.
+
+### Segunda etapa, ainda não feita
+
+- Repetir com horário marcado.
+- Receitas que passam dados de um app para outro.
+
 ## Pronto na 1.6.1
 
 Veio do teste da 1.6.0 no Mac, em 31/12/2026.

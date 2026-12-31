@@ -1,6 +1,6 @@
 [package]
 name = "opendive"
-version = "1.6.1"
+version = "1.7.0"
 description = "OpenDive — Open-source multi-LLM macOS computer-use & visual guide agent"
 authors = ["OpenDive Contributors"]
 edition = "2021"

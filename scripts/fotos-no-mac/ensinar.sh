@@ -4,7 +4,7 @@
 set -u
 APP="$1/Contents/MacOS/opendive"; [ -x "$APP" ] || APP="$1"
 OUT="$2"; HERE="$(cd "$(dirname "$0")" && pwd)"; CASA="$HOME/Library/Application Support/opendive"
-mkdir -p "$OUT/notas" "$CASA"
+mkdir -p "$OUT" "$CASA"
 cp "$HERE/config.json" "$CASA/config.json"
 swiftc -O "$HERE/mao.swift" -o "$OUT/mao" || exit 1
 FALHAS=0
@@ -33,22 +33,9 @@ copia() {
   mao drag "$x" $((y + h / 2)) $((x + w + 1)) $((y + h / 2)); sleep 0.4; mao cmd 8; sleep 1
 }
 
-# O 1044 abre a nota errada, o 1045 passa do limite e o 1046 não tem valor.
-nota() { # arquivo número fornecedor valor
-  cat > "$OUT/notas/nota-$1.html" <<H
-<!doctype html><meta charset="utf-8"><title>Nota fiscal $2</title><body style="font:20px sans-serif;margin:60px 80px;line-height:2.2">
-<h1>Nota fiscal $2</h1><p>Fornecedor: <span>$3</span></p>${4:+<p>Valor total: <span>$4</span></p>}<p>Vencimento: <span>10/01/2027</span></p>
-<button onclick="document.title='PAGO'">Pagar</button></body>
-H
-}
-nota 1042 1042 "Tecidos Aurora" "R\$ 1.250,00"; nota 1043 1043 "Aviamentos Serra" "R\$ 318,40"
-nota 1044 2001 "Outra Empresa" "R\$ 99,00"; nota 1045 1045 "Transportes Vale" "R\$ 9.870,00"; nota 1046 1046 "Embalagens Norte" ""
-{ echo '<!doctype html><meta charset="utf-8"><title>Notas de teste</title><body style="font:20px sans-serif;margin:60px 80px;line-height:2.2"><h1>Notas de teste</h1>'
-  for n in 1042 1043 1044 1045 1046; do echo "<p><a href=\"nota-$n.html\">Nota $n</a></p>"; done; } > "$OUT/notas/lista.html"
-echo '<!doctype html><meta charset="utf-8"><title>Entrar no portal de teste</title><body style="font:20px sans-serif;margin:60px 80px;line-height:2.2"><h1>Entrar</h1><p><label>Usuário <input id="u" autocomplete="off"></label></p><p><label>Senha <input id="s" type="password" autocomplete="off"></label></p></body>' > "$OUT/notas/entrar.html"
-
+# A 1044 abre a nota errada, a 1045 passa do limite e a 1046 não tem valor.
 # Servidas daqui mesmo: o Safari não abre um arquivo a partir de outro.
-python3 -m http.server 8765 --bind 127.0.0.1 --directory "$OUT/notas" >/dev/null 2>&1 & SITE=$!
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$HERE/../../exemplos/notas-de-teste" >/dev/null 2>&1 & SITE=$!
 trap 'kill $SITE 2>/dev/null' EXIT
 sleep 1; open -a Safari "http://127.0.0.1:8765/lista.html"; sleep 5
 "$APP" > "$OUT/ensinar.log" 2>&1 & PID=$!
@@ -82,7 +69,7 @@ tem "Repetir para 5 itens?"; tem "Nada. Eu só abro e leio."
 
 echo "== repetir"
 inicio=$(date +%s); aperta "Repetir os 5"
-espera "Parei, porque a tela não é a esperada" 40; foto "4-pausa"
+for _ in $(seq 1 90); do [ -n "$(todos "Parei, porque")$(todos "Copiar tabela")" ] && break; sleep 0.33; done; foto "4-pausa"
 tem "mas a tela não mostra “1044”" "parou na nota trocada:"
 sleep 0.6; aperta "Pular este"
 espera "Copiar tabela" 40; sleep 0.5; foto "5-recibo"

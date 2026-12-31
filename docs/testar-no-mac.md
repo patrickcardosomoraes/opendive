@@ -68,6 +68,19 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 | 11b | Feche uma nota do meio no × | Só ela some |
 | 12 | Ajustes, **Histórico** | Cada passo mostra quantos segundos levou |
 
+### Ensinar uma vez e repetir
+
+Use as notas inventadas de `exemplos/notas-de-teste`. No Terminal, dentro da pasta do projeto, rode `python3 -m http.server 8765 --bind 127.0.0.1 --directory exemplos/notas-de-teste` e abra `http://127.0.0.1:8765/lista.html` no Safari. O endereço só funciona no seu próprio Mac, e o botão Pagar das notas não paga nada.
+
+| # | Faça | Deve acontecer |
+| --- | --- | --- |
+| 13 | Clique na barrinha, depois em **Ensinar uma tarefa para eu repetir** e em **Ensinar uma tarefa** | A nota explica o que fazer, e a barra mostra **Terminar** |
+| 14 | Abra a Nota 1042, copie o fornecedor e o valor com ⌘C, volte para a lista e clique em **Terminar** | Os passos aparecem escritos, com as cinco notas da lista |
+| 15 | Em "Separar acima de", ponha 5000 e clique em **Guardar e ensaiar** | O plano diz que nada muda no Mac, e a página continua na lista |
+| 16 | Clique em **Repetir os 5** | Na 1044, que abre a nota errada, ele para e pergunta. Clique em **Pular este** |
+| 17 | Veja o recibo e **Ver as provas** | 1042 e 1043 conferidas, 1044 pulada, 1045 acima do limite e 1046 sem valor |
+| 18 | Ensine de novo em `entrar.html`, com uma senha inventada | A lista diz que a senha não foi gravada, e a receita traz um passo que é seu |
+
 ## 5. Se algo der errado
 
 - Clica fora do lugar: anote o tamanho da tela e se há segundo monitor.

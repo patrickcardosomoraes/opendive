@@ -228,8 +228,10 @@ async fn stop_agent(app: AppHandle) -> Result<(), String> {
 
 /// From here on, what the person does becomes steps, until they finish or give up.
 #[tauri::command]
-async fn teach_start(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+async fn teach_start(state: State<'_, AppState>, app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
     state.take_turn().await?;
+    // While the bar has the keyboard, the first click on the other app only wakes its window up.
+    placement::give_keyboard(window).await;
     let policy = state.config_store.load().safety;
     let started = teach::start(state.platform.clone(), policy, move |event| {
         let _ = app.emit("opendive://teach-event", event);
