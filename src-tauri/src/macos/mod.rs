@@ -5,7 +5,7 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 pub mod native;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 pub mod sim;
 
 #[async_trait]
