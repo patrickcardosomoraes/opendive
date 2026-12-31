@@ -12,6 +12,7 @@ O visual Prumo, escolhido entre três desenhos em 31/12/2026: uma barrinha de vi
 - Na primeira vez, a barra abre no alto, à direita e abaixo do endereço do navegador. Depois, onde você deixou. As notas abrem para o lado com mais espaço.
 - O vidro é do próprio macOS, com uma camada por cima que mantém o texto legível. Sem ele, a barra fica quase opaca.
 - A janela não muda mais de tamanho, então nada pula quando uma nota abre. Onde não há nada desenhado, o mouse passa para o app de trás.
+- Depois de um atalho, como ⌘N, o app solta o command de verdade. Antes, o Mac continuava achando que ele estava apertado, e o que se digitava em seguida podia se perder.
 - O arraste é feito pelo app, e não pelo macOS, que não deixaria levar a barra até o alto da tela com as notas para cima.
 
 ## Pronto na 1.5.2

@@ -35,13 +35,14 @@ abre() {
   X=$((${BX:-0} + 30)); Y=$((${BY:-0} + 11))
 }
 fecha() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; sleep 1; }
-# vidro FOTO TEXTO APARENCIA: a cor do vazio logo à direita do texto
+# vidro FOTO TEXTO APARENCIA [LADO]: a cor do vazio à direita do texto, ou do fim do botão com LADO=-26
 vidro() {
   read -r x y w h <<< "$(acha "$2")"
   [ -z "${x:-}" ] && { errado "não aparece \"$2\", então não dá para medir o vidro"; return; }
-  echo "  vidro em $1: $(mao stats "$OUT/$1.png" $((x + w + 4)) $((y + 2)) 22 $((h > 14 ? h - 6 : 8)) "$3")"
+  echo "  vidro em $1: $(mao stats "$OUT/$1.png" $((x + w + ${4:-4})) $((y + 2)) 22 $((h > 14 ? h - 6 : 8)) "$3")"
 }
 SOMA="128 × 47 = 6.016"
+IDEIA="Descubra o que ocupa espaço na Mesa"
 
 for look in claro escuro; do
   echo "== $look"
@@ -54,11 +55,11 @@ for look in claro escuro; do
   [ "$(frente)" = Safari ] || [ "$(cliques)" != "$antes" ] && certo "o clique ao lado da barra passou para o Safari" || errado "o clique ao lado da barra não passou"
   mao click "$X" "$Y"; sleep 0.8; foto "$look-3-aberta"
   tem "Fazer sozinho" "um toque abre a barra:"
+  vidro "$look-3-aberta" "$IDEIA" "$look" -26
   [ "$(frente)" = OpenDive ] && certo "o teclado passou para o OpenDive" || errado "o teclado ficou em outro app"
   mao type "Quanto é 128x47?"; sleep 0.6; foto "$look-4-escrevendo"
   mao key 36; sleep 2.5; foto "$look-5-resposta"
   tem "$SOMA"
-  vidro "$look-5-resposta" "$SOMA" "$look"
   mao click "$X" "$Y"; sleep 0.6
   mao type "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive."; sleep 0.3; mao key 36; sleep 0.5
   foto "$look-6-trabalhando"
@@ -81,9 +82,9 @@ for fundo in escuro cor; do
     echo "== $look sobre fundo $fundo"
     aparencia "$([ $look = escuro ] && echo true || echo false)"
     abre "$fundo" "fundo-$fundo-$look"
-    mao click "$X" "$Y"; sleep 0.6; mao type "Quanto é 128x47?"; sleep 0.3; mao key 36; sleep 2.5
-    foto "fundo-$fundo-$look"
-    vidro "fundo-$fundo-$look" "$SOMA" "$look"
+    mao click "$X" "$Y"; sleep 0.8; foto "fundo-$fundo-$look"
+    vidro "fundo-$fundo-$look" "$IDEIA" "$look" -26
+    mao type "Quanto é 128x47?"; sleep 0.3; mao key 36; sleep 2.5; foto "fundo-$fundo-$look-resposta"
     if [ "$fundo$look" = corescuro ]; then
       mao drag "$X" "$Y" 5 $((H - 5)); sleep 2; foto "canto-de-baixo"
       read -r bx by bw bh <<< "$(acha "Pergunte ou peça")"; read -r nx ny nw nh <<< "$(acha "$SOMA")"
