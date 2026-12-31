@@ -767,6 +767,8 @@ mod tests {
     }
 
     /// The three everyday tasks that run without the AI, from the request to the end told to the person.
+    /// APP says which one. It has to be in front before: without the main loop of an app, this
+    /// process never hears that another one came to the front.
     #[tokio::test]
     #[ignore]
     async fn everyday_tasks_without_the_ai() {
@@ -794,11 +796,12 @@ mod tests {
         }
 
         let mut ends = Vec::new();
-        for goal in [
-            "Abra a Calculadora e calcule 128x47",
-            "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive. Não salve.",
-            "Feche sem salvar",
-        ] {
+        let goals: &[&str] = if std::env::var("APP").is_ok_and(|app| app == "Calculator") {
+            &["Abra a Calculadora e calcule 128x47", "Abra a Calculadora e calcule 144 dividido por 12"]
+        } else {
+            &["Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive. Não salve.", "Feche sem salvar"]
+        };
+        for goal in goals.iter().copied() {
             let dir = tempfile::tempdir().unwrap();
             let approvals: ApprovalMap = Default::default();
             let before = Turn { from_user: true, text: "Abra o Editor de Texto".into() };
