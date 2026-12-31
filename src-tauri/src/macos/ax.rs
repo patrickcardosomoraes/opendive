@@ -14,6 +14,7 @@ use core_graphics::geometry::{CGPoint, CGSize};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 type AXUIElementRef = CFTypeRef;
@@ -74,6 +75,41 @@ pub struct Inspection {
     pub elements: Vec<UiElement>,
     pub page: Option<WebPage>,
     pub windows: Vec<VisibleWindow>,
+}
+
+/// Chrome only starts to describe its pages two seconds after the last time it was asked, so asking
+/// at every look would keep the pages empty forever. Each open browser is asked once, and again only
+/// when it still has nothing to show a good while later.
+const ASK_AGAIN: Duration = Duration::from_secs(6);
+static ASKED: Mutex<Vec<(i32, Instant)>> = Mutex::new(Vec::new());
+
+fn ask_for_pages(pid: i32, again: bool) {
+    let mut asked = ASKED.lock().unwrap();
+    match asked.iter_mut().find(|(p, _)| *p == pid) {
+        Some((_, at)) if again && at.elapsed() > ASK_AGAIN => *at = Instant::now(),
+        Some(_) => return,
+        None => asked.push((pid, Instant::now())),
+    }
+    let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
+    unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4) };
+    app.turn_on("AXEnhancedUserInterface");
+}
+
+/// Browsers open behind other windows are asked ahead of time: the two seconds pass while the
+/// person's request is still on its way to them.
+fn ask_open_browsers() {
+    let running = NSWorkspace::sharedWorkspace().runningApplications();
+    for app in (0..running.count()).map(|i| running.objectAtIndex(i)) {
+        let is_chromium = app.bundleIdentifier().is_some_and(|b| is_chromium(&b.to_string()));
+        if is_chromium && app.processIdentifier() > 0 {
+            ask_for_pages(app.processIdentifier(), false);
+        }
+    }
+}
+
+/// Beta versions and installed pages have longer names.
+fn is_chromium(bundle_id: &str) -> bool {
+    CHROMIUM.iter().any(|id| bundle_id.starts_with(id)) && !bundle_id.contains(".helper")
 }
 
 /// An Accessibility object that this side owns.
@@ -255,11 +291,8 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         AXUIElementSetMessagingTimeout(everything.0.as_CFTypeRef(), 0.4);
         AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4);
     }
-    if max_elements == 0 {
-        // Only which app and window are in front.
-    } else if CHROMIUM.iter().any(|id| bundle_id.starts_with(id)) {
-        app.turn_on("AXEnhancedUserInterface");
-    } else {
+    ask_open_browsers();
+    if max_elements > 0 && !is_chromium(&bundle_id) {
         // Apps made with Electron. The others ignore it.
         app.turn_on("AXManualAccessibility");
     }
@@ -277,6 +310,9 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
 
     let (elements, page) =
         window.filter(|_| max_elements > 0).map(|w| read_window(w, max_elements)).unwrap_or_default();
+    if max_elements > 0 && page.is_none() && is_chromium(&bundle_id) {
+        ask_for_pages(pid, true);
+    }
     Ok(Inspection {
         active_app,
         bundle_id,

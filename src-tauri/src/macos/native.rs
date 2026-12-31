@@ -605,7 +605,9 @@ mod tests {
             }
         }
 
-        for browser in ["Safari", "Google Chrome"] {
+        // One at a time: without a window of its own, the test only knows the app that was in front at the start.
+        let browser: &'static str = if std::env::var("BROWSER").is_ok_and(|b| b.contains("Chrome")) { "Google Chrome" } else { "Safari" };
+        {
             let dir = tempfile::tempdir().unwrap();
             let runtime = AgentRuntime::new(
                 std::sync::Arc::new(MacOsController::new()),

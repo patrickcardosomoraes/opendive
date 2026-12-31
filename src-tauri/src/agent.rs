@@ -27,6 +27,8 @@ const MAX_ELEMENTS: usize = 60;
 const PAGE_LIMIT: Duration = Duration::from_secs(8);
 /// Opening the address that is already in front changes nothing on screen.
 const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
+/// How long a browser has to show that it has a page.
+const NO_PAGE_LIMIT: Duration = Duration::from_secs(5);
 /// With less text than this, the page is in pictures or did not let itself be read.
 const THIN_PAGE: usize = 200;
 
@@ -41,6 +43,10 @@ const BROWSERS: [&str; 13] = [
     "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.chromium.Chromium", "ai.perplexity.comet",
     "org.mozilla.", "com.kagi.", "app.zen-browser", "com.duckduckgo.macos",
 ];
+
+fn is_browser(context: &ScreenContext) -> bool {
+    BROWSERS.iter().any(|id| context.bundle_id.starts_with(id))
+}
 
 /// Words for a person, and not a broken piece of code.
 fn is_prose(text: &str) -> bool {
@@ -230,7 +236,7 @@ impl AgentRuntime {
     async fn glance(&self, config: &AppConfig, even_browsers: bool) -> Result<Look, String> {
         let look = self.look_with(config, false, 0).await?;
         match &look {
-            Look::Seen(seen) if !even_browsers && BROWSERS.iter().any(|id| seen.context.bundle_id.starts_with(id)) => {
+            Look::Seen(seen) if !even_browsers && is_browser(&seen.context) => {
                 self.look(config, false).await
             }
             _ => Ok(look),
@@ -321,6 +327,11 @@ impl AgentRuntime {
                 last = None;
                 continue;
             }
+            // A browser that was just opened, or just asked, takes a few seconds to describe its page.
+            if opens_page && now.page.is_none() && is_browser(&now) && start.elapsed() < NO_PAGE_LIMIT {
+                last = None;
+                continue;
+            }
             let read = now.page.map(|p| (p.loading, p.text.len()));
             if opens_page && read.is_some_and(|(loading, length)| loading || length == 0) {
                 last = None;
@@ -342,7 +353,7 @@ impl AgentRuntime {
                 Ok(now) if now.active_app != before.active_app || now.window_title != before.window_title => return true,
                 // The same search again changes nothing on screen.
                 Ok(now) if start.elapsed() >= SAME_PAGE_LIMIT => {
-                    return BROWSERS.iter().any(|id| now.bundle_id.starts_with(id));
+                    return is_browser(&now);
                 }
                 Ok(_) => tokio::time::sleep(Duration::from_millis(120)).await,
                 Err(_) => return false,

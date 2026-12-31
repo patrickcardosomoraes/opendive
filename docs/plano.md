@@ -12,6 +12,7 @@ Veio da comparação com o Skydive no Mac, em 31/12/2026.
 - Previsão do tempo, chuva e cotação abrem a busca na hora, com a data completa, sem gastar uma resposta da IA e sem ler antes a janela da frente.
 - O dado pedido aparece em destaque, com a fonte. Os números só vão para o destaque se estiverem na página ou se a IA tiver visto a imagem da tela.
 - Abrir um app ou uma página nunca segura a tarefa por mais de 6 segundos.
+- O Chrome só descreve a página dois segundos depois do último pedido. O app pedia a cada olhada, e o texto vinha sempre vazio. Agora pede uma vez e espera.
 - Modelos recomendados em cada IA, com a comparação em [modelos.md](modelos.md).
 - O topo da barra não fica mais cortado enquanto a conversa cresce.
 
