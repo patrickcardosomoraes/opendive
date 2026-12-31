@@ -225,6 +225,18 @@ impl PlatformController for MacOsController {
             }
             AgentAction::TypeText { text, press_enter } => {
                 super::ax::hand_over_focus().await?;
+                // The Calculator takes keys, and not always a whole sum pasted at once.
+                if let Some(keys) = keypad_codes(text).filter(|_| super::ax::front_bundle().as_deref() == Some("com.apple.calculator")) {
+                    if text.contains(['+', '-', '*', '/']) {
+                        press_code(53, CGEventFlags::empty())?; // Esc clears what was there
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    for code in keys.into_iter().chain(press_enter.then_some(76)) {
+                        press_code(code, CGEventFlags::CGEventFlagNumericPad)?;
+                        tokio::time::sleep(Duration::from_millis(18)).await;
+                    }
+                    return Ok(format!("Conta digitada ({} teclas)", text.chars().count()));
+                }
                 // Use clipboard + Cmd+V to preserve full Unicode / Portuguese accents reliably on macOS
                 let mut child = Command::new("/usr/bin/pbcopy")
                     .stdin(std::process::Stdio::piped())
@@ -498,9 +510,6 @@ fn perform_scroll(x: f64, y: f64, delta_x: i32, delta_y: i32) -> Result<(), Stri
 
 fn perform_hotkey(keys: &[String]) -> Result<(), String> {
     ensure_accessibility_trusted()?;
-    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
-        .map_err(|_| "Falha ao criar CGEventSource.".to_string())?;
-
     let mut flags = CGEventFlags::empty();
     let mut main_keycode: Option<CGKeyCode> = None;
 
@@ -518,7 +527,31 @@ fn perform_hotkey(keys: &[String]) -> Result<(), String> {
 
     let code = main_keycode
         .ok_or_else(|| format!("Tecla principal não reconhecida no atalho: {:?}", keys))?;
+    press_code(code, flags)
+}
 
+/// The keys of a sum on the numeric keypad, the same on every keyboard. None when there is more in it.
+fn keypad_codes(text: &str) -> Option<Vec<CGKeyCode>> {
+    let code = |c: char| {
+        Some(match c {
+            '0'..='7' => 82 + c as CGKeyCode - '0' as CGKeyCode,
+            '8' => 91,
+            '9' => 92,
+            '*' => 67,
+            '+' => 69,
+            '/' => 75,
+            '-' => 78,
+            _ => return None,
+        })
+    };
+    let codes: Option<Vec<_>> = text.chars().filter(|c| *c != ' ').map(code).collect();
+    codes.filter(|c| !c.is_empty())
+}
+
+fn press_code(code: CGKeyCode, flags: CGEventFlags) -> Result<(), String> {
+    ensure_accessibility_trusted()?;
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|_| "Falha ao criar CGEventSource.".to_string())?;
     let down = CGEvent::new_keyboard_event(source.clone(), code, true)
         .map_err(|_| "Falha ao criar keydown.".to_string())?;
     down.set_flags(flags);
@@ -731,6 +764,79 @@ mod tests {
             })
             .await;
         println!("fim: {result:?}");
+    }
+
+    /// The three everyday tasks that run without the AI, from the request to the end told to the person.
+    #[tokio::test]
+    #[ignore]
+    async fn everyday_tasks_without_the_ai() {
+        use crate::agent::{AgentRuntime, ApprovalMap};
+        use crate::models::{AppConfig, ModelPlan, SessionEvent, Turn};
+        use crate::providers::{ModelPlanner, PlanRequest};
+        use crate::safety::{AuditLogger, KillSwitch};
+
+        struct Nobody;
+        #[async_trait]
+        impl ModelPlanner for Nobody {
+            async fn plan_next_action(
+                &self,
+                _config: &AppConfig,
+                request: PlanRequest<'_>,
+                _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+            ) -> Result<(ModelPlan, String), String> {
+                let context = request.context;
+                println!("  chamou a IA: app={} ({}) janela={:?}", context.active_app, context.bundle_id, context.window_title);
+                for e in &context.elements {
+                    println!("    {} {:?} {:?}", e.role, e.title, e.value);
+                }
+                Err(format!("precisou da IA: {:?}", request.history))
+            }
+        }
+
+        let mut ends = Vec::new();
+        for goal in [
+            "Abra a Calculadora e calcule 128x47",
+            "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive. Não salve.",
+            "Feche sem salvar",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let approvals: ApprovalMap = Default::default();
+            let before = Turn { from_user: true, text: "Abra o Editor de Texto".into() };
+            let runtime = AgentRuntime::new(
+                std::sync::Arc::new(MacOsController::new()),
+                std::sync::Arc::new(Nobody),
+                AuditLogger::new(dir.path().join("audit.jsonl")),
+                KillSwitch::new(),
+                approvals.clone(),
+            )
+            .in_conversation(vec![before], Default::default());
+            let start = std::time::Instant::now();
+            let end = runtime
+                .run_goal(AppConfig::default(), goal.into(), |ev| match ev {
+                    SessionEvent::ApprovalNeeded { request } => {
+                        println!("  pediu o sim: {} / {} / {:?} / {:?}", request.action_summary, request.app, request.object, request.asked_on_screen);
+                        let map = approvals.clone();
+                        tokio::spawn(async move {
+                            if let Some(yes) = map.lock().await.remove(&request.request_id) {
+                                let _ = yes.send(true);
+                            }
+                        });
+                    }
+                    SessionEvent::Executed { action_summary, output, .. } => println!("  {} ms: {action_summary}: {output}", start.elapsed().as_millis()),
+                    SessionEvent::Failed { message, .. } => println!("  falhou: {message}"),
+                    _ => {}
+                })
+                .await;
+            println!("{goal}: {} ms, {end:?}", start.elapsed().as_millis());
+            ends.push(end);
+        }
+        assert!(ends.iter().all(Result::is_ok), "{ends:?}");
+    }
+
+    #[test]
+    fn a_sum_goes_by_the_numeric_keypad() {
+        assert_eq!(keypad_codes("128*47"), Some(vec![83, 84, 91, 67, 86, 89]));
+        assert_eq!(keypad_codes("total 5"), None);
     }
 
     #[test]

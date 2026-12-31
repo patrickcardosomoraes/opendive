@@ -27,17 +27,21 @@ export interface Conversation {
   task: number;
   /** Agente externo que pediu a tarefa (etapa do MCP). Vazio quando o pedido é da própria pessoa. */
   requestedBy: string | null;
-  activeApp: string | null;
+  /** O que está acontecendo enquanto não há um passo em andamento. */
+  phase: string;
   approval: ApprovalRequest | null;
   lastAction: AgentAction | null;
 }
+
+const LOOKING = 'Olhando a tela';
+const READING = 'Lendo a página';
 
 export const EMPTY_CONVERSATION: Conversation = {
   status: 'idle',
   items: [],
   task: 0,
   requestedBy: null,
-  activeApp: null,
+  phase: LOOKING,
   approval: null,
   lastAction: null,
 };
@@ -109,7 +113,7 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       status: 'running',
       task: state.task + 1,
       requestedBy: from,
-      activeApp: null,
+      phase: LOOKING,
       approval: null,
       lastAction: null,
       items: shown ? state.items : [...state.items, { kind: 'person', id: `${newId}-p`, text: ev.goal, from }],
@@ -128,7 +132,9 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       if (ev.picture_withheld) {
         items = put(items, { kind: 'notice', id: `${state.task}-withheld`, text: WITHHELD });
       }
-      return { ...state, status: 'running', approval: null, items, activeApp: ev.active_app };
+      // Daqui até a próxima ação, a tela já foi lida e a espera é pela IA.
+      const phase = state.phase === READING ? 'Preparando a resposta' : 'Pensando';
+      return { ...state, status: 'running', approval: null, items, phase };
     }
     case 'saying': {
       const id = `${state.task}-say-${ev.turn}`;
@@ -172,6 +178,7 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
         ...state,
         status: 'running',
         approval: null,
+        phase: ev.kind === 'executed' && state.lastAction?.type === 'open_url' ? READING : 'Conferindo a tela',
         items: state.items.map((i) =>
           i.kind === 'step' && i.id === id
             ? ev.kind === 'executed'
@@ -267,6 +274,35 @@ export function readAddress(raw: string): { site: string; search: string | null 
   }
 }
 
+/** O nome do arquivo do app não é o que o Mac mostra em português. */
+const APP_NAMES: Record<string, string> = {
+  'activity monitor': 'Monitor de Atividade',
+  books: 'Livros',
+  calculator: 'Calculadora',
+  calendar: 'Calendário',
+  clock: 'Relógio',
+  contacts: 'Contatos',
+  dictionary: 'Dicionário',
+  findmy: 'Buscar',
+  maps: 'Mapas',
+  messages: 'Mensagens',
+  music: 'Música',
+  notes: 'Notas',
+  photos: 'Fotos',
+  preview: 'Pré-Visualização',
+  reminders: 'Lembretes',
+  shortcuts: 'Atalhos',
+  stocks: 'Bolsa',
+  'system settings': 'Ajustes do Sistema',
+  textedit: 'Editor de Texto',
+  voicememos: 'Gravador',
+  weather: 'Tempo',
+};
+
+function appName(name: string): string {
+  return APP_NAMES[name.toLowerCase()] ?? name;
+}
+
 /** Frase da ação, no gerúndio enquanto acontece e no passado depois. */
 export function actionPhrase(action: AgentAction, done: boolean): string {
   switch (action.type) {
@@ -284,7 +320,7 @@ export function actionPhrase(action: AgentAction, done: boolean): string {
     case 'scroll':
       return `${done ? 'Rolei' : 'Rolando'} a tela para ${action.delta_y < 0 ? 'baixo' : 'cima'}`;
     case 'open_app':
-      return `${done ? 'Abri' : 'Abrindo'} ${action.app_name}`;
+      return `${done ? 'Abri' : 'Abrindo'} ${appName(action.app_name)}`;
     case 'open_url': {
       const { site, search } = readAddress(action.url);
       const where = action.app_name ? ` no ${action.app_name}` : '';
@@ -313,14 +349,6 @@ export function actionPhrase(action: AgentAction, done: boolean): string {
   }
 }
 
-/** O que está acontecendo enquanto não há um passo em andamento. */
-export function waitingPhrase(state: Conversation): string {
-  if (state.lastAction?.type === 'open_url' && state.items.at(-1)?.kind === 'step') return 'Lendo a página';
-  if (state.activeApp === '') return 'Pensando';
-  // "?" é o app com o teclado, mas sem janela à vista.
-  return state.activeApp && state.activeApp !== '?' ? `Olhando o ${state.activeApp}` : 'Olhando a tela';
-}
-
 export interface ApprovalText {
   /** Vem do que a ação faz, não do que a IA diz dela. */
   question: string;
@@ -331,7 +359,8 @@ export interface ApprovalText {
   claim: string | null;
 }
 
-export function approvalText({ action }: ApprovalRequest): ApprovalText {
+export function approvalText({ action, object }: ApprovalRequest): ApprovalText {
+  const where = object ? ` em “${short(object, 40)}”` : '';
   switch (action.type) {
     case 'run_shell':
       return {
@@ -355,26 +384,26 @@ export function approvalText({ action }: ApprovalRequest): ApprovalText {
         claim: null,
       };
     case 'open_app':
-      return { question: `Abrir ${short(action.app_name)}?`, confirm: 'Abrir', exact: null, claim: null };
+      return { question: `Abrir ${short(appName(action.app_name))}?`, confirm: 'Abrir', exact: null, claim: null };
     case 'click':
       return {
         question: action.target_label
-          ? `Clicar em “${short(action.target_label)}”?`
-          : 'Clicar neste ponto da tela?',
+          ? `Clicar em “${short(action.target_label)}”${where}?`
+          : `Clicar neste ponto${where || ' da tela'}?`,
         confirm: 'Clicar',
         exact: null,
         claim: null,
       };
     case 'type_text':
       return {
-        question: action.press_enter ? 'Digitar este texto e apertar Enter?' : 'Digitar este texto?',
+        question: action.press_enter ? `Digitar este texto${where} e apertar Enter?` : `Digitar este texto${where}?`,
         confirm: 'Digitar',
         exact: action.text,
         claim: null,
       };
     case 'press_hotkey':
       return {
-        question: `Usar o atalho ${formatKeys(action.keys)}?`,
+        question: `Usar o atalho ${formatKeys(action.keys)}${where}?`,
         confirm: 'Usar',
         exact: null,
         claim: null,

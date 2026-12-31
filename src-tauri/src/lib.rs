@@ -9,6 +9,7 @@ pub mod placement;
 pub mod quick;
 pub mod truth;
 pub mod safety;
+pub mod shortcuts;
 
 use agent::{AgentRuntime, ApprovalMap, Steering};
 use behind_bar::BehindBar;

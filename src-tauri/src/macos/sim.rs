@@ -18,6 +18,9 @@ pub struct SimulatedMacController {
     #[cfg(test)]
     pub ignores_clicks: std::sync::atomic::AtomicBool,
     executed_log: Mutex<Vec<String>>,
+    /// What was typed in the TextEdit or in the Calculator, and whether the panel about saving is open.
+    typed: Mutex<Option<String>>,
+    panel: std::sync::atomic::AtomicBool,
     /// What each look at the page finds, in order. The last one stays.
     pages: Mutex<std::collections::VecDeque<WebPage>>,
 }
@@ -39,6 +42,8 @@ impl SimulatedMacController {
             #[cfg(test)]
             ignores_clicks: Default::default(),
             executed_log: Mutex::new(Vec::new()),
+            typed: Mutex::new(None),
+            panel: Default::default(),
             // A page to read, to see the screens of an answer without a Mac.
             pages: Mutex::new(
                 std::env::var("OPENDIVE_SIM_PAGE").map(|text| WebPage { text, loading: false }).into_iter().collect(),
@@ -63,6 +68,60 @@ impl SimulatedMacController {
     #[cfg(test)]
     pub fn set_pages(&self, pages: impl IntoIterator<Item = WebPage>) {
         *self.pages.lock().unwrap() = pages.into_iter().collect();
+    }
+
+    fn document_elements(&self, app: &str, title: &str) -> Option<Vec<UiElement>> {
+        let typed = self.typed.lock().unwrap().clone()?;
+        let element = |id: usize, role: &str, text: &str, x: f64| UiElement {
+            id: format!("ax-{id}"),
+            role: role.into(),
+            title: text.into(),
+            value: None,
+            bounds: Rect { x, y: 400.0, width: 80.0, height: 28.0 },
+        };
+        Some(match app {
+            "Calculator" => vec![element(1, "AXStaticText", &typed, 40.0), element(2, "AXButton", "6", 140.0)],
+            "TextEdit" if self.panel.load(std::sync::atomic::Ordering::SeqCst) => vec![
+                element(1, "AXStaticText", &format!("Deseja manter o novo documento “{title}”?"), 300.0),
+                element(2, "AXButton", "Apagar", 400.0),
+                element(3, "AXButton", "Cancelar", 500.0),
+                element(4, "AXButton", "Salvar", 600.0),
+            ],
+            "TextEdit" => vec![element(1, "AXTextArea", &typed, 40.0)],
+            _ => return None,
+        })
+    }
+
+    /// Enough of the Calculator and of the TextEdit for the tasks that run without the AI.
+    fn use_document(&self, action: &AgentAction) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let app = self.active_app.lock().unwrap().clone();
+        let mut typed = self.typed.lock().unwrap();
+        let close = || {
+            self.panel.store(false, SeqCst);
+            self.window_title.lock().unwrap().clear();
+        };
+        match (app.as_str(), action) {
+            ("Calculator", AgentAction::TypeText { text, .. }) => {
+                let sum = crate::shortcuts::plain_sum(&format!("quanto é {text}"));
+                *typed = Some(sum.map(|p| p.say.rsplit("= ").next().unwrap_or_default().to_string()).unwrap_or_default());
+            }
+            ("TextEdit", AgentAction::PressHotkey { keys }) => match keys.last().map(String::as_str) {
+                Some("n") => {
+                    *typed = Some(String::new());
+                    *self.window_title.lock().unwrap() = "Sem Título".to_string();
+                }
+                Some("w") if typed.as_deref().is_some_and(|t| !t.is_empty()) => self.panel.store(true, SeqCst),
+                Some("w") => close(),
+                _ => {}
+            },
+            ("TextEdit", AgentAction::TypeText { text, .. }) => typed.get_or_insert_default().push_str(text),
+            ("TextEdit", AgentAction::Click { target_label: Some(label), .. }) if label == "Apagar" => {
+                *typed = None;
+                close();
+            }
+            _ => {}
+        }
     }
 
     fn page_now(&self) -> Option<WebPage> {
@@ -158,6 +217,9 @@ impl PlatformController for SimulatedMacController {
                 bounds: Rect { x: 420.0, y: 188.0, width: 140.0, height: 26.0 },
             },
         ];
+        if let Some(own) = self.document_elements(&app, &title) {
+            elements = own;
+        }
         elements.truncate(max_elements);
 
         Ok(ScreenContext {
@@ -190,9 +252,15 @@ impl PlatformController for SimulatedMacController {
             self.clicks_felt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
 
+        if feels {
+            self.use_document(action);
+        }
+
         if let AgentAction::OpenApp { app_name } = action {
-            *self.active_app.lock().unwrap() = app_name.clone();
-            *self.window_title.lock().unwrap() = format!("{app_name} — Janela Principal");
+            let already = std::mem::replace(&mut *self.active_app.lock().unwrap(), app_name.clone()) == *app_name;
+            if !already {
+                *self.window_title.lock().unwrap() = format!("{app_name} — Janela Principal");
+            }
         }
 
         if let AgentAction::OpenUrl { app_name, .. } = action {

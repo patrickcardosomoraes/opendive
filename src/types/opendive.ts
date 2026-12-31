@@ -170,6 +170,10 @@ export interface ApprovalRequest {
   riskLevel: string;
   /** Decidido pelo motor a partir da ação, nunca pelo que a IA diz dela. */
   irreversible: boolean;
+  /** O app, o documento e a pergunta do macOS, lidos da tela e nunca da IA. */
+  app: string;
+  object: string | null;
+  askedOnScreen: string | null;
   actionSummary: string;
   action: AgentAction;
 }

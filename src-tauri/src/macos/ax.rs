@@ -308,6 +308,12 @@ fn button_at(window: Element, x: f64, y: f64) -> Option<Element> {
 
 const CANNOT_COMPLETE: i32 = -25204;
 
+/// The app that gets the keys pressed now.
+pub fn front_bundle() -> Option<String> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    app.bundleIdentifier().map(|id| id.to_string())
+}
+
 /// The first click on a window behind only brings it to the front, and the button in it does not
 /// get it. After the person's yes, the window in front is the bar.
 pub async fn bring_forward(x: f64, y: f64) {

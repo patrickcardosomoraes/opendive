@@ -2,6 +2,7 @@
 //! They go through the same safety rules as everything else.
 
 use crate::models::{AgentAction, ModelPlan, Turn};
+use crate::shortcuts::plain_sum;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -234,7 +235,7 @@ pub fn quick_plan(goal: &str) -> Option<ModelPlan> {
         .unwrap()
     });
     let goal = goal.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some(plan) = live_question(&goal, chrono::Local::now().date_naive()) {
+    if let Some(plan) = plain_sum(&goal).or_else(|| live_question(&goal, chrono::Local::now().date_naive())) {
         return Some(plan);
     }
 

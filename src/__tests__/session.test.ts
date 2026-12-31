@@ -41,6 +41,9 @@ const request = (action: AgentAction): ApprovalRequest => ({
   reason: '',
   riskLevel: 'high',
   irreversible: false,
+  app: '',
+  object: null,
+  askedOnScreen: null,
   actionSummary: 'inofensivo',
   action,
 });
@@ -51,6 +54,32 @@ const lines = (c: Conversation) =>
   });
 
 describe('conversa', () => {
+  it('diz o que acontece agora, e nunca o app que ficou para trás', () => {
+    // Caso real de 31/12: "Olhando o Google Chrome" enquanto abria a Calculadora.
+    let chat = EMPTY_CONVERSATION;
+    const step = (ev: SessionEvent) => (chat = conversationReducer(chat, ev)).phase;
+    const seen: SessionEvent = {
+      kind: 'perceived',
+      step: 1,
+      active_app: 'Google Chrome',
+      window_title: '',
+      elements_count: 3,
+      injection_warnings: [],
+    };
+    const open: AgentAction = { type: 'open_url', url: 'https://www.google.com/search?q=x' };
+    expect(step({ kind: 'started', session_id: 's', goal: 'x', mode: 'copilot', provider_name: 'x' })).toBe('Olhando a tela');
+    expect(step(seen)).toBe('Pensando');
+    step({ kind: 'planned', step: 1, thought: '', action_summary: '', action: open });
+    expect(step({ kind: 'executed', step: 1, action_summary: '', output: '' })).toBe('Lendo a página');
+    expect(step(seen)).toBe('Preparando a resposta');
+    expect(actionPhrase({ type: 'open_app', app_name: 'Calculator' }, false)).toBe('Abrindo Calculadora');
+  });
+
+  it('diz em qual documento vai clicar', () => {
+    const click: AgentAction = { type: 'click', x: 1, y: 1, button: 'left', target_label: 'Apagar' };
+    expect(approvalText({ ...request(click), object: 'Sem Título' }).question).toBe('Clicar em “Apagar” em “Sem Título”?');
+  });
+
   it('tira a frase que o motor retirou e mostra a resposta em destaque', () => {
     const chat = [
       { kind: 'started', session_id: 's', goal: 'Vai chover?', mode: 'copilot', provider_name: 'x' },

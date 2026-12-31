@@ -1,9 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   actionPhrase,
   fixTargetFor,
   isActive,
-  waitingPhrase,
   type ChatItem,
   type Conversation,
   type FixTarget,
@@ -32,6 +31,24 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
 function splitDetail(text: string): [string, string | null] {
   const at = text.indexOf(' Detalhe: ');
   return at < 0 ? [text, null] : [text.slice(0, at), text.slice(at + ' Detalhe: '.length)];
+}
+
+/** Segundos só quando a espera já se nota. Antes disso, o número seria ruído. */
+const SHOW_SECONDS_AFTER = 4;
+
+function Waiting({ phase }: { phase: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    setSeconds(0);
+    const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [phase]);
+  return (
+    <p className="waiting">
+      {phase}
+      {seconds >= SHOW_SECONDS_AFTER && <span aria-hidden="true"> · {seconds} s</span>}
+    </p>
+  );
 }
 
 type Block =
@@ -177,14 +194,13 @@ export function Chat({ chat, hasMarks, onDecision, onClearMarks, onFix }: ChatPr
           }
         })}
 
-        {isWaiting && <p className="waiting">{waitingPhrase(chat)}</p>}
+        {isWaiting && <Waiting phase={chat.phase} />}
 
         {approval && status === 'approval' && (
           <ApprovalCard
             key={approval.requestId}
             request={approval}
             requestedBy={chat.requestedBy}
-            activeApp={chat.activeApp}
             onDecision={onDecision}
           />
         )}

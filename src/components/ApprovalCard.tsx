@@ -9,11 +9,10 @@ const ARM_DELAY_MS = 450;
 interface ApprovalCardProps {
   request: ApprovalRequest;
   requestedBy: string | null;
-  activeApp: string | null;
   onDecision: (requestId: string, approved: boolean) => void;
 }
 
-export function ApprovalCard({ request, requestedBy, activeApp, onDecision }: ApprovalCardProps) {
+export function ApprovalCard({ request, requestedBy, onDecision }: ApprovalCardProps) {
   const [armed, setArmed] = useState(false);
   const refuseRef = useRef<HTMLButtonElement>(null);
   const text = approvalText(request);
@@ -21,7 +20,7 @@ export function ApprovalCard({ request, requestedBy, activeApp, onDecision }: Ap
   const [open, setOpen] = useState(!canFold);
   // Um comando com muitas linhas em branco esconderia o fim fora da área visível.
   const isLong = text.exact ? text.exact.length > 320 || text.exact.split('\n').length > 5 : false;
-  const context = [requestedBy && `Pedido do ${requestedBy}`, activeApp && `No ${activeApp}`]
+  const context = [requestedBy && `Pedido do ${requestedBy}`, request.app && `No ${request.app}`]
     .filter(Boolean)
     .join(' · ');
 
@@ -43,6 +42,7 @@ export function ApprovalCard({ request, requestedBy, activeApp, onDecision }: Ap
         {text.claim && <p className="ask-claim">Segundo a IA: {text.claim}</p>}
         {!text.claim && context && <p className="ask-claim">{context}</p>}
         {text.claim && requestedBy && <p className="ask-claim">{context}</p>}
+        {request.askedOnScreen && <p className="ask-claim">O Mac pergunta: {request.askedOnScreen}</p>}
         {text.exact && open && (
           <pre className="ask-exact" tabIndex={isLong ? 0 : undefined}>
             {text.exact}

@@ -122,6 +122,17 @@ fn numbers(text: &str) -> Vec<&str> {
     pattern!(r"\d+(?:[.,:/]\d+)*").find_iter(text).map(|m| m.as_str()).collect()
 }
 
+/// The site of a page, from its title. "previsão do tempo Santos domingo 3 de… - Pesquisa Google"
+/// is what was asked, and not where the answer came from.
+fn site_name(title: &str) -> String {
+    let browser = pattern!(r"(?i)\s+[-–—]\s+(?:google chrome|safari|firefox|mozilla firefox|microsoft edge|brave|arc)$");
+    let title = browser.replace(title, "");
+    if pattern!(r"(?i)(?:pesquisa google|google search|^google)$").is_match(title.trim()) {
+        return "Google".to_string();
+    }
+    pattern!(r"\s+[-–—|·]\s+").split(&title).last().unwrap_or_default().trim().to_string()
+}
+
 /// The highlighted answer goes on screen only when its numbers are on the page, or when the AI had
 /// the picture of the screen to read them from. The site is named only when the page names it.
 pub fn checked_answer(answer: Option<Answer>, seen: &ScreenContext) -> Option<Answer> {
@@ -153,11 +164,10 @@ pub fn checked_answer(answer: Option<Answer>, seen: &ScreenContext) -> Option<An
     let clean = |text: &str, max: usize| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect::<String>();
     let source = clean(&answer.source, 60);
     let named = |place: &str| place.to_lowercase().contains(&source.to_lowercase());
-    answer.source = if !source.is_empty() && (named(page) || named(&seen.window_title)) {
-        source
-    } else {
-        clean(&seen.window_title, 60)
-    };
+    let site = clean(&site_name(&seen.window_title), 40);
+    // A piece of the title is what was searched, and says nothing about who answered.
+    let is_known = named(page) && (!named(&seen.window_title) || named(&site));
+    answer.source = if !source.is_empty() && is_known { source } else { site };
     answer.headline = clean(&answer.headline, 60);
     answer.detail = clean(&answer.detail, 120);
     Some(answer)
@@ -247,7 +257,11 @@ mod tests {
         assert_eq!(checked_answer(answer("18 a 25 °C", "", ""), &weather()), None);
         let shown = checked_answer(answer("19 a 31 °C", "90% de chuva", "Climatempo"), &weather()).unwrap();
         assert_eq!(shown.detail, "");
-        assert!(shown.source.contains("Pesquisa Google"));
+        assert_eq!(shown.source, "Google");
+        // Real case, Dec 31: the source of the forecast was the start of the search itself.
+        assert_eq!(site_name("previsão do tempo Santos domingo 3 de janeiro - Pesquisa Google - Google Chrome"), "Google");
+        assert_eq!(site_name("Previsão de 15 dias para Santos | Climatempo"), "Climatempo");
+        assert_eq!(site_name("Santos (SP) - Wikipédia - Google Chrome"), "Wikipédia");
         assert!(checked_answer(answer("R$ 5,43", "", ""), &weather()).is_some());
         assert_eq!(checked_answer(answer("19 a 31 °C", "", ""), &ScreenContext::default()), None);
     }

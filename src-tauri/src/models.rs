@@ -359,7 +359,7 @@ pub struct CliBridgeStatus {
     pub install_hint: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rect {
     pub x: f64,
@@ -565,6 +565,11 @@ pub struct ApprovalRequest {
     pub risk_level: String,
     /// Decided from the action itself, never from what the model says about it.
     pub irreversible: bool,
+    /// The app, the document and the question of macOS, read from the screen and never from the AI.
+    /// Empty when the action does not touch the window in front.
+    pub app: String,
+    pub object: Option<String>,
+    pub asked_on_screen: Option<String>,
     pub action_summary: String,
     pub action: AgentAction,
 }

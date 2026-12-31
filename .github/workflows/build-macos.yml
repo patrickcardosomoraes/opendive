@@ -60,6 +60,7 @@ jobs:
           done
           open -a TextEdit; sleep 3
           cargo test --locked --manifest-path src-tauri/Cargo.toml closes_a_document_without_saving -- --ignored --nocapture
+          cargo test --locked --manifest-path src-tauri/Cargo.toml everyday_tasks_without_the_ai -- --ignored --nocapture || true
           open -a Safari; sleep 3
           cargo test --locked --manifest-path src-tauri/Cargo.toml measures_a_plain_search -- --ignored --nocapture
           open -a Safari; sleep 3

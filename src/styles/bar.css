@@ -413,16 +413,12 @@ ol.steps {
   color: var(--surface);
 }
 
-/* Só o modo escolhido mostra o nome. Os outros se apresentam ao passar o mouse. */
-.composer-foot .mode:not(:has(input:checked)) .mode-name {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-.composer-foot .mode:not(:has(input:checked)) {
+/* Os três nomes ficam à vista. O ícone marca só o escolhido, para caber. */
+.composer-foot .mode {
   padding: 0 9px;
+}
+.composer-foot .mode:not(:has(input:checked)) svg {
+  display: none;
 }
 .composer-foot .mode:has(input:disabled) {
   opacity: 0.55;

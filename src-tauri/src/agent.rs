@@ -9,6 +9,7 @@ use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
+use crate::shortcuts::{discard_button, discards, object_on_screen, question_on_screen, shortcut, Proof};
 use crate::truth::{asks_about_the_past, before_acting, checked_answer, claims_an_act, closing, is_about_the_window, is_question};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +20,6 @@ use uuid::Uuid;
 
 pub type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
-/// More than this in one answer is the model guessing about screens it has not seen.
 /// What to tell the person that is being looked at. The app with the keyboard can have no window in
 /// sight, and naming it would sound like looking at the wrong place: "?" is just the screen.
 fn name_on_screen(context: &ScreenContext) -> String {
@@ -29,6 +29,7 @@ fn name_on_screen(context: &ScreenContext) -> String {
     }
 }
 
+/// More than this in one answer is the model guessing about screens it has not seen.
 const MAX_ACTIONS_PER_ANSWER: usize = 5;
 const MAX_FAILURES: u32 = 2;
 const MAX_ELEMENTS: usize = 60;
@@ -38,13 +39,15 @@ const PAGE_LIMIT: Duration = Duration::from_secs(8);
 const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
 /// How long a click has to change something on screen.
 const FELT_LIMIT: Duration = Duration::from_millis(1500);
+/// How long the result of a quick task has to show on screen.
+const SHOWN_LIMIT: Duration = Duration::from_millis(2000);
 /// How long a browser has to show that it has a page.
 const NO_PAGE_LIMIT: Duration = Duration::from_secs(5);
 /// With less text than this, the page is in pictures or did not let itself be read.
 const THIN_PAGE: usize = 200;
 /// A page that is still loading but already says this much, and stopped changing, can be read.
 const FULL_PAGE: usize = 1500;
-const STILL_LOOKS: u32 = 4;
+const STILL_LOOKS: u32 = 5;
 
 const NOT_DONE: &str = "Ainda não fiz isso: nada foi aberto nem mudado no seu Mac. Quer que eu tente de novo?";
 const NOT_SEEN: &str = "Pedi a página ao navegador, mas ela ainda não apareceu na tela.";
@@ -63,8 +66,39 @@ fn lower_first(text: &str) -> String {
     chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
 }
 
+fn is_app(context: &ScreenContext, id: &str) -> bool {
+    context.bundle_id.to_lowercase().ends_with(id)
+}
+
 fn is_browser(context: &ScreenContext) -> bool {
     BROWSERS.iter().any(|id| context.bundle_id.starts_with(id))
+}
+
+/// The smallest control under a point, by its kind and name.
+fn control_at(screen: &ScreenContext, x: f64, y: f64) -> Option<(String, String)> {
+    screen
+        .elements
+        .iter()
+        .filter(|e| x >= e.bounds.x && x <= e.bounds.x + e.bounds.width && y >= e.bounds.y && y <= e.bounds.y + e.bounds.height)
+        .min_by(|a, b| (a.bounds.width * a.bounds.height).total_cmp(&(b.bounds.width * b.bounds.height)))
+        .map(|e| (e.role.clone(), e.title.clone()))
+}
+
+/// Their yes was for one thing on one screen. What changed since, if anything did.
+fn changed_since(action: &AgentAction, asked: &ScreenContext, now: &ScreenContext) -> Option<String> {
+    if now.active_app != asked.active_app {
+        return Some(format!("{} was in front instead of {}", now.active_app, asked.active_app));
+    }
+    // A page changes its own title, with a counter for example.
+    if !is_browser(now) && object_on_screen(now) != object_on_screen(asked) {
+        return Some("another document was in front".to_string());
+    }
+    match action {
+        AgentAction::Click { x, y, .. } if control_at(now, *x, *y) != control_at(asked, *x, *y) => {
+            Some("the button was not there any more".to_string())
+        }
+        _ => None,
+    }
 }
 
 /// Words for a person, and not a broken piece of code.
@@ -266,7 +300,8 @@ impl AgentRuntime {
 
     async fn look_with(&self, config: &AppConfig, picture: bool, controls: usize) -> Result<Look, String> {
         let start = Instant::now();
-        let mut context = self.platform.capture_context(false, controls).await?;
+        // With a picture, the controls are read together with it, after this check.
+        let mut context = self.platform.capture_context(false, if picture { 0 } else { controls }).await?;
         let mut blocked = check_app_blocklist(&context, &config.safety);
         let mut hidden = has_blocked_window_on_screen(&context, &config.safety);
         if picture && blocked.is_none() && !hidden {
@@ -277,6 +312,9 @@ impl AgentRuntime {
                 context.screenshot_base64 = None;
                 context.screenshot_mime = None;
             }
+        } else if picture && blocked.is_none() {
+            context = self.platform.capture_context(false, controls).await?;
+            blocked = check_app_blocklist(&context, &config.safety);
         }
         if let Some(reason) = blocked {
             return Ok(Look::Blocked { app: context.active_app, reason });
@@ -339,7 +377,7 @@ impl AgentRuntime {
         } else {
             Duration::from_millis(if expected.is_some() { 2000 } else { 900 })
         };
-        let pause = Duration::from_millis(if opens_page { 200 } else { 80 });
+        let pause = Duration::from_millis(if opens_page { 120 } else { 80 });
         let mut last = None;
         let mut same = 0;
         while start.elapsed() < limit && !self.kill_switch.is_tripped() && !self.steering.is_waiting() {
@@ -384,13 +422,7 @@ impl AgentRuntime {
         if config.safety.action_delay_ms == 0 {
             return true;
         }
-        let control = |c: &ScreenContext| {
-            c.elements
-                .iter()
-                .filter(|e| *x >= e.bounds.x && *x <= e.bounds.x + e.bounds.width && *y >= e.bounds.y && *y <= e.bounds.y + e.bounds.height)
-                .min_by(|a, b| (a.bounds.width * a.bounds.height).total_cmp(&(b.bounds.width * b.bounds.height)))
-                .map(|e| (e.role.clone(), e.title.clone()))
-        };
+        let control = |c: &ScreenContext| control_at(c, *x, *y);
         let target = control(before);
         // Going to a field that already had the keyboard changes nothing, and is right.
         if target.as_ref().is_some_and(|(role, _)| ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(&role.as_str())) {
@@ -421,6 +453,75 @@ impl AgentRuntime {
             }
         }
         self.kill_switch.is_tripped()
+    }
+
+    /// Looks until the screen shows what is expected. None when it never does, or cannot be looked at.
+    async fn wait_until(&self, config: &AppConfig, shows: impl Fn(&ScreenContext) -> bool) -> Option<Box<Seen>> {
+        let start = Instant::now();
+        loop {
+            match self.look(config, false).await {
+                Ok(Look::Seen(seen)) if shows(&seen.context) => return Some(seen),
+                Ok(Look::Seen(_)) => {}
+                _ => return None,
+            }
+            if config.safety.action_delay_ms == 0
+                || start.elapsed() > SHOWN_LIMIT
+                || self.kill_switch.is_tripped()
+                || self.steering.is_waiting()
+            {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+    }
+
+    /// Closes the document in front and answers the panel that asks about saving, with the yes of
+    /// the person. Anything unexpected goes to the AI.
+    async fn close_unsaved(
+        &self,
+        config: &AppConfig,
+        provider: &str,
+        step: &mut u32,
+        history: &mut Vec<String>,
+        failures: &mut u32,
+        emit: &mut (impl FnMut(SessionEvent) + Send),
+    ) -> Step {
+        let Some(open) = self.wait_until(config, |now| is_app(now, "textedit") && object_on_screen(now).is_some()).await else { return Step::Unseen };
+        let Some(document) = object_on_screen(&open.context) else { return Step::Unseen };
+        let say = format!("Vou fechar “{document}” sem salvar.");
+        let timing = |seen: &Seen| StepTiming { look_ms: seen.look_ms, ..Default::default() };
+        let mut panel = open;
+        // The panel can be open already, from an earlier try.
+        if discard_button(&panel.context).is_none() {
+            let close = AgentAction::PressHotkey { keys: vec!["cmd".to_string(), "w".to_string()] };
+            *step += 1;
+            match self.run_action(config, provider, &say, &close, *step, &panel, timing(&panel), history, failures, emit).await {
+                Step::Next => {}
+                other => return other,
+            }
+            let before = panel.context.window_title.clone();
+            let answered = |now: &ScreenContext| discard_button(now).is_some() || now.window_title != before;
+            let Some(now) = self.wait_until(config, answered).await else { return Step::Unseen };
+            panel = now;
+        }
+        let summary = match discard_button(&panel.context) {
+            // Nothing was waiting to be saved, or macOS had already saved it.
+            None => format!("Fechei “{document}”. O Mac não perguntou sobre salvar."),
+            Some(discard) => {
+                *step += 1;
+                match self.run_action(config, provider, &say, &discard, *step, &panel, timing(&panel), history, failures, emit).await {
+                    Step::Next => {}
+                    other => return other,
+                }
+                if self.wait_until(config, |now| discard_button(now).is_none()).await.is_none() {
+                    return Step::Unseen;
+                }
+                format!("Fechei “{document}” sem salvar.")
+            }
+        };
+        self.audit.record(provider, config.mode, &panel.context.active_app, "Fechar sem salvar", "completed", None, None);
+        emit(SessionEvent::Completed { summary: summary.clone(), steps: *step, answer: None });
+        Step::End(Ok(summary))
     }
 
     /// The page asked for is on screen: a browser came to the front, or what was there changed.
@@ -483,7 +584,11 @@ impl AgentRuntime {
         let asks = config.mode != AgentMode::Guide && (whole.is_some() || is_question(&goal));
         // Reading the window in front first is a waste when the request is about something else.
         let stands_alone = config.mode != AgentMode::Guide && asks && !is_about_the_window(&goal);
-        let mut plain_request = (config.mode != AgentMode::Guide).then(|| quick_plan(whole.as_ref().unwrap_or(&goal))).flatten();
+        let does = config.mode != AgentMode::Guide;
+        let short = does.then(|| shortcut(&goal, &self.conversation)).flatten();
+        let mut proof = short.as_ref().map(|s| (s.app, s.proof.clone()));
+        let mut plain_request =
+            short.map(|s| s.plan).or_else(|| does.then(|| quick_plan(whole.as_ref().unwrap_or(&goal))).flatten());
         let max_turns = config.safety.max_steps_per_task.max(1);
 
         for turn in 1..=max_turns {
@@ -493,6 +598,7 @@ impl AgentRuntime {
             for text in self.steering.take() {
                 history.push(format!("THE PERSON NOW SAYS, and this comes first: {text}"));
                 plain_request = None;
+                proof = None;
             }
             if !self.platform.can_see_screen() {
                 let reason = "Ainda não consigo ver a tela. Libere a Gravação de Tela para o OpenDive no macOS e reabra o app.";
@@ -675,6 +781,12 @@ impl AgentRuntime {
                         }
                         Err(err) => return Err(fail(&mut emit, err)),
                     };
+                    // A quick task presses keys without asking anyone: only in the app it is for.
+                    if proof.as_ref().is_some_and(|(app, _)| !is_app(&seen.context, app)) {
+                        history.push(format!("Not done, {} is still in front: {}", seen.context.active_app, describe_action(action)));
+                        interrupted = true;
+                        break;
+                    }
                     if i > 0 {
                         think_ms = 0;
                     } else if seen.context.active_app != app_before && touches_front_app(action) {
@@ -712,7 +824,31 @@ impl AgentRuntime {
                 }
             }
 
+            let proof_wanted = proof.take();
             if interrupted || self.steering.is_waiting() {
+                continue;
+            }
+            // Done without the AI: the screen has to show it. Otherwise the AI takes over from here.
+            if let Some((_, proof)) = proof_wanted {
+                let ended = match &proof {
+                    Proof::CloseUnsaved => {
+                        match self.close_unsaved(&config, &used_provider, &mut step, &mut history, &mut failures, &mut emit).await {
+                            Step::End(result) => return result,
+                            _ => None,
+                        }
+                    }
+                    _ => self.wait_until(&config, |now| proof.is_on(now)).await.map(|_| plan.result.clone()),
+                };
+                if let Some(summary) = ended {
+                    self.audit.record(&used_provider, config.mode, &seen.context.active_app, &plan.say, "completed", None, None);
+                    emit(SessionEvent::Completed { summary: summary.clone(), steps: step, answer: None });
+                    return Ok(summary);
+                }
+                if !self.steering.is_waiting() {
+                    history.push("The steps above ran without you, but the screen does not show the result yet. Look at what is there, do NOT repeat what already worked, and finish it.".to_string());
+                    tried = true;
+                    wants_picture = true;
+                }
                 continue;
             }
             // Giving up without having seen the screen, or on the first page: once, another try.
@@ -803,6 +939,10 @@ impl AgentRuntime {
             }
             SafetyVerdict::RequireApproval { risk_level, reason } => {
                 let request_id = Uuid::new_v4().to_string();
+                let in_front = touches_front_app(action);
+                // What was not saved is gone for good. Elsewhere, "Apagar" sends to the Trash.
+                let throws_away = matches!(action, AgentAction::Click { target_label: Some(label), .. } if discards(label));
+                let asked_on_screen = in_front.then(|| question_on_screen(context)).flatten();
                 let (tx, rx) = oneshot::channel();
                 self.pending_approvals.lock().await.insert(request_id.clone(), tx);
                 emit(SessionEvent::ApprovalNeeded {
@@ -810,7 +950,10 @@ impl AgentRuntime {
                         request_id: request_id.clone(),
                         reason: reason.clone(),
                         risk_level,
-                        irreversible: cannot_undo(action),
+                        irreversible: cannot_undo(action) || (asked_on_screen.is_some() && throws_away),
+                        app: if in_front { context.active_app.clone() } else { String::new() },
+                        object: in_front.then(|| object_on_screen(context)).flatten(),
+                        asked_on_screen: asked_on_screen.clone(),
                         action_summary: summary.clone(),
                         action: action.clone(),
                     },
@@ -846,10 +989,10 @@ impl AgentRuntime {
                         }
                         Err(err) => return Step::End(Err(fail(emit, err))),
                     };
-                    if now.active_app != context.active_app {
+                    if let Some(change) = changed_since(action, context, &now) {
                         record("not_done", Some(reason), None);
-                        history.push(format!("Not done, {} was in front instead of {}: {summary}", now.active_app, context.active_app));
-                        emit(SessionEvent::Failed { step, message: "Outro app foi para a frente antes disso.".to_string() });
+                        history.push(format!("Not done, {change}: {summary}"));
+                        emit(SessionEvent::Failed { step, message: "A tela mudou antes disso, então não fiz.".to_string() });
                         return Step::Replan;
                     }
                     before = Some(now);
@@ -887,15 +1030,15 @@ impl AgentRuntime {
             _ => {}
         }
 
-        if touches_front_app(action) {
-            tokio::select! {
-                _ = self.kill_switch.cancelled() => {}
-                _ = self.steering.finished_writing() => {}
-            }
-            if self.steering.is_waiting() {
-                history.push(format!("Not done, the person wrote something new first: {summary}"));
-                return Step::Replan;
-            }
+        // A correction that is being written, or has just arrived, comes before any action.
+        tokio::select! {
+            _ = self.kill_switch.cancelled() => {}
+            _ = self.steering.finished_writing() => {}
+        }
+        if self.steering.is_waiting() {
+            history.push(format!("Not done, the person wrote something new first: {summary}"));
+            emit(SessionEvent::Failed { step, message: "Você mudou o pedido antes disso, então não fiz.".to_string() });
+            return Step::Replan;
         }
         if self.kill_switch.is_tripped() {
             return Step::End(Ok(stopped(emit, "Parei antes de agir.")));
@@ -1792,5 +1935,127 @@ mod tests {
         let plan = ModelPlan { say: "Vou exportar".into(), actions: vec![click("Export PNG", 1302.0, 708.0)], done: true, ..Default::default() };
         let (end, saw, _) = run_plans(sim, "Exporte", vec![plan]).await;
         assert_eq!((end.unwrap().as_str(), saw.len()), ("Pronto, cliquei em “Export PNG”.", 1));
+    }
+
+    /// Real case, Dec 31: 11,6 s for a sum, 13,5 s for a new text and 17,2 s to close without saving,
+    /// nearly all of it waiting for the AI.
+    #[tokio::test]
+    async fn everyday_tasks_run_without_the_ai() {
+        let sim = Arc::new(SimulatedMacController::new());
+        let (end, saw, _) = run_plans(sim.clone(), "Abra a Calculadora e calcule 128x47", vec![]).await;
+        assert_eq!((end.unwrap().as_str(), saw.len()), ("A Calculadora mostra 6.016.", 0));
+
+        let write = "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive. Não salve.";
+        let (end, saw, _) = run_plans(sim.clone(), write, vec![]).await;
+        assert!(end.unwrap().starts_with("Escrevi num documento novo"));
+        assert_eq!(saw.len(), 0);
+
+        let (end, saw, events) = run_plans(sim.clone(), "Feche esse documento no Editor de Texto sem salvar", vec![]).await;
+        assert_eq!((end.unwrap().as_str(), saw.len()), ("Fechei “Sem Título” sem salvar.", 0));
+        let asked: Vec<_> = events.iter().filter_map(|e| match e {
+            SessionEvent::ApprovalNeeded { request } => Some(request),
+            _ => None,
+        }).collect();
+        // The card says which document, in the words of the screen, and that there is no way back.
+        assert_eq!(asked.len(), 1);
+        assert_eq!((asked[0].app.as_str(), asked[0].object.as_deref()), ("TextEdit", Some("Sem Título")));
+        assert_eq!(asked[0].asked_on_screen.as_deref(), Some("Deseja manter o novo documento “Sem Título”?"));
+        assert!(asked[0].irreversible);
+    }
+
+    #[tokio::test]
+    async fn a_quick_task_that_does_not_show_its_result_goes_to_the_ai() {
+        let sim = Arc::new(SimulatedMacController::new());
+        run_plans(sim.clone(), "Abra o Editor de Texto e escreva: Oi mundo", vec![]).await.0.unwrap();
+        sim.ignores_clicks.store(true, Ordering::SeqCst);
+        let give_up = ModelPlan { say: "Não consegui fechar.".into(), done: true, unsure: true, ..Default::default() };
+        let (end, saw, _) = run_plans(sim, "Feche o documento do Editor de Texto sem salvar", vec![give_up.clone(), give_up]).await;
+        assert_eq!(end.unwrap(), "Não consegui fechar.");
+        assert!(!saw.is_empty());
+    }
+
+    /// Runs with something that happens while the card waits for the yes.
+    async fn run_with_a_yes(sim: Arc<SimulatedMacController>, meanwhile: impl Fn(&SimulatedMacController, &Steering) + Send + 'static) -> (Vec<Vec<String>>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let planner = Arc::new(script(vec![ModelPlan {
+            say: "Vou apagar.".into(),
+            actions: vec![AgentAction::Click { x: 440.0, y: 414.0, button: "left".into(), clicks: 1, target_label: Some("Apagar".into()) }],
+            done: true,
+            ..Default::default()
+        }]));
+        let approvals: ApprovalMap = Default::default();
+        let steering = Steering::default();
+        let runtime = AgentRuntime::new(sim.clone(), planner.clone(), AuditLogger::new(dir.path().join("a.jsonl")), KillSwitch::new(), approvals.clone())
+            .in_conversation(vec![], steering.clone());
+        let before = sim.executed_actions().len();
+        let screen = sim.clone();
+        runtime
+            .run_goal(quick_config(), "Apague".into(), move |ev| {
+                if let SessionEvent::ApprovalNeeded { request } = ev {
+                    meanwhile(&screen, &steering);
+                    let map = approvals.clone();
+                    tokio::spawn(async move {
+                        if let Some(yes) = map.lock().await.remove(&request.request_id) {
+                            let _ = yes.send(true);
+                        }
+                    });
+                }
+            })
+            .await
+            .unwrap();
+        let saw = planner.saw.lock().unwrap().clone();
+        (saw, sim.executed_actions().split_off(before))
+    }
+
+    async fn unsaved_document() -> Arc<SimulatedMacController> {
+        let sim = Arc::new(SimulatedMacController::new());
+        for action in [
+            AgentAction::OpenApp { app_name: "TextEdit".into() },
+            AgentAction::PressHotkey { keys: vec!["cmd".into(), "n".into()] },
+            AgentAction::TypeText { text: "Oi".into(), press_enter: false },
+            AgentAction::PressHotkey { keys: vec!["cmd".into(), "w".into()] },
+        ] {
+            sim.execute_action(&action).await.unwrap();
+        }
+        sim
+    }
+
+    #[tokio::test]
+    async fn a_yes_counts_only_for_the_document_that_was_asked_about() {
+        let (_, ran) = run_with_a_yes(unsaved_document().await, |_, _| {}).await;
+        assert_eq!(ran.len(), 1);
+        let (saw, ran) = run_with_a_yes(unsaved_document().await, |sim, _| sim.set_active_window("TextEdit", "Contrato")).await;
+        assert!(ran.is_empty(), "{ran:?}");
+        assert!(saw[1].iter().any(|h| h.contains("another document")), "{saw:?}");
+    }
+
+    #[tokio::test]
+    async fn a_correction_leaves_nothing_of_the_old_plan() {
+        // Arrives together with the yes.
+        let (saw, ran) = run_with_a_yes(unsaved_document().await, |_, steering| steering.say("não, deixe aberto".into())).await;
+        assert!(ran.is_empty(), "{ran:?}");
+        assert!(saw[1].iter().any(|h| h.contains("deixe aberto")));
+
+        // Arrives before the first action, whatever the action is.
+        for action in [
+            AgentAction::OpenApp { app_name: "Notes".into() },
+            AgentAction::OpenUrl { url: "https://www.google.com/search?q=sp".into(), app_name: None },
+            AgentAction::PressHotkey { keys: vec!["cmd".into(), "n".into()] },
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let sim = Arc::new(SimulatedMacController::new());
+            let steering = Steering::default();
+            let late = steering.clone();
+            runtime(sim.clone(), planner(vec![action.clone()]), dir.path())
+                .in_conversation(vec![], steering)
+                .run_goal(quick_config(), "Faça".into(), move |ev| {
+                    if matches!(ev, SessionEvent::Planned { .. }) {
+                        late.say("Não, no Rio".into());
+                    }
+                })
+                .await
+                .unwrap();
+            assert!(sim.executed_actions().is_empty(), "{action:?}");
+        }
     }
 }
