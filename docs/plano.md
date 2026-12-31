@@ -2,7 +2,7 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
-## Pronto na 1.1.0
+## Pronto na 1.1.1
 
 - Barra pequena no lugar do painel de quatro abas, com três modos: Mostrar, Fazer comigo e Fazer sozinho.
 - Pedido de autorização com o comando, o script ou o texto exato que vai rodar.
@@ -98,7 +98,12 @@ orbe: o mesmo comando, por um botão "Conectar ao OpenDive", e a tarefa em andam
 
 ## 3. Distribuir sem aviso do macOS
 
-Hoje o app não tem a assinatura da Apple. O macOS avisa na primeira abertura, e cada versão nova pede as permissões outra vez. Resolver isso exige a conta paga de desenvolvedor da Apple.
+Hoje o app não tem a assinatura da Apple. O macOS avisa na primeira abertura, e cada versão nova pede as permissões outra vez. São dois problemas, com soluções diferentes:
+
+- **Manter as permissões entre versões.** Basta assinar todas as versões com o mesmo certificado. Um certificado Apple Development, gratuito com um ID Apple no Xcode, serve para isso. Um certificado criado no próprio Mac também deve servir, mas falta provar. O certificado é criado por quem mantém o projeto e, para o GitHub assinar, fica guardado nos segredos do repositório.
+- **Abrir sem o aviso de desenvolvedor desconhecido.** Isso exige a conta paga de desenvolvedor da Apple.
+
+Existe um atalho que não vamos usar: assinar sem certificado e dizer ao macOS para confiar só no nome do app. As permissões ficariam, mas qualquer programa com o mesmo nome ganharia a tela e o teclado.
 
 ## 4. Melhorias conhecidas
 

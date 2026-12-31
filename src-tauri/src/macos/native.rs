@@ -5,6 +5,10 @@ use crate::models::{
 use async_trait::async_trait;
 use base64::Engine;
 use chrono::Utc;
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGKeyCode, CGMouseButton,
@@ -13,26 +17,101 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::process::Command;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-pub struct MacOsController;
+const BUNDLE_ID: &str = "dev.opendive.desktop";
+
+pub struct MacOsController {
+    /// Permissions already requested since the app opened.
+    asked: Mutex<HashSet<String>>,
+}
 
 impl MacOsController {
     pub fn new() -> Self {
-        Self
+        Self {
+            asked: Mutex::new(HashSet::new()),
+        }
     }
+
+    /// Asks macOS for the permission, which also puts the app in the list in System Settings.
+    ///
+    /// The local signature changes with every build, so a permission given to an older version
+    /// still shows as on but is worth nothing, and macOS does not ask again while it is there.
+    /// Clearing it first is safe: this only runs on the first request since the app opened, when
+    /// the permission in the list, if any, did not work for this process.
+    async fn ask(&self, permission: &str) {
+        match permission {
+            "screen_recording" if !self.can_see_screen() => {
+                forget_permission("ScreenCapture").await;
+                unsafe { CGRequestScreenCaptureAccess() };
+            }
+            "accessibility" if !unsafe { AXIsProcessTrusted() } => {
+                forget_permission("Accessibility").await;
+                ask_accessibility();
+            }
+            "automation" if !automation_works().await => {
+                forget_permission("AppleEvents").await;
+                automation_works().await;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn ask_accessibility() {
+    unsafe {
+        let prompt = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
+        let options = CFDictionary::from_CFType_pairs(&[(
+            prompt.as_CFType(),
+            CFBoolean::true_value().as_CFType(),
+        )]);
+        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+    }
+}
+
+/// The `.app` this process runs from. None under `tauri dev`, where permissions belong to the Terminal.
+fn app_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bundle = exe.ancestors().nth(3)?;
+    (bundle.extension()? == "app").then(|| bundle.to_path_buf())
+}
+
+/// Clears this app's own entry only, and only when it is the installed app that is asking.
+async fn forget_permission(service: &str) {
+    if app_bundle().is_some() {
+        let _ = Command::new("/usr/bin/tccutil")
+            .args(["reset", service, BUNDLE_ID])
+            .output()
+            .await;
+    }
+}
+
+/// macOS shows its own question the first time this runs.
+async fn automation_works() -> bool {
+    Command::new("/usr/bin/osascript")
+        .args(["-e", "tell application \"System Events\" to get name of first process whose frontmost is true"])
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,14 +291,9 @@ function run(argv) {
 impl PlatformController for MacOsController {
     async fn check_permissions(&self) -> PermissionStatus {
         let accessibility = unsafe { AXIsProcessTrusted() };
-        let screen_recording = unsafe { CGPreflightScreenCaptureAccess() };
+        let screen_recording = self.can_see_screen();
 
-        let automation_ok = Command::new("/usr/bin/osascript")
-            .args(["-e", "tell application \"System Events\" to get name of first process whose frontmost is true"])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let automation_ok = automation_works().await;
 
         PermissionStatus {
             platform: "macOS".to_string(),
@@ -232,7 +306,35 @@ impl PlatformController for MacOsController {
         }
     }
 
+    fn can_see_screen(&self) -> bool {
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+
+    fn reopen_after_exit(&self) -> Result<(), String> {
+        let bundle = app_bundle().ok_or("Feche o OpenDive e abra de novo.")?;
+        // Waits for this process to end: two copies at once would fight over the shortcuts.
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open "$2""#,
+                "sh",
+            ])
+            .arg(std::process::id().to_string())
+            .arg(bundle)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Não consegui reabrir sozinho. Feche o OpenDive e abra de novo. ({e})"))
+    }
+
     async fn open_permission_pane(&self, permission: &str) -> Result<(), String> {
+        let first_time = self.asked.lock().unwrap().insert(permission.to_string());
+        if first_time {
+            self.ask(permission).await;
+        }
+
         let url = match permission {
             "screen_recording" => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"

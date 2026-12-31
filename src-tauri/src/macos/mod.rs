@@ -11,7 +11,16 @@ pub mod sim;
 #[async_trait]
 pub trait PlatformController: Send + Sync {
     async fn check_permissions(&self) -> PermissionStatus;
+    /// Asks macOS for a permission and shows where to turn it on.
     async fn open_permission_pane(&self, permission: &str) -> Result<(), String>;
+    /// Without this, macOS hands over a picture of the empty desktop instead of an error.
+    fn can_see_screen(&self) -> bool {
+        true
+    }
+    /// Opens the app again once this process ends. macOS only applies Screen Recording to a new process.
+    fn reopen_after_exit(&self) -> Result<(), String> {
+        Ok(())
+    }
     async fn capture_context(
         &self,
         include_screenshot: bool,

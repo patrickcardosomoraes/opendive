@@ -83,6 +83,10 @@ pub fn build_user_prompt(
         out.push_str(&format!("SCREENSHOT FILE PATH: {path}\n"));
     }
 
+    if context.screenshot_base64.is_none() {
+        out.push_str("NO SCREENSHOT THIS STEP: use only the accessibility tree below. Never guess what is on screen or where to click.\n");
+    }
+
     if !history.is_empty() {
         out.push_str("\nRECENT STEPS:\n");
         for item in history.iter().rev().take(6).rev() {

@@ -1,4 +1,5 @@
 import type { AgentMode, PermissionStatus } from '../types/opendive';
+import { permissionItems } from '../lib/permissions';
 import { IconCheck } from './Icons';
 import { MODES } from './Composer';
 
@@ -12,8 +13,10 @@ interface WelcomeProps {
   aiReady: boolean;
   aiName: string;
   permissions: PermissionStatus | null;
+  asked: ReadonlySet<string>;
   onOpenAi: () => void;
   onOpenPane: (pane: string) => void;
+  onReopen: () => void;
   onPickIdea: (text: string, mode: AgentMode) => void;
 }
 
@@ -28,31 +31,17 @@ export function Welcome(props: WelcomeProps) {
       detail: aiReady ? aiName : `${aiName} ainda não está pronto neste Mac`,
       action: 'Configurar',
       run: props.onOpenAi,
+      again: undefined,
     },
-    {
-      key: 'screen_recording',
-      done: permissions?.screenRecording ?? false,
-      title: 'Deixar o OpenDive ver a tela',
-      detail: 'Só olha durante uma tarefa sua',
-      action: 'Permitir',
-      run: () => props.onOpenPane('screen_recording'),
-    },
-    {
-      key: 'accessibility',
-      done: permissions?.accessibility ?? false,
-      title: 'Deixar clicar e digitar',
-      detail: 'No macOS, chama Acessibilidade',
-      action: 'Permitir',
-      run: () => props.onOpenPane('accessibility'),
-    },
-    {
-      key: 'automation',
-      done: permissions?.automationAppleEvents ?? false,
-      title: 'Deixar conversar com outros apps',
-      detail: 'No macOS, chama Automação',
-      action: 'Permitir',
-      run: () => props.onOpenPane('automation'),
-    },
+    ...permissionItems(permissions, props.asked).map((item) => ({
+      key: item.key,
+      done: item.granted,
+      title: item.title,
+      detail: item.detail,
+      action: item.needsReopen ? 'Reabrir' : 'Permitir',
+      run: item.needsReopen ? props.onReopen : () => props.onOpenPane(item.key),
+      again: item.needsReopen ? () => props.onOpenPane(item.key) : undefined,
+    })),
   ];
   const missing = items.filter((i) => !i.done).length;
 
@@ -70,6 +59,11 @@ export function Welcome(props: WelcomeProps) {
                 {item.title}
                 {!item.done && <small>{item.detail}</small>}
               </span>
+              {!item.done && item.again && (
+                <button type="button" className="link" onClick={item.again}>
+                  Abrir a lista
+                </button>
+              )}
               {!item.done && (
                 <button type="button" className="btn btn-small" onClick={item.run}>
                   {item.action}

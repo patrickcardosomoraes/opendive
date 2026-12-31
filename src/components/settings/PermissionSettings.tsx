@@ -1,48 +1,39 @@
+import { permissionItems } from '../../lib/permissions';
 import type { PermissionStatus } from '../../types/opendive';
 import { SettingRow } from './parts';
 
 interface PermissionSettingsProps {
   permissions: PermissionStatus | null;
+  asked: ReadonlySet<string>;
   onOpenPane: (pane: string) => void;
+  onReopen: () => void;
 }
 
-export function PermissionSettings({ permissions, onOpenPane }: PermissionSettingsProps) {
-  const items = [
-    {
-      key: 'screen_recording',
-      title: 'Ver a tela',
-      detail: 'Gravação de Tela. Usada só durante uma tarefa sua.',
-      granted: permissions?.screenRecording,
-    },
-    {
-      key: 'accessibility',
-      title: 'Clicar e digitar',
-      detail: 'Acessibilidade. Também lê o nome dos botões para clicar no lugar certo.',
-      granted: permissions?.accessibility,
-    },
-    {
-      key: 'automation',
-      title: 'Conversar com outros apps',
-      detail: 'Automação. Finder, Safari, Mail e outros.',
-      granted: permissions?.automationAppleEvents,
-    },
-  ];
+export function PermissionSettings(props: PermissionSettingsProps) {
+  const { permissions, asked, onOpenPane, onReopen } = props;
 
   return (
     <>
       <p className="lead">
-        O macOS pergunta uma vez por permissão. Depois de liberar, volte aqui: o estado se atualiza
-        sozinho.
+        Só você pode liberar, e cada versão nova pede de novo. A de ver a tela passa a valer depois de
+        reabrir o OpenDive.
       </p>
       <div className="group">
-        {items.map((item) => (
+        {permissionItems(permissions, asked).map((item) => (
           <SettingRow key={item.key} title={item.title} detail={item.detail}>
-            <span className="state" data-ready={item.granted ?? false}>
-              {permissions ? (item.granted ? 'Liberada' : 'Falta liberar') : 'Verificando'}
-            </span>
+            {!item.needsReopen && (
+              <span className="state" data-ready={item.granted}>
+                {permissions ? (item.granted ? 'Liberada' : 'Falta liberar') : 'Verificando'}
+              </span>
+            )}
             <button type="button" className="btn btn-small" onClick={() => onOpenPane(item.key)}>
-              Abrir no macOS
+              {item.granted || item.needsReopen ? 'Abrir no macOS' : 'Permitir'}
             </button>
+            {item.needsReopen && (
+              <button type="button" className="btn btn-small" onClick={onReopen}>
+                Reabrir
+              </button>
+            )}
           </SettingRow>
         ))}
         <SettingRow

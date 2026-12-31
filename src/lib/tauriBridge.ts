@@ -223,6 +223,10 @@ export async function openPermissionSettings(permission: string): Promise<void> 
   }
 }
 
+export async function reopenApp(): Promise<void> {
+  if (isTauriRuntime()) await invoke('reopen_app');
+}
+
 export async function detectCliBridges(): Promise<CliBridgeStatus[]> {
   if (isTauriRuntime()) {
     return invoke<CliBridgeStatus[]>('detect_cli_bridges');

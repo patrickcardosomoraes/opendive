@@ -40,6 +40,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemePreference>(readTheme);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
+  const [askedPermissions, setAskedPermissions] = useState<ReadonlySet<string>>(new Set());
   const [clis, setClis] = useState<CliBridgeStatus[] | null>(null);
   const [history, setHistory] = useState<AuditEntry[]>([]);
   const [session, dispatch] = useReducer(sessionReducer, EMPTY_SESSION);
@@ -154,7 +155,15 @@ export function App() {
 
   const saveConfig = async (next: AppConfig) => setConfig(await bridge.saveConfig(next));
   const saveKey = async (id: string, key: string) => setConfig(await bridge.saveApiKey(id, key));
-  const openPane = (pane: string) => void bridge.openPermissionSettings(pane);
+  const openPane = (pane: string) => {
+    setAskedPermissions((prev) => new Set(prev).add(pane));
+    void bridge.openPermissionSettings(pane).then(refreshPermissions, refreshPermissions);
+  };
+  const reopen = () =>
+    void bridge.reopenApp().catch((err) => {
+      setSettings(null);
+      dispatch({ kind: 'start_failed', goal: 'Reabrir o OpenDive', message: errorText(err) });
+    });
 
   const start = async (text: string) => {
     const goal =
@@ -206,7 +215,12 @@ export function App() {
             />
           )}
           {settings === 'permissions' && (
-            <PermissionSettings permissions={permissions} onOpenPane={openPane} />
+            <PermissionSettings
+              permissions={permissions}
+              asked={askedPermissions}
+              onOpenPane={openPane}
+              onReopen={reopen}
+            />
           )}
           {settings === 'safety' && <SafetySettings config={config} onSave={saveConfig} />}
           {settings === 'history' && (
@@ -244,7 +258,9 @@ export function App() {
             aiName={aiName}
             permissions={permissions}
             onOpenAi={() => setSettings('ai')}
+            asked={askedPermissions}
             onOpenPane={openPane}
+            onReopen={reopen}
             onPickIdea={(text, mode) => {
               if (mode !== config.mode) changeMode(mode);
               setDraft((d) => ({ text, id: d.id + 1 }));

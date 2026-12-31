@@ -108,6 +108,20 @@ describe('barra', () => {
     await user.click(screen.getByRole('button', { name: 'Permitir' }));
     expect(open).toHaveBeenCalledWith('accessibility');
   });
+
+  it('pede para reabrir depois de liberar a tela', async () => {
+    const all = await bridge.checkPermissions();
+    vi.spyOn(bridge, 'checkPermissions').mockResolvedValue({ ...all, screenRecording: false });
+    const open = vi.spyOn(bridge, 'openPermissionSettings').mockResolvedValue();
+    const reopen = vi.spyOn(bridge, 'reopenApp').mockResolvedValue();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Permitir' }));
+    expect(open).toHaveBeenCalledWith('screen_recording');
+    expect(screen.getByText(/reabra o app/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reabrir' }));
+    expect(reopen).toHaveBeenCalledOnce();
+  });
 });
 
 describe('ajustes', () => {

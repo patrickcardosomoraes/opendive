@@ -86,6 +86,11 @@ impl AgentRuntime {
                 return Ok(reason);
             }
 
+            if !self.platform.can_see_screen() {
+                let reason = "Ainda não consigo ver a tela. Libere a Gravação de Tela para o OpenDive no macOS e reabra o app.";
+                return Err(fail(&mut emit, reason.to_string()));
+            }
+
             // Look at names and controls first, without a picture, to apply the privacy blocklist.
             // Then look again with the picture and check once more: the front app may have changed
             // in between, and nothing may reach the model before the second check.
@@ -493,6 +498,49 @@ mod tests {
             .unwrap();
         assert!(withheld);
         assert_eq!(sim.screenshots_taken(), 0);
+    }
+
+    #[tokio::test]
+    async fn does_not_start_a_task_without_seeing_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::with_screen_access(false));
+        let runtime = AgentRuntime::new(
+            sim.clone(),
+            planner(vec![AgentAction::OpenApp { app_name: "Notes".into() }]),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let mut last = None;
+        assert!(runtime.run_goal(quick_config(), "Oi".into(), |ev| last = Some(ev)).await.is_err());
+        assert!(matches!(last, Some(SessionEvent::Error { message }) if message.contains("Gravação de Tela")));
+        assert!(sim.executed_actions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn show_mode_never_runs_or_offers_a_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let runtime = AgentRuntime::new(
+            sim.clone(),
+            planner(vec![AgentAction::RunShell { command: "ls".into(), summary: "Listar".into() }]),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let mut cfg = quick_config();
+        cfg.mode = AgentMode::Guide;
+        let mut asked = false;
+        let mut blocked = false;
+        runtime
+            .run_goal(cfg, "Oi".into(), |ev| {
+                asked |= matches!(ev, SessionEvent::ApprovalNeeded { .. });
+                blocked |= matches!(ev, SessionEvent::Blocked { .. });
+            })
+            .await
+            .unwrap();
+        assert!(blocked && !asked);
+        assert!(sim.executed_actions().is_empty());
     }
 
     /// Behaves like the simulator, but every action fails or hangs.

@@ -72,6 +72,13 @@ async fn open_permission_settings(
 }
 
 #[tauri::command]
+fn reopen_app(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
+    state.platform.reopen_after_exit()?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 async fn detect_cli_bridges() -> Result<Vec<CliBridgeStatus>, String> {
     Ok(detect_all_cli_bridges().await)
 }
@@ -307,6 +314,7 @@ pub fn run() {
             save_config,
             save_api_key,
             check_permissions,
+            reopen_app,
             open_permission_settings,
             detect_cli_bridges,
             capture_screen_preview,

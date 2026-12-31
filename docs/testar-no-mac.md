@@ -9,7 +9,7 @@ Leva uns 15 minutos. Tudo aqui é sem risco: nada é enviado, apagado ou comprad
 3. Abra o `.dmg` que veio no arquivo baixado e arraste o OpenDive para Aplicativos. Ele substitui a versão antiga; suas configurações continuam.
 4. Abra o app. O macOS vai avisar que não conhece o desenvolvedor. Vá em **Ajustes do Sistema**, **Privacidade e Segurança**, e clique em **Abrir Mesmo Assim**.
 
-Em Ajustes do Sistema, **Privacidade e Segurança**, se já existir um OpenDive da versão antiga em Gravação de Tela ou Acessibilidade, remova com o botão de menos. A permissão antiga não vale para a versão nova.
+A permissão que você deu a uma versão antiga não vale para a nova, mesmo aparecendo ligada. O botão **Permitir** do OpenDive limpa a antiga e pede de novo.
 
 ### Ou rodar pelo código
 
@@ -33,9 +33,9 @@ Para desfazer, apague a pasta `~/opendive-teste`.
 
 ## 2. Liberar as permissões
 
-Só você pode fazer isto. O OpenDive mostra o que falta e abre a tela certa.
+Só você pode fazer isto. Na barra, clique em **Permitir** em cada item que falta.
 
-- **Gravação de Tela:** para ver a tela durante uma tarefa. O macOS pede para reabrir o app.
+- **Gravação de Tela:** para ver a tela durante uma tarefa. Ligue o OpenDive na lista, volte à barra e clique em **Reabrir**. Se ele não estiver na lista, use o botão **+** e escolha o OpenDive em Aplicativos.
 - **Acessibilidade:** para clicar, digitar e ler o nome dos botões.
 - **Automação:** o macOS pergunta na primeira vez que o OpenDive falar com cada app.
 - **Microfone:** só se você quiser falar em vez de digitar.
@@ -65,7 +65,7 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 ## 5. Se algo der errado
 
 - Clica fora do lugar: anote o tamanho da tela e se há segundo monitor.
-- Não vê a tela mesmo com a permissão: remova o OpenDive da lista em Gravação de Tela, adicione de novo e reabra.
+- Não vê a tela mesmo depois de reabrir: clique em **Permitir** outra vez. Se nada aparecer, reinicie o Mac e tente de novo.
 - O histórico em **Ajustes**, **Histórico**, diz o que ele fez em cada passo.
 
 Para voltar à versão antiga, baixe o instalador em **Releases** no GitHub e arraste por cima.

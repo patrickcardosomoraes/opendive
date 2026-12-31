@@ -172,7 +172,7 @@ pub fn evaluate_action_safety(
             | AgentAction::AskUser { .. }
             | AgentAction::Done { .. } => SafetyVerdict::Allow,
             _ => SafetyVerdict::Block {
-                reason: "Modo Guia ativo: ações de clique, digitação ou comandos estão bloqueadas. Apenas anotações visuais na tela são permitidas.".to_string(),
+                reason: "No modo Mostrar eu só marco a tela, e este pedido precisa de uma ação. Troque para Fazer comigo e peça de novo.".to_string(),
             },
         };
     }

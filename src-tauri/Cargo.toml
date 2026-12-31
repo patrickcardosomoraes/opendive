@@ -1,6 +1,6 @@
 [package]
 name = "opendive"
-version = "1.1.0"
+version = "1.1.1"
 description = "OpenDive — Open-source multi-LLM macOS computer-use & visual guide agent"
 authors = ["OpenDive Contributors"]
 edition = "2021"
@@ -29,6 +29,7 @@ regex = "1"
 async-trait = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
 core-graphics = { version = "0.24", features = ["highsierra"] }
 
 [dev-dependencies]

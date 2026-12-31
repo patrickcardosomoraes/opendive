@@ -11,13 +11,20 @@ pub struct SimulatedMacController {
     active_app: Mutex<String>,
     window_title: Mutex<String>,
     background_window: Mutex<Option<VisibleWindow>>,
+    screen_access: bool,
     screenshots: Mutex<u32>,
     executed_log: Mutex<Vec<String>>,
 }
 
 impl SimulatedMacController {
     pub fn new() -> Self {
+        // Lets the screens for a missing permission be seen and tested without a Mac.
+        Self::with_screen_access(std::env::var_os("OPENDIVE_SIM_NO_SCREEN").is_none())
+    }
+
+    pub fn with_screen_access(screen_access: bool) -> Self {
         Self {
+            screen_access,
             active_app: Mutex::new("Figma".to_string()),
             window_title: Mutex::new("OpenDive Launch Deck — Figma".to_string()),
             background_window: Mutex::new(None),
@@ -57,7 +64,7 @@ impl PlatformController for SimulatedMacController {
         PermissionStatus {
             platform: format!("{} (Simulador macOS)", std::env::consts::OS),
             is_native_macos: false,
-            screen_recording: true,
+            screen_recording: self.screen_access,
             accessibility: true,
             automation_apple_events: true,
             microphone: true,
@@ -71,6 +78,10 @@ impl PlatformController for SimulatedMacController {
             .unwrap()
             .push(format!("open_permission_pane:{permission}"));
         Ok(())
+    }
+
+    fn can_see_screen(&self) -> bool {
+        self.screen_access
     }
 
     async fn capture_context(
