@@ -47,7 +47,10 @@ nota 1044 2001 "Outra Empresa" "R\$ 99,00"; nota 1045 1045 "Transportes Vale" "R
   for n in 1042 1043 1044 1045 1046; do echo "<p><a href=\"nota-$n.html\">Nota $n</a></p>"; done; } > "$OUT/notas/lista.html"
 echo '<!doctype html><meta charset="utf-8"><title>Entrar no portal de teste</title><body style="font:20px sans-serif;margin:60px 80px;line-height:2.2"><h1>Entrar</h1><p><label>Usuário <input id="u" autocomplete="off"></label></p><p><label>Senha <input id="s" type="password" autocomplete="off"></label></p></body>' > "$OUT/notas/entrar.html"
 
-open -a Safari "$OUT/notas/lista.html"; sleep 5
+# Servidas daqui mesmo: o Safari não abre um arquivo a partir de outro.
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$OUT/notas" >/dev/null 2>&1 & SITE=$!
+trap 'kill $SITE 2>/dev/null' EXIT
+sleep 1; open -a Safari "http://127.0.0.1:8765/lista.html"; sleep 5
 "$APP" > "$OUT/ensinar.log" 2>&1 & PID=$!
 espera "Pergunte ou peça" 20; sleep 1
 read -r X Y _ <<< "$(todos "Pergunte ou peça" | head -1)"; X=$((X + 30)); Y=$((Y + 11))
@@ -59,6 +62,7 @@ comeca() {
 echo "== mostrar uma vez"
 comeca; tem "Faça a tarefa com um item"
 read -r x y w h <<< "$(na_pagina "Nota 1042")"; meio "$x" "$y" "$w" "$h"; sleep 2.5
+[ -n "$(na_pagina "Nota fiscal 1042")$(safari | grep "Nota fiscal 1042")" ] && certo "a nota abriu" || errado "a nota não abriu"
 copia "Tecidos Aurora"; copia "R\\$ 1.250,00"
 foto "1-mostrando"
 tem "Clicou em “Nota 1042”"; tem "Copiou “Tecidos Aurora”"; tem "Copiou “R\$ 1.250,00”"
@@ -89,10 +93,10 @@ tem "R\$ 318,40"; tem "Transportes Vale"; tem "acima do seu limite"; tem "Não a
 aperta "Ver as provas"; sleep 0.8; foto "6-provas"; tem "“Valor total: R\$ 318,40”, em Nota fiscal 1043" "a prova:"
 
 echo "== senha"
-open -a Safari "$OUT/notas/entrar.html"; sleep 3
+open -a Safari "http://127.0.0.1:8765/entrar.html"; sleep 3
 aperta "Fechar"; sleep 1
 comeca
-read -r x y w h <<< "$(safari | grep -E " AXTextField" | grep -v "file:\|Address\|Search" | tail -2 | head -1 | cut -d' ' -f1-4)"
+read -r x y w h <<< "$(safari | grep -E " AXTextField" | grep -v "127.0.0.1\|Address\|Search" | tail -2 | head -1 | cut -d' ' -f1-4)"
 echo "  campos: $(safari | grep AXTextField | cut -c1-80 | paste -sd'|' -)"
 [ -n "${x:-}" ] && meio "$x" "$y" "$w" "$h"; sleep 0.8
 mao type "ana"; sleep 0.6; mao key 48; sleep 1; mao type "segredo-do-teste-987"; sleep 1.2; foto "7-senha"

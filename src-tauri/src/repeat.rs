@@ -393,7 +393,10 @@ impl AgentRuntime {
                     target_label: Some(title.clone()),
                 };
                 self.act(config, step, item, &action, &screen).await?;
-                let changed = |now: &ScreenContext| now.window_title != screen.window_title || now.page != screen.page || now.focus != screen.focus;
+                // A link that only got the keyboard did not open anything.
+                let changed = |now: &ScreenContext| {
+                    now.window_title != screen.window_title || now.page != screen.page || role != "AXLink" && now.focus != screen.focus
+                };
                 let (there, now) = self
                     .until(config, SHOW_LIMIT, |now| {
                         let is_ready = now.page.as_ref().is_none_or(|p| !p.loading);
