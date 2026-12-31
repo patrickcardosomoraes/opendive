@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Mutex, Notify};
 use uuid::Uuid;
 
+#[path = "repeat.rs"]
+pub mod repeat;
+
 pub type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
 /// What to tell the person that is being looked at. The app with the keyboard can have no window in

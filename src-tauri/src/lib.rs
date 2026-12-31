@@ -7,6 +7,7 @@ pub mod models;
 pub mod providers;
 pub mod placement;
 pub mod quick;
+pub mod recipe;
 pub mod truth;
 pub mod safety;
 pub mod sheet;

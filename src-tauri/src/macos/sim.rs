@@ -23,6 +23,61 @@ pub struct SimulatedMacController {
     panel: std::sync::atomic::AtomicBool,
     /// What each look at the page finds, in order. The last one stays.
     pages: Mutex<std::collections::VecDeque<WebPage>>,
+    /// Made up invoices in a page of the Safari, to teach and repeat a task that only reads.
+    notes: Mutex<Option<TestNotes>>,
+}
+
+/// Number, supplier and total. One has no total, and one is much bigger than the others.
+const NOTES: [(&str, &str, Option<&str>); 5] = [
+    ("1042", "Tecidos Aurora", Some("R$ 1.250,00")),
+    ("1043", "Aviamentos Serra", Some("R$ 318,40")),
+    ("1044", "Embalagens Norte", None),
+    ("1045", "Transportes Vale", Some("R$ 9.870,00")),
+    ("1046", "Tecidos Aurora", Some("R$ 742,15")),
+];
+
+#[derive(Default)]
+struct TestNotes {
+    open: Option<String>,
+    hidden: Vec<String>,
+    swapped: Option<(String, String)>,
+}
+
+impl TestNotes {
+    fn screen(&self) -> (String, WebPage, Vec<UiElement>) {
+        let element = |id: usize, role: &str, title: String| UiElement {
+            id: format!("ax-{id}"),
+            role: role.into(),
+            title,
+            value: None,
+            bounds: Rect { x: 80.0, y: 160.0 + 40.0 * id as f64, width: 120.0, height: 24.0 },
+        };
+        let page = |text: String| WebPage { text, loading: false };
+        let Some(open) = &self.open else {
+            let shown: Vec<String> =
+                NOTES.iter().filter(|n| !self.hidden.iter().any(|h| h == n.0)).map(|n| format!("Nota {}", n.0)).collect();
+            let links = shown.iter().enumerate().map(|(i, t)| element(i, "AXLink", t.clone())).collect();
+            return ("Notas de teste".into(), page(shown.join("\n")), links);
+        };
+        let (number, supplier, total) = NOTES.iter().find(|n| n.0 == open).copied().unwrap_or((open, "", None));
+        let total = total.map(|t| format!("\nValor total: {t}")).unwrap_or_default();
+        let text = format!("Nota fiscal {number}\nFornecedor: {supplier}{total}\nVencimento: 10/01/2027");
+        (format!("Nota fiscal {number}"), page(text), vec![element(1, "AXButton", "Pagar".into())])
+    }
+
+    fn act(&mut self, action: &AgentAction) {
+        match action {
+            AgentAction::Click { target_label: Some(label), .. } if self.open.is_none() => {
+                let number = label.trim_start_matches("Nota ").to_string();
+                self.open = Some(match &self.swapped {
+                    Some((from, to)) if *from == number => to.clone(),
+                    _ => number,
+                });
+            }
+            AgentAction::PressHotkey { keys } if keys.last().is_some_and(|k| k == "[") => self.open = None,
+            _ => {}
+        }
+    }
 }
 
 impl SimulatedMacController {
@@ -42,6 +97,7 @@ impl SimulatedMacController {
             #[cfg(test)]
             ignores_clicks: Default::default(),
             executed_log: Mutex::new(Vec::new()),
+            notes: Mutex::new(None),
             typed: Mutex::new(None),
             panel: Default::default(),
             // A page to read, to see the screens of an answer without a Mac.
@@ -49,6 +105,28 @@ impl SimulatedMacController {
                 std::env::var("OPENDIVE_SIM_PAGE").map(|text| WebPage { text, loading: false }).into_iter().collect(),
             ),
         }
+    }
+
+    pub fn with_notes() -> Self {
+        let sim = Self::with_screen_access(true);
+        *sim.notes.lock().unwrap() = Some(TestNotes::default());
+        *sim.active_app.lock().unwrap() = "Safari".to_string();
+        sim
+    }
+
+    #[cfg(test)]
+    pub fn hide_note(&self, number: &str) {
+        self.notes.lock().unwrap().as_mut().unwrap().hidden.push(number.to_string());
+    }
+
+    #[cfg(test)]
+    pub fn show_all_notes(&self) {
+        self.notes.lock().unwrap().as_mut().unwrap().hidden.clear();
+    }
+
+    #[cfg(test)]
+    pub fn swap_note(&self, from: &str, to: &str) {
+        self.notes.lock().unwrap().as_mut().unwrap().swapped = Some((from.into(), to.into()));
     }
 
     #[cfg(test)]
@@ -111,6 +189,7 @@ impl SimulatedMacController {
                     *typed = Some(String::new());
                     *self.window_title.lock().unwrap() = "Sem Título".to_string();
                 }
+                Some("z") => *typed = Some(String::new()),
                 Some("w") if typed.as_deref().is_some_and(|t| !t.is_empty()) => self.panel.store(true, SeqCst),
                 Some("w") => close(),
                 _ => {}
@@ -177,7 +256,11 @@ impl PlatformController for SimulatedMacController {
         max_elements: usize,
     ) -> Result<ScreenContext, String> {
         let app = self.active_app.lock().unwrap().clone();
-        let title = self.window_title.lock().unwrap().clone();
+        let mut title = self.window_title.lock().unwrap().clone();
+        let notes = self.notes.lock().unwrap().as_ref().filter(|_| app == "Safari").map(TestNotes::screen);
+        if let Some((name, ..)) = &notes {
+            title = name.clone();
+        }
         if include_screenshot {
             *self.screenshots.lock().unwrap() += 1;
         }
@@ -220,6 +303,11 @@ impl PlatformController for SimulatedMacController {
         if let Some(own) = self.document_elements(&app, &title) {
             elements = own;
         }
+        let mut page = self.page_now();
+        if let Some((_, text, links)) = notes {
+            page = Some(text);
+            elements = links;
+        }
         elements.truncate(max_elements);
 
         Ok(ScreenContext {
@@ -231,7 +319,7 @@ impl PlatformController for SimulatedMacController {
             screen_height: 900,
             scale_factor: 2.0,
             elements,
-            page: self.page_now(),
+            page,
             visible_windows,
             focus: Some(format!("clique {}", self.clicks_felt.load(std::sync::atomic::Ordering::SeqCst))),
             work_frame: None,
@@ -253,6 +341,9 @@ impl PlatformController for SimulatedMacController {
         }
 
         if feels {
+            if let Some(notes) = self.notes.lock().unwrap().as_mut() {
+                notes.act(action);
+            }
             self.use_document(action);
         }
 
