@@ -785,6 +785,12 @@ impl AgentRuntime {
                         Err(err) => return Err(fail(&mut emit, err)),
                     };
                     // A quick task presses keys without asking anyone: only in the app it is for.
+                    // It can take a moment to come forward, and giving up now would cost several seconds of AI.
+                    if let Some((app, _)) = proof.as_ref().filter(|(app, _)| !is_app(&seen.context, app)) {
+                        if let Some(there) = self.wait_until(&config, |now| is_app(now, app)).await {
+                            seen = there;
+                        }
+                    }
                     if proof.as_ref().is_some_and(|(app, _)| !is_app(&seen.context, app)) {
                         history.push(format!("Not done, {} is still in front: {}", seen.context.active_app, describe_action(action)));
                         interrupted = true;

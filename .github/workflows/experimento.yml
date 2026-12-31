@@ -1,0 +1,27 @@
+name: Experimento temporário
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          echo "nota" > /tmp/nota.txt
+          open -a TextEdit /tmp/nota.txt; sleep 4
+          swiftc scripts/experimento/chave.swift -o /tmp/chave && /tmp/chave
+      - run: |
+          defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          defaults write com.apple.Accessibility EnhancedBackgroundContrastEnabled -bool false || true
+          sudo defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          killall -9 universalaccessd Dock 2>/dev/null; sleep 3
+          swiftc -O scripts/fotos-no-mac/vidro.swift -o /tmp/vidro; swiftc -O scripts/fotos-no-mac/mao.swift -o /tmp/mao
+          for cor in preto branco cor; do
+            /tmp/vidro $cor > /tmp/v.txt & sleep 3; screencapture -x /tmp/$cor.png
+            grep macOS /tmp/v.txt
+            grep PONTO /tmp/v.txt | while read -r _ nome look x y; do echo "  $cor $nome $look: $(/tmp/mao stats /tmp/$cor.png "$x" "$y" 40 20 "$look")"; done
+            wait $!
+          done
