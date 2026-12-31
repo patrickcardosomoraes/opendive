@@ -99,8 +99,9 @@ jobs:
           codesign --verify --deep --strict "$RUNNER_TEMP/installed/OpenDive.app"
           hdiutil detach "$RUNNER_TEMP/disk"
 
-      # The look can only be judged on a real Mac: the glass is drawn by macOS. Never blocks the build.
-      - name: Take pictures of the app
+      # The glass and the mouse only exist on a real Mac. Checks what shows up and keeps the pictures.
+      # Never blocks the build.
+      - name: Use the app on this Mac
         continue-on-error: true
         timeout-minutes: 6
         run: ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"

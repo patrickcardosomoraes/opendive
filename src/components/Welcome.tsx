@@ -7,7 +7,7 @@ import { Note } from './Notes';
 const IDEAS: { text: string; mode: AgentMode }[] = [
   { text: 'Me mostre onde exportar este arquivo', mode: 'guide' },
   { text: 'Abra o Safari e pesquise a previsão do tempo', mode: 'copilot' },
-  { text: 'Descubra o que está ocupando espaço na Mesa', mode: 'copilot' },
+  { text: 'Descubra o que ocupa espaço na Mesa', mode: 'copilot' },
 ];
 
 interface WelcomeProps {

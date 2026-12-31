@@ -2,6 +2,18 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.6.0
+
+O visual Prumo, escolhido entre três desenhos em 31/12/2026: uma barrinha de vidro, com as notas penduradas nela por um fio.
+
+- Parada, a barra tem 206 por 40 pontos. Ela cresce para escrever, com os modos, a IA e os ajustes, e volta a ser pequena quando você vai para outro app.
+- Cada pedido vira uma nota de 316 pontos. A mais nova fica aberta, as outras se recolhem em uma linha, e cada uma fecha sozinha no ×. Resposta longa só abre se você quiser.
+- **Parar** e o pedido de autorização ficam sempre à vista, fora da lista de notas, que rola.
+- Na primeira vez, a barra abre no alto, à direita e abaixo do endereço do navegador. Depois, onde você deixou. As notas abrem para o lado com mais espaço.
+- O vidro é do próprio macOS, com uma camada por cima que mantém o texto legível. Sem ele, a barra fica quase opaca.
+- A janela não muda mais de tamanho, então nada pula quando uma nota abre. Onde não há nada desenhado, o mouse passa para o app de trás.
+- O arraste é feito pelo app, e não pelo macOS, que não deixaria levar a barra até o alto da tela com as notas para cima.
+
 ## Pronto na 1.5.2
 
 Veio do teste da 1.5.1 no Mac e do relatório que o Skydive fez dela, em 31/12/2026. Cada item do relatório foi conferido no código antes.

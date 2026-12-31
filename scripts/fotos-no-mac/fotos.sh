@@ -1,52 +1,89 @@
 #!/bin/bash
-# Abre o app em um Mac de teste, usa como uma pessoa usaria e fotografa a tela.
+# Abre o app em um Mac de teste, usa como uma pessoa usaria, confere o que aparece e fotografa.
 # fotos.sh APP PASTA. Troca a configuração do OpenDive e a aparência do Mac: só para máquinas descartáveis.
 set -u
 APP="$1/Contents/MacOS/opendive"; OUT="$2"; HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$OUT" "$HOME/Library/Application Support/opendive"
 cp "$HERE/config.json" "$HOME/Library/Application Support/opendive/config.json"
 swiftc -O "$HERE/mao.swift" -o "$OUT/mao" || exit 1
+FALHAS=0
 mao() { "$OUT/mao" "$@"; }
 foto() { screencapture -x "$OUT/$1.png"; }
-diga() { mao type "$1"; sleep 0.3; mao key 36; }
+aparencia() { osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1"; sleep 1.5; }
+certo() { echo "  certo: $1"; }
+errado() { echo "  ERRADO: $1"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | sed 's/^/      /'; }
+# acha TEXTO: x y largura altura do primeiro elemento do OpenDive que tem esse texto
+acha() { mao texts "$PID" | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
+tem() { if [ -n "$(acha "$1")" ]; then certo "${2:-aparece} \"$1\""; else errado "não aparece \"$1\""; fi; }
+cliques() { mao texts "$(pgrep -x Safari)" | grep -o "Cliques na página: [0-9]*" | head -1 | grep -o "[0-9]*$"; }
 read -r W H <<< "$(mao screen)"
 echo "Tela de $W x $H"
-# O primeiro lugar da barra: 190 da direita, 120 abaixo da barra de menus.
-X=$((W - 190)); Y=$((H > 900 ? 150 : 145))
 abre() {
   open -a Safari "file://$HERE/pagina.html#$1"; sleep 4
   "$APP" > "$OUT/app-$2.log" 2>&1 & PID=$!
   sleep 5
+  read -r BX BY BW BH <<< "$(acha "Pergunte ou peça")"
+  echo "Campo da barra em ${BX:-?} ${BY:-?}, ${BW:-?} x ${BH:-?}"
+  # Um ponto do meio da barra parada.
+  X=$((${BX:-0} + 30)); Y=$((${BY:-0} + 11))
 }
 fecha() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; sleep 1; }
+# vidro FOTO TEXTO APARENCIA: a cor do vazio logo à direita do texto
+vidro() {
+  read -r x y w h <<< "$(acha "$2")"
+  [ -n "${x:-}" ] && echo "  vidro em $1: $(mao stats "$OUT/$1.png" $((x + w + 4)) $((y + 2)) 22 $((h > 14 ? h - 6 : 8)) "$3")"
+}
+SOMA="128 × 47 = 6.016"
 
-for aparencia in claro escuro; do
-  if [ "$aparencia" = escuro ]; then dark=true; else dark=false; fi
-  osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark"; sleep 2
-  abre "" "$aparencia"
-  foto "$aparencia-1-parada"
-  # Ao lado da barra só há janela vazia: o clique tem de chegar à página.
-  mao click $((X - 150)) "$Y"; sleep 0.6; foto "$aparencia-2-clique-ao-lado"
-  mao click $((X - 20)) "$Y"; sleep 0.8; foto "$aparencia-3-aberta"
-  mao type "Quanto é 128x47?"; sleep 0.6; foto "$aparencia-4-escrevendo"
-  mao key 36; sleep 2.5; foto "$aparencia-5-resposta"
-  mao click $((X - 20)) "$Y"; sleep 0.6
-  diga "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive."; sleep 0.5; foto "$aparencia-6-trabalhando"
-  sleep 6; foto "$aparencia-7-notas"
-  mao click $((X - 20)) "$Y"; sleep 0.6
-  diga "Feche sem salvar"; sleep 4; foto "$aparencia-8-autorizacao"
-  mao key 53; sleep 1.5
+for look in claro escuro; do
+  echo "== $look"
+  aparencia "$([ $look = escuro ] && echo true || echo false)"
+  abre "" "$look"
+  foto "$look-1-parada"
+  antes=$(cliques)
+  mao click $((X - 110)) "$Y"; sleep 0.8; foto "$look-2-clique-ao-lado"
+  [ "$(cliques)" != "$antes" ] && certo "o clique ao lado da barra chegou à página" || errado "a página não recebeu o clique ($antes)"
+  mao click "$X" "$Y"; sleep 0.8; foto "$look-3-aberta"
+  tem "Fazer sozinho" "um toque abre a barra:"
+  mao type "Quanto é 128x47?"; sleep 0.6; foto "$look-4-escrevendo"
+  mao key 36; sleep 2.5; foto "$look-5-resposta"
+  tem "$SOMA"
+  vidro "$look-5-resposta" "$SOMA" "$look"
+  mao click "$X" "$Y"; sleep 0.6
+  mao type "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive."; sleep 0.3; mao key 36; sleep 0.5
+  foto "$look-6-trabalhando"
+  sleep 6; foto "$look-7-notas"
+  tem "Escrevi" "a nota conta:"
+  mao click "$X" "$Y"; sleep 0.6
+  mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 4; foto "$look-8-autorizacao"
+  tem "Agora não"; tem "Parar"; tem "$SOMA" "recolhida, continua lá:"
+  vidro "$look-8-autorizacao" "Esperando você" "$look"
+  read -r x y w h <<< "$(acha "Agora não")"
+  [ -n "${x:-}" ] && { mao click $((x + w / 2)) $((y + h / 2)); sleep 1.5; }
+  [ -z "$(acha "Agora não")" ] && certo "o não vale com o mouse" || errado "o cartão continua na tela"
   fecha
+  killall -9 TextEdit 2>/dev/null; sleep 0.5
 done
+
 for fundo in escuro cor; do
-  for dark in false true; do
-    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark"; sleep 1
-    abre "$fundo" "fundo-$fundo-$dark"
-    mao click $((X - 20)) "$Y"; sleep 0.6; diga "Quanto é 128x47?"; sleep 2.5; open -a Safari; sleep 1
-    foto "fundo-$fundo-$([ $dark = true ] && echo escuro || echo claro)"
-    [ "$fundo$dark" = cortrue ] && { mao drag $((X - 20)) "$Y" 5 $((H - 5)); sleep 2; foto "canto-de-baixo"; }
+  for look in claro escuro; do
+    echo "== $look sobre fundo $fundo"
+    aparencia "$([ $look = escuro ] && echo true || echo false)"
+    abre "$fundo" "fundo-$fundo-$look"
+    mao click "$X" "$Y"; sleep 0.6; mao type "Quanto é 128x47?"; sleep 0.3; mao key 36; sleep 2.5
+    foto "fundo-$fundo-$look"
+    vidro "fundo-$fundo-$look" "$SOMA" "$look"
+    if [ "$fundo$look" = corescuro ]; then
+      mao drag "$X" "$Y" 5 $((H - 5)); sleep 2; foto "canto-de-baixo"
+      read -r bx by bw bh <<< "$(acha "Pergunte ou peça")"; read -r nx ny nw nh <<< "$(acha "$SOMA")"
+      echo "  solta no canto: barra em ${bx:-?} ${by:-?}, nota em ${nx:-?} ${ny:-?}"
+      [ "${bx:--1}" -ge 0 ] && [ $((${by:-9999} + ${bh:-0})) -le "$H" ] && [ "${ny:-9999}" -lt "${by:-0}" ] \
+        && certo "a barra fica inteira na tela e a nota abre para cima" || errado "a barra ou a nota ficou fora do lugar"
+    fi
     fecha
   done
 done
 rm -f "$OUT/mao"
-grep -h "panicked\|error" "$OUT"/*.log || true
+grep -h "panicked" "$OUT"/*.log && FALHAS=$((FALHAS + 1))
+echo "Falhas: $FALHAS"
+[ "$FALHAS" = 0 ]
