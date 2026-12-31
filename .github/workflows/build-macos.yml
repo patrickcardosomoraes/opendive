@@ -3,8 +3,10 @@ name: Build OpenDive (macOS Universal DMG)
 on:
   push:
     branches: [main]
-  # Gera um instalador de teste para cada PR. Nada é publicado: ele fica só na página da execução.
+  # Todo PR é montado e testado. O instalador de teste só fica na página da execução quando o PR
+  # recebe a etiqueta "instalador", depois do sim de quem cuida do projeto. Nada é publicado.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -115,6 +117,7 @@ jobs:
           path: ${{ runner.temp }}/fotos
 
       - name: Upload macOS DMG artifact
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'instalador')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OpenDive-macOS-Universal
