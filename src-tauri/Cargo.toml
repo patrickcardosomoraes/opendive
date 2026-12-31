@@ -1,6 +1,6 @@
 [package]
 name = "opendive"
-version = "1.0.1"
+version = "1.1.0"
 description = "OpenDive — Open-source multi-LLM macOS computer-use & visual guide agent"
 authors = ["OpenDive Contributors"]
 edition = "2021"
@@ -16,7 +16,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
-tauri-plugin-shell = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

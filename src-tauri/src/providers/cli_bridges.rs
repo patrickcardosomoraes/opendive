@@ -46,7 +46,7 @@ pub async fn detect_all_cli_bridges() -> Vec<CliBridgeStatus> {
             "claude-code-sub",
             ProviderKind::ClaudeCodeCli,
             "claude",
-            "claude login",
+            "claude auth login",
             "npm install -g @anthropic-ai/claude-code",
         ),
         (
@@ -117,12 +117,19 @@ pub fn build_cli_args(kind: ProviderKind, model: &str, full_prompt: &str) -> Vec
             "--output-format".to_string(),
             "text".to_string(),
             "--no-session-persistence".to_string(),
+            // No hooks, plugins, MCP servers or skills of the person's own setup: here the CLI only
+            // reads one picture and answers.
+            "--safe-mode".to_string(),
         ],
         ProviderKind::CodexCli => vec![
             "exec".to_string(),
             "--model".to_string(),
             model.to_string(),
             "--skip-git-repo-check".to_string(),
+            "--sandbox".to_string(),
+            "read-only".to_string(),
+            "--ephemeral".to_string(),
+            "--ignore-user-config".to_string(),
             full_prompt.to_string(),
         ],
         ProviderKind::GeminiCli => vec![
@@ -132,6 +139,33 @@ pub fn build_cli_args(kind: ProviderKind, model: &str, full_prompt: &str) -> Vec
             full_prompt.to_string(),
         ],
         _ => Vec::new(),
+    }
+}
+
+/// Private folder for one CLI call, removed on drop. An emergency stop drops the call halfway,
+/// and the screenshot must not stay behind. It is also the working folder: opened from the Dock,
+/// the app runs in "/", which would let the CLI read the whole disk.
+struct CallDir(PathBuf);
+
+impl CallDir {
+    fn create() -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("opendive-cli-{}", uuid::Uuid::new_v4()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&path)
+            .map_err(|e| format!("Falha ao preparar a chamada da IA: {e}"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for CallDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -158,11 +192,11 @@ pub async fn call_subscription_cli(
     })?;
 
     // If we have a screenshot, write a short-lived temp file so multimodal CLIs can inspect it if needed
+    let call_dir = CallDir::create()?;
     let mut temp_screenshot: Option<PathBuf> = None;
     if let Some(ref b64) = context.screenshot_base64 {
         if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-            let p = std::env::temp_dir()
-                .join(format!("opendive-cli-screen-{}.jpg", uuid::Uuid::new_v4()));
+            let p = call_dir.0.join("screen.jpg");
             if fs::write(&p, bytes).is_ok() {
                 temp_screenshot = Some(p);
             }
@@ -180,19 +214,10 @@ pub async fn call_subscription_cli(
     let mut args = build_cli_args(profile.kind, model, &combined_prompt);
 
     // Restrict Claude Code built-in tools so it never hangs waiting on interactive Bash permission,
-    // allowing only Read on temp_dir when a screenshot file is attached.
+    // allowing only Read, in the call folder, when a screenshot file is attached.
     if profile.kind == ProviderKind::ClaudeCodeCli {
-        if let Some(ref img_path) = temp_screenshot {
-            args.push("--tools".to_string());
-            args.push("Read".to_string());
-            if let Some(parent) = img_path.parent() {
-                args.push("--add-dir".to_string());
-                args.push(parent.to_string_lossy().to_string());
-            }
-        } else {
-            args.push("--tools".to_string());
-            args.push(String::new());
-        }
+        args.push("--tools".to_string());
+        args.push(if temp_screenshot.is_some() { "Read" } else { "" }.to_string());
     }
 
     // Attach image flag for Codex CLI (`--image <path>`) when screenshot exists
@@ -205,28 +230,25 @@ pub async fn call_subscription_cli(
 
     let mut cmd = Command::new(&bin_path);
     cmd.args(&args)
+        .current_dir(&call_dir.0)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
 
     let output_res = tokio::time::timeout(Duration::from_secs(75), cmd.output()).await;
 
-    if let Some(ref p) = temp_screenshot {
-        let _ = fs::remove_file(p);
-    }
+    drop(call_dir);
 
     let output = output_res
-        .map_err(|_| format!("Timeout aguardando resposta da CLI '{}'.", binary_name))?
-        .map_err(|e| format!("Falha ao executar '{}': {e}", binary_name))?;
+        .map_err(|_| format!("O programa {binary_name} demorou demais para responder. Tente de novo."))?
+        .map_err(|e| format!("Não consegui abrir o programa {binary_name}: {e}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
     if !output.status.success() {
         return Err(format!(
-            "CLI '{}' retornou erro ({}). Verifique se você já rodou o comando de login da assinatura. Detalhes: {}",
-            binary_name,
-            output.status,
-            if stderr.is_empty() { stdout } else { stderr }
+            "O programa {binary_name} deu erro. Confira se você já fez o login da assinatura. Detalhe: {}",
+            if stderr.is_empty() { stdout } else { stderr }.chars().take(300).collect::<String>()
         ));
     }
 
@@ -236,6 +258,15 @@ pub async fn call_subscription_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn call_folder_disappears_even_when_the_call_is_dropped() {
+        let dir = CallDir::create().unwrap();
+        let path = dir.0.clone();
+        fs::write(path.join("screen.jpg"), b"x").unwrap();
+        drop(dir);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn builds_expected_official_cli_flags() {

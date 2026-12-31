@@ -1,5 +1,7 @@
 use crate::macos::PlatformController;
-use crate::models::{AgentAction, PermissionStatus, Rect, ScreenContext, UiElement};
+use crate::models::{
+    AgentAction, PermissionStatus, Rect, ScreenContext, UiElement, VisibleWindow,
+};
 use async_trait::async_trait;
 use base64::Engine;
 use chrono::Utc;
@@ -39,6 +41,8 @@ struct JxaContextPayload {
     bundle_id: String,
     window_title: String,
     elements: Vec<JxaElement>,
+    #[serde(default)]
+    windows: Vec<VisibleWindow>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,9 +56,34 @@ struct JxaElement {
     height: f64,
 }
 
+/// Without knowing which app is in front there is no privacy check, so there is no capture.
+fn parse_inspection(success: bool, stdout: &[u8]) -> Result<JxaContextPayload, String> {
+    serde_json::from_slice::<JxaContextPayload>(stdout)
+        .ok()
+        .filter(|p| success && !p.active_app.trim().is_empty())
+        .ok_or_else(|| {
+            "Não consegui ver qual app está aberto, então não olhei a tela. Confira as permissões de Acessibilidade e Automação.".to_string()
+        })
+}
+
 const JXA_INSPECT_SCRIPT: &str = r#"
 ObjC.import("CoreGraphics");
 ObjC.import("Foundation");
+
+function listWindows() {
+  const out = [];
+  try {
+    const opts = $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements;
+    const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(opts, 0))) || [];
+    for (let i = 0; i < list.length; i++) {
+      const w = list[i];
+      const app = String((w && w.kCGWindowOwnerName) || "");
+      if (!app || Number(w.kCGWindowLayer) !== 0 || app.toLowerCase() === "opendive") continue;
+      out.push({ app: app, title: String(w.kCGWindowName || "") });
+    }
+  } catch (e) {}
+  return out;
+}
 
 function resolveTopTargetProcess(se) {
   let front = null;
@@ -101,15 +130,17 @@ function resolveTopTargetProcess(se) {
 function run(argv) {
   const maxElements = argv.length > 0 ? parseInt(argv[0], 10) : 60;
   const se = Application("System Events");
-  let activeApp = "Desktop";
-  let bundleId = "com.apple.finder";
+  // Left empty on purpose: when the front app cannot be read, the capture must fail
+  // instead of passing the privacy check as if it were the desktop.
+  let activeApp = "";
+  let bundleId = "";
   let windowTitle = "";
   const elements = [];
 
   try {
     const target = resolveTopTargetProcess(se);
     if (target) {
-      activeApp = target.name() || "Unknown";
+      activeApp = target.name() || "";
       try { bundleId = target.bundleIdentifier() || ""; } catch (e) {}
       const wins = target.windows();
       if (wins && wins.length > 0) {
@@ -171,7 +202,8 @@ function run(argv) {
     active_app: activeApp,
     bundle_id: bundleId,
     window_title: windowTitle,
-    elements: elements
+    elements: elements,
+    windows: listWindows()
   });
 }
 "#;
@@ -196,6 +228,7 @@ impl PlatformController for MacOsController {
             accessibility,
             automation_apple_events: automation_ok,
             microphone: true, // Prompted dynamically via AVFoundation / WebView getUserMedia
+            emergency_shortcut: false, // Filled in by the check_permissions command
         }
     }
 
@@ -248,21 +281,7 @@ impl PlatformController for MacOsController {
             .await
             .map_err(|e| format!("Falha ao consultar Accessibility Tree: {e}"))?;
 
-        let parsed: JxaContextPayload = if jxa_out.status.success() {
-            serde_json::from_slice(&jxa_out.stdout).unwrap_or(JxaContextPayload {
-                active_app: "Desktop".to_string(),
-                bundle_id: "com.apple.finder".to_string(),
-                window_title: String::new(),
-                elements: Vec::new(),
-            })
-        } else {
-            JxaContextPayload {
-                active_app: "Desktop".to_string(),
-                bundle_id: "com.apple.finder".to_string(),
-                window_title: String::new(),
-                elements: Vec::new(),
-            }
-        };
+        let parsed = parse_inspection(jxa_out.status.success(), &jxa_out.stdout)?;
 
         let elements: Vec<UiElement> = parsed
             .elements
@@ -322,6 +341,7 @@ impl PlatformController for MacOsController {
             screen_height,
             scale_factor,
             elements,
+            visible_windows: parsed.windows,
             screenshot_base64,
             screenshot_mime,
         })
@@ -388,6 +408,7 @@ impl PlatformController for MacOsController {
             AgentAction::RunAppleScript { script, .. } => {
                 let out = Command::new("/usr/bin/osascript")
                     .args(["-e", script])
+                    .kill_on_drop(true)
                     .output()
                     .await
                     .map_err(|e| format!("Erro ao executar AppleScript: {e}"))?;
@@ -405,7 +426,10 @@ impl PlatformController for MacOsController {
             AgentAction::RunShell { command, .. } => {
                 let out = tokio::time::timeout(
                     Duration::from_secs(20),
-                    Command::new("/bin/zsh").args(["-lc", command]).output(),
+                    Command::new("/bin/zsh")
+                        .args(["-lc", command])
+                        .kill_on_drop(true)
+                        .output(),
                 )
                 .await
                 .map_err(|_| "Timeout ao executar comando no Terminal (20s).".to_string())?
@@ -564,4 +588,20 @@ fn map_macos_keycode(key: &str) -> Option<CGKeyCode> {
         "left" => 123, "right" => 124, "down" => 125, "up" => 126,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_to_look_when_the_front_app_is_unknown() {
+        let empty = br#"{"active_app":"","bundle_id":"","window_title":"","elements":[]}"#;
+        assert!(parse_inspection(true, empty).is_err());
+        assert!(parse_inspection(true, b"").is_err());
+
+        let finder = br#"{"active_app":"Finder","bundle_id":"com.apple.finder","window_title":"","elements":[],"windows":[{"app":"1Password","title":""}]}"#;
+        assert!(parse_inspection(false, finder).is_err());
+        assert_eq!(parse_inspection(true, finder).unwrap().windows.len(), 1);
+    }
 }

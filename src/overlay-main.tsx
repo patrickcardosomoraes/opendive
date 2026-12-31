@@ -1,13 +1,13 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import './styles/tokens.css';
+import './styles/base.css';
+import './styles/overlay.css';
 import { OverlayCanvas } from './components/OverlayCanvas';
 import { subscribeOverlaySync } from './lib/tauriBridge';
 import type { OverlayAnnotation } from './types/opendive';
 
 function OverlayApp() {
   const [annotations, setAnnotations] = useState<OverlayAnnotation[]>([]);
-  const [message, setMessage] = useState<string | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: window.innerWidth || 1440,
     height: window.innerHeight || 900,
@@ -26,7 +26,6 @@ function OverlayApp() {
     subscribeOverlaySync((payload) => {
       if (cancelled) return;
       setAnnotations(payload.annotations ?? []);
-      setMessage(payload.message ?? null);
       if (payload.sourceWidth && payload.sourceHeight) {
         setViewport({ width: payload.sourceWidth, height: payload.sourceHeight });
       } else if (window.innerWidth > 0 && window.innerHeight > 0) {
@@ -49,7 +48,6 @@ function OverlayApp() {
   return (
     <OverlayCanvas
       annotations={annotations}
-      message={message}
       sourceWidth={viewport.width}
       sourceHeight={viewport.height}
     />

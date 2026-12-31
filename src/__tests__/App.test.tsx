@@ -1,125 +1,157 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import * as bridge from '../lib/tauriBridge';
+import type { SessionEvent } from '../types/opendive';
 
-describe('OpenDive Desktop App', () => {
-  it('renders command center and allows switching operating modes', async () => {
+const send = async (text: string) => {
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('O que você quer fazer'), `${text}{Enter}`);
+  return user;
+};
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+describe('barra', () => {
+  it('troca o modo de ajuda e o convite do campo', async () => {
     const user = userEvent.setup();
     render(<App />);
-
-    expect(await screen.findByRole('heading', { name: /Central de Comando/i })).toBeInTheDocument();
-    const guideBtn = screen.getByRole('button', { name: /Guia Visual/i });
-    await user.click(guideBtn);
-    expect(guideBtn).toHaveAttribute('aria-pressed', 'true');
+    await user.click(await screen.findByLabelText('Mostrar'));
+    expect(await screen.findByPlaceholderText('O que você quer que eu mostre?')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Fazer comigo'));
+    expect(await screen.findByPlaceholderText('O que a gente vai fazer?')).toBeInTheDocument();
   });
 
-  it('draws overlay annotations in Guide Mode without executing clicks', async () => {
-    const user = userEvent.setup();
+  it('mostra na tela sem clicar e deixa limpar as marcações', async () => {
     render(<App />);
-
-    await screen.findByRole('heading', { name: /Central de Comando/i });
-    await user.click(screen.getByRole('button', { name: /Modo Guia: mostrar Layer Mask/i }));
-    await user.click(screen.getByRole('button', { name: /Executar/i }));
-
-    await waitFor(
-      () => {
-        expect(screen.getByText(/1\. Menu Layer Mask/i)).toBeInTheDocument();
-        expect(screen.getByText(/2\. Export PNG/i)).toBeInTheDocument();
-      },
-      { timeout: 3000 }
-    );
+    const user = await send('Me mostre onde exportar');
+    expect(await screen.findByRole('heading', { name: 'Pronto' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Limpar marcações da tela' }));
+    expect(screen.queryByRole('button', { name: /Limpar marcações/ })).not.toBeInTheDocument();
   });
 
-  it('blocks execution immediately when privacy blocklist is triggered', async () => {
-    const user = userEvent.setup();
+  it('explica o bloqueio e leva ao que está protegido', async () => {
     render(<App />);
-
-    await screen.findByRole('heading', { name: /Central de Comando/i });
-    await user.click(screen.getByRole('button', { name: /Testar bloqueio de privacidade/i }));
-    await user.click(screen.getByRole('button', { name: /Executar/i }));
-
-    await waitFor(
-      () => {
-        expect(screen.getByText(/Bloqueado pela camada de segurança/i)).toBeInTheDocument();
-      },
-      { timeout: 3000 }
-    );
+    const user = await send('Copie minha senha do 1Password');
+    expect(await screen.findByRole('heading', { name: 'Não olhei esta tela' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Ver o que está protegido' }));
+    expect(await screen.findByRole('heading', { name: 'Proteção' })).toBeInTheDocument();
   });
 
-  it('opens ProviderHub showing Subscriptions (CLIs), Direct APIs, and Local Ollama and switches active provider', async () => {
-    const user = userEvent.setup();
+  it('para antes do Terminal, mostra o comando exato e só segue com o sim', async () => {
     render(<App />);
+    const user = await send('Limpar a Mesa pelo Terminal');
+    const dialog = await screen.findByRole('alertdialog', { name: /comando no Terminal/ });
+    expect(within(dialog).getByText(/find ~\/Desktop/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Não, pare aqui' })).toHaveFocus();
 
-    await screen.findByRole('heading', { name: /Central de Comando/i });
-    await user.click(screen.getByRole('button', { name: /Provedores/i }));
+    const allow = within(dialog).getByRole('button', { name: 'Pode fazer' });
+    expect(allow).toBeDisabled();
+    await vi.waitFor(() => expect(allow).toBeEnabled());
+    await user.click(allow);
+    expect(await screen.findByRole('heading', { name: 'Pronto' })).toBeInTheDocument();
+  });
 
-    expect(
-      await screen.findByRole('heading', { name: /Suas Assinaturas/i })
-    ).toBeInTheDocument();
-    expect(screen.getAllByText(/Claude Pro \/ Max/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/ChatGPT Plus \/ Pro/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Google AI \/ Gemini/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Ollama \/ MLX Local/i).length).toBeGreaterThan(0);
+  it('Esc recusa a ação', async () => {
+    render(<App />);
+    const user = await send('Limpar a Mesa pelo Terminal');
+    await screen.findByRole('alertdialog');
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: 'Parei' })).toBeInTheDocument();
+  });
 
-    const useLocalBtn = screen.getByRole('button', { name: /Usar Local/i });
-    await user.click(useLocalBtn);
-
-    await waitFor(() => {
-      expect(screen.getByRole('status')).toHaveTextContent(/Ollama/i);
+  it('mostra qual agente pediu a ação', async () => {
+    let emit: (ev: SessionEvent) => void = () => {};
+    vi.spyOn(bridge, 'subscribeSessionEvents').mockImplementation(async (handler) => {
+      emit = handler;
+      return () => {};
     });
+    render(<App />);
+    await screen.findByLabelText('O que você quer fazer');
+    const action = { type: 'run_shell', command: 'ls', summary: 'Listar' } as const;
+    act(() => {
+      emit({
+        kind: 'started',
+        session_id: 's',
+        goal: 'Listar arquivos',
+        mode: 'copilot',
+        provider_name: 'Claude',
+        requested_by: 'Claude Code',
+      });
+      emit({
+        kind: 'approval_needed',
+        request: { requestId: 'r', reason: '', riskLevel: 'medium', actionSummary: '', action },
+      });
+    });
+    expect(screen.getByText('Pedido do Claude Code')).toBeInTheDocument();
   });
 
-  it('opens native confirmation dialog before executing a shell command in Copilot mode', async () => {
-    const user = userEvent.setup();
+  it('mostra o motivo quando a tarefa nem começa', async () => {
+    vi.spyOn(bridge, 'startAgentTask').mockRejectedValue('Chave de API não configurada');
     render(<App />);
-
-    await screen.findByRole('heading', { name: /Central de Comando/i });
-    await user.click(screen.getByRole('button', { name: /Comando híbrido \(Terminal\)/i }));
-    await user.click(screen.getByRole('button', { name: /Executar/i }));
-
-    expect(
-      await screen.findByRole('heading', { name: /Confirmar ação sensível/i }, { timeout: 3000 })
-    ).toBeInTheDocument();
-
-    const dialog = document.getElementById('approval-dialog') as HTMLDialogElement;
-    dialog.close('approve');
-
-    await waitFor(
-      () => {
-        expect(screen.getByText(/Tarefa concluída/i)).toBeInTheDocument();
-      },
-      { timeout: 3000 }
-    );
+    await send('Oi');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Chave de API não configurada');
+    expect(screen.getByRole('button', { name: 'Configurar a IA' })).toBeInTheDocument();
   });
 
-  it('allows adding a custom app to the Privacy Blocklist in SafetyGuard', async () => {
+  it('diz o que falta antes da primeira tarefa', async () => {
+    const all = await bridge.checkPermissions();
+    vi.spyOn(bridge, 'checkPermissions').mockResolvedValue({ ...all, accessibility: false });
+    const open = vi.spyOn(bridge, 'openPermissionSettings').mockResolvedValue();
     const user = userEvent.setup();
     render(<App />);
+    expect(await screen.findByText('Falta 1 coisa para começar')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Permitir' }));
+    expect(open).toHaveBeenCalledWith('accessibility');
+  });
+});
 
-    await screen.findByRole('heading', { name: /Central de Comando/i });
-    await user.click(screen.getByRole('button', { name: /Segurança/i }));
+describe('ajustes', () => {
+  const open = async (section: string) => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Ajustes' }));
+    await user.click(screen.getByRole('button', { name: section }));
+    return user;
+  };
 
-    const input = await screen.findByLabelText(/Aplicativos bloqueados/i);
-    await user.type(input, 'Banco Inter');
-    await user.click(screen.getAllByRole('button', { name: /Adicionar/i })[0]);
+  it('troca a IA e volta para a barra', async () => {
+    const user = await open('IA');
+    await user.click(screen.getByRole('radio', { name: /Ollama/ }));
+    await user.click(screen.getByRole('button', { name: 'Voltar à barra' }));
+    expect(await screen.findByRole('button', { name: 'Ollama' })).toBeInTheDocument();
+  });
 
+  it('salva o modelo uma vez, ao sair do campo', async () => {
+    const user = await open('IA');
+    await user.click(screen.getByRole('button', { name: 'Configurar OpenAI, Chave de API da OpenAI' }));
+    const save = vi.spyOn(bridge, 'saveConfig');
+    const input = screen.getByDisplayValue('gpt-4o');
+    await user.clear(input);
+    await user.type(input, 'outro-modelo');
+    expect(save).not.toHaveBeenCalled();
+    await user.tab();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('protege um app novo e desfaz uma remoção', async () => {
+    const user = await open('Proteção');
+    await user.type(screen.getByLabelText('Aplicativos'), 'Banco Inter{Enter}');
+    await user.click(await screen.findByRole('button', { name: 'Deixar de proteger Banco Inter' }));
+    await user.click(await screen.findByRole('button', { name: 'Desfazer' }));
     expect(
-      await screen.findByRole('button', { name: /Remover Banco Inter/i })
+      await screen.findByRole('button', { name: 'Deixar de proteger Banco Inter' })
     ).toBeInTheDocument();
   });
 
-  it('shows native macOS permission diagnostics and keyboard shortcuts', async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    await screen.findByRole('heading', { name: /Central de Comando/i });
-    await user.click(screen.getByRole('button', { name: /^macOS$/i }));
-
-    expect(
-      await screen.findByRole('heading', { name: /Permissões Nativas do macOS/i })
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Gravação de Tela/i)).toBeInTheDocument();
-    expect(screen.getByText(/Acessibilidade/i)).toBeInTheDocument();
+  it('não promete o atalho de parar quando outro app o usa', async () => {
+    const all = await bridge.checkPermissions();
+    vi.spyOn(bridge, 'checkPermissions').mockResolvedValue({ ...all, emergencyShortcut: false });
+    await open('Geral');
+    expect(await screen.findByText('Indisponível')).toBeInTheDocument();
   });
 });

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="agua" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f78f7"/>
+      <stop offset="1" stop-color="#06308a"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(100 100) scale(25.75)">
+    <rect width="32" height="32" rx="7.2" fill="url(#agua)"/>
+    <path d="M5 10h4.2l4.6 12.4L19 15h3.6L26 10" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="13.8" cy="22.4" r="3" fill="#ffcb1f"/>
+  </g>
+</svg>

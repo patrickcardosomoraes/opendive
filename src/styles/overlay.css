@@ -1,0 +1,108 @@
+/* Marcações sobre a tela inteira. Precisam ler bem em cima de qualquer app, claro ou escuro. */
+
+.marks {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  font-family: var(--font);
+}
+.mark-target {
+  position: absolute;
+}
+.mark-ring {
+  position: absolute;
+  inset: -7px;
+  border: 3.5px solid #0a4fd6;
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 2px #ffffff,
+    inset 0 0 0 2px #ffffff,
+    0 6px 20px rgb(4 16 32 / 0.35);
+  animation: mark-in 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.mark-target[data-shape='circle'] .mark-ring {
+  border-radius: 999px;
+}
+.mark-target[data-shape='callout'] .mark-ring {
+  display: none;
+}
+.mark-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 300px;
+  width: max-content;
+  padding: 7px 13px 7px 8px;
+  border-radius: 12px;
+  background: #0a4fd6;
+  color: #ffffff;
+  box-shadow:
+    0 0 0 2px #ffffff,
+    0 8px 22px rgb(4 16 32 / 0.35);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+  animation: mark-in 0.4s 0.08s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.mark-label[data-number='false'] {
+  padding-left: 13px;
+}
+.mark-label b {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #ffcb1f;
+  color: #1c1600;
+  font-size: 14px;
+  font-weight: 700;
+}
+.mark-label[data-v='above'] {
+  bottom: calc(100% + 17px);
+}
+.mark-label[data-v='below'] {
+  top: calc(100% + 17px);
+}
+.mark-label[data-h='left'] {
+  left: -7px;
+}
+.mark-label[data-h='right'] {
+  right: -7px;
+}
+.mark-arrow {
+  position: absolute;
+  left: 50%;
+  width: 26px;
+  height: 44px;
+  margin-left: -13px;
+  overflow: visible;
+}
+.mark-arrow path {
+  fill: #0a4fd6;
+  stroke: #ffffff;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.mark-arrow[data-v='above'] {
+  bottom: calc(100% + 10px);
+}
+.mark-arrow[data-v='below'] {
+  top: calc(100% + 10px);
+  transform: scaleY(-1);
+}
+.mark-target[data-shape='arrow'] .mark-label[data-v='above'] {
+  bottom: calc(100% + 60px);
+}
+.mark-target[data-shape='arrow'] .mark-label[data-v='below'] {
+  top: calc(100% + 60px);
+}
+
+@keyframes mark-in {
+  from {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}

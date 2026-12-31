@@ -20,6 +20,8 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 
+const STOP_SHORTCUT: &str = "CommandOrControl+Shift+Escape";
+
 pub struct AppState {
     pub config_store: ConfigStore,
     pub platform: Arc<dyn PlatformController>,
@@ -51,8 +53,14 @@ async fn save_api_key(
 }
 
 #[tauri::command]
-async fn check_permissions(state: State<'_, AppState>) -> Result<PermissionStatus, String> {
-    Ok(state.platform.check_permissions().await)
+async fn check_permissions(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<PermissionStatus, String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let mut status = state.platform.check_permissions().await;
+    status.emergency_shortcut = app.global_shortcut().is_registered(STOP_SHORTCUT);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -99,7 +107,7 @@ async fn stop_agent(state: State<'_, AppState>, app: AppHandle) -> Result<(), St
     let _ = app.emit(
         "opendive://session-event",
         SessionEvent::Stopped {
-            reason: "Kill Switch acionado pelo usuário.".to_string(),
+            reason: "Você parou a tarefa.".to_string(),
         },
     );
     Ok(())
@@ -147,7 +155,7 @@ async fn start_agent_task(
     {
         let mut running = state.is_running.lock().await;
         if *running {
-            return Err("Já existe uma tarefa em execução. Pare-a primeiro (Esc 2x).".to_string());
+            return Err("Já existe uma tarefa em execução. Pare a atual primeiro.".to_string());
         }
         *running = true;
     }
@@ -193,6 +201,8 @@ fn sync_overlay_window(
     let mut logical_h: Option<f64> = None;
 
     if let Some(overlay) = app.get_webview_window("overlay") {
+        // On Linux (simulator) this call crashes the event loop while the window is hidden.
+        #[cfg(not(target_os = "linux"))]
         let _ = overlay.set_ignore_cursor_events(true);
         if annotations.is_empty() && message.is_none() {
             let _ = overlay.hide();
@@ -240,7 +250,6 @@ pub fn run() {
     };
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -259,7 +268,7 @@ pub fn run() {
                             let _ = app.emit(
                                 "opendive://session-event",
                                 SessionEvent::Stopped {
-                                    reason: "Kill Switch global acionado pelo usuário.".to_string(),
+                                    reason: "Você parou a tarefa.".to_string(),
                                 },
                             );
                         } else if let Some(main_win) = app.get_webview_window("main") {
@@ -275,6 +284,7 @@ pub fn run() {
         .manage(state)
         .setup(|app| {
             // Configure transparent overlay window to always be click-through
+            #[cfg(not(target_os = "linux"))]
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let _ = overlay.set_ignore_cursor_events(true);
             }
@@ -288,7 +298,7 @@ pub fn run() {
                     .register("CommandOrControl+Shift+Space");
                 let _ = app
                     .global_shortcut()
-                    .register("CommandOrControl+Shift+Escape");
+                    .register(STOP_SHORTCUT);
             }
             Ok(())
         })
@@ -308,6 +318,16 @@ pub fn run() {
             update_overlay,
             clear_overlay,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running OpenDive");
+        .build(tauri::generate_context!())
+        .expect("error while running OpenDive")
+        .run(|_app, _event| {
+            // The bar can be hidden; clicking the Dock icon brings it back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if let Some(main_win) = _app.get_webview_window("main") {
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                }
+            }
+        });
 }

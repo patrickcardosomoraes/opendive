@@ -1,3 +1,4 @@
+use super::{connection_error, refusal};
 use crate::models::{ModelPlan, ProviderProfile, ScreenContext};
 use crate::providers::prompt::parse_model_plan;
 use reqwest::Client;
@@ -53,25 +54,20 @@ pub async fn call_anthropic_api(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("Erro de rede na API Anthropic: {e}"))?;
+        .map_err(|e| connection_error("Claude", &e))?;
 
     let status = resp.status();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Erro ao decodificar resposta Anthropic: {e}"))?;
-
+    let body = resp.json::<Value>().await;
     if !status.is_success() {
-        let msg = body["error"]["message"]
-            .as_str()
-            .unwrap_or("Erro desconhecido da API Anthropic");
-        return Err(format!("Anthropic API ({status}): {msg}"));
+        let body = body.unwrap_or_default();
+        return Err(refusal("Claude", status.as_u16(), body["error"]["message"].as_str()));
     }
+    let body = body.map_err(|e| connection_error("Claude", &e))?;
 
     let text = body["content"]
         .as_array()
         .and_then(|arr| arr.iter().find_map(|block| block["text"].as_str()))
-        .ok_or_else(|| "Anthropic não retornou bloco de texto.".to_string())?;
+        .ok_or_else(|| "Claude não respondeu com texto. Tente de novo.".to_string())?;
 
     parse_model_plan(text)
 }

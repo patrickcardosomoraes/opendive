@@ -4,8 +4,8 @@ use crate::models::{
 };
 use crate::providers::ModelPlanner;
 use crate::safety::{
-    check_app_blocklist, describe_action, evaluate_action_safety, scan_for_prompt_injection,
-    AuditLogger, KillSwitch, SafetyVerdict,
+    audit_text, check_app_blocklist, describe_action, evaluate_action_in_context,
+    has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,6 +14,15 @@ use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
 
 pub type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
+
+/// Every way out of `run_goal` must emit a final event: the window shows the task as running
+/// until one arrives.
+fn fail(emit: &mut impl FnMut(SessionEvent), err: String) -> String {
+    emit(SessionEvent::Error {
+        message: err.clone(),
+    });
+    err
+}
 
 pub struct AgentRuntime {
     pub platform: Arc<dyn PlatformController>,
@@ -70,20 +79,37 @@ impl AgentRuntime {
 
         for step in 1..=max_steps {
             if self.kill_switch.is_tripped() {
-                let reason = "Interrompido imediatamente pelo Kill Switch do usuário.".to_string();
+                let reason = "Você parou a tarefa.".to_string();
                 emit(SessionEvent::Stopped {
                     reason: reason.clone(),
                 });
                 return Ok(reason);
             }
 
-            // First capture lightweight metadata/accessibility tree (no screenshot yet) to enforce privacy blocklist
-            let initial_ctx = self.platform.capture_context(false, 45).await?;
-            if let Some(block_reason) = check_app_blocklist(&initial_ctx, &config.safety) {
+            // Look at names and controls first, without a picture, to apply the privacy blocklist.
+            // Then look again with the picture and check once more: the front app may have changed
+            // in between, and nothing may reach the model before the second check.
+            let mut context = match self.platform.capture_context(false, 45).await {
+                Ok(ctx) => ctx,
+                Err(err) => return Err(fail(&mut emit, err)),
+            };
+            let mut block_reason = check_app_blocklist(&context, &config.safety);
+            if block_reason.is_none() && !has_blocked_window_on_screen(&context, &config.safety) {
+                context = match self.platform.capture_context(true, 45).await {
+                    Ok(ctx) => ctx,
+                    Err(err) => return Err(fail(&mut emit, err)),
+                };
+                block_reason = check_app_blocklist(&context, &config.safety);
+                if has_blocked_window_on_screen(&context, &config.safety) {
+                    context.screenshot_base64 = None;
+                    context.screenshot_mime = None;
+                }
+            }
+            if let Some(block_reason) = block_reason {
                 self.audit.record(
                     &provider_name,
                     config.mode,
-                    &initial_ctx.active_app,
+                    &context.active_app,
                     &block_reason,
                     "blocked_privacy",
                     Some("privacy_blocklist".to_string()),
@@ -93,9 +119,7 @@ impl AgentRuntime {
                 });
                 return Ok(block_reason);
             }
-
-            // Now capture full context including screenshot when safe
-            let context = self.platform.capture_context(true, 45).await?;
+            let picture_withheld = has_blocked_window_on_screen(&context, &config.safety);
             let injection_warnings = if config.safety.scan_prompt_injection {
                 scan_for_prompt_injection(&context)
             } else {
@@ -108,10 +132,11 @@ impl AgentRuntime {
                 window_title: context.window_title.clone(),
                 elements_count: context.elements.len(),
                 injection_warnings: injection_warnings.clone(),
+                picture_withheld,
             });
 
             if self.kill_switch.is_tripped() {
-                let reason = "Sessão interrompida antes de consultar o modelo.".to_string();
+                let reason = "Você parou a tarefa.".to_string();
                 emit(SessionEvent::Stopped {
                     reason: reason.clone(),
                 });
@@ -120,7 +145,7 @@ impl AgentRuntime {
 
             let plan_res = tokio::select! {
                 _ = self.kill_switch.cancelled() => {
-                    let reason = "Interrompido imediatamente pelo Kill Switch do usuário.".to_string();
+                    let reason = "Você parou a tarefa.".to_string();
                     emit(SessionEvent::Stopped {
                         reason: reason.clone(),
                     });
@@ -148,6 +173,7 @@ impl AgentRuntime {
             };
 
             let action_summary = describe_action(&plan.action);
+            let audit_summary = audit_text(&plan.action);
             emit(SessionEvent::Planned {
                 step,
                 thought: plan.thought.clone(),
@@ -156,14 +182,14 @@ impl AgentRuntime {
             });
 
             // Evaluate safety policy before touching the OS
-            let verdict = evaluate_action_safety(&plan.action, config.mode, &config.safety);
+            let verdict = evaluate_action_in_context(&plan.action, config.mode, &config.safety, &context, !injection_warnings.is_empty());
             match verdict {
                 SafetyVerdict::Block { reason } => {
                     self.audit.record(
                         &used_provider,
                         config.mode,
                         &context.active_app,
-                        &action_summary,
+                        &audit_summary,
                         "blocked_safety",
                         Some(reason.clone()),
                     );
@@ -192,12 +218,12 @@ impl AgentRuntime {
 
                     let approved = rx.await.unwrap_or(false);
                     if !approved || self.kill_switch.is_tripped() {
-                        let stop_msg = format!("Ação recusada pelo usuário: {action_summary}");
+                        let stop_msg = format!("Você não autorizou: {action_summary}");
                         self.audit.record(
                             &used_provider,
                             config.mode,
                             &context.active_app,
-                            &action_summary,
+                            &audit_summary,
                             "rejected_by_user",
                             Some(reason),
                         );
@@ -254,7 +280,7 @@ impl AgentRuntime {
                         &used_provider,
                         config.mode,
                         &context.active_app,
-                        &action_summary,
+                        &audit_summary,
                         "overlay_drawn",
                         None,
                     );
@@ -287,13 +313,45 @@ impl AgentRuntime {
                 }
                 other => {
                     if self.kill_switch.is_tripped() {
-                        let reason = "Interrompido antes de executar a ação.".to_string();
+                        let reason = "Você parou antes de eu agir.".to_string();
                         emit(SessionEvent::Stopped {
                             reason: reason.clone(),
                         });
                         return Ok(reason);
                     }
-                    let output = self.platform.execute_action(other).await?;
+                    // Dropping the future also ends the command it was running.
+                    let result = tokio::select! {
+                        _ = self.kill_switch.cancelled() => {
+                            let reason = "Você parou no meio da ação.".to_string();
+                            self.audit.record(
+                                &used_provider,
+                                config.mode,
+                                &context.active_app,
+                                &audit_summary,
+                                "stopped_by_user",
+                                None,
+                            );
+                            emit(SessionEvent::Stopped {
+                                reason: reason.clone(),
+                            });
+                            return Ok(reason);
+                        }
+                        res = self.platform.execute_action(other) => res,
+                    };
+                    let output = match result {
+                        Ok(output) => output,
+                        Err(err) => {
+                            self.audit.record(
+                                &used_provider,
+                                config.mode,
+                                &context.active_app,
+                                &audit_summary,
+                                "action_error",
+                                None,
+                            );
+                            return Err(fail(&mut emit, err));
+                        }
+                    };
                     let risk_flag = if injection_warnings.is_empty() {
                         None
                     } else {
@@ -303,7 +361,7 @@ impl AgentRuntime {
                         &used_provider,
                         config.mode,
                         &context.active_app,
-                        &action_summary,
+                        &audit_summary,
                         "executed",
                         risk_flag,
                     );
@@ -396,6 +454,110 @@ mod tests {
         assert!(res.contains("lista de bloqueio"));
         assert!(events.iter().any(|e| matches!(e, SessionEvent::Blocked { .. })));
         assert!(sim.executed_actions().is_empty());
+    }
+
+    fn planner(actions: Vec<AgentAction>) -> Arc<ScriptedPlanner> {
+        Arc::new(ScriptedPlanner {
+            plans: actions
+                .into_iter()
+                .map(|action| ModelPlan { thought: "Teste".into(), confidence: 1.0, action })
+                .collect(),
+            idx: AtomicUsize::new(0),
+        })
+    }
+
+    fn quick_config() -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.safety.action_delay_ms = 0;
+        cfg
+    }
+
+    #[tokio::test]
+    async fn takes_no_picture_while_a_blocked_app_is_visible_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_background_window("1Password", "Cofre");
+        let runtime = AgentRuntime::new(
+            sim.clone(),
+            planner(vec![]),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let mut withheld = false;
+        runtime
+            .run_goal(quick_config(), "Oi".into(), |ev| {
+                withheld |= matches!(ev, SessionEvent::Perceived { picture_withheld: true, .. });
+            })
+            .await
+            .unwrap();
+        assert!(withheld);
+        assert_eq!(sim.screenshots_taken(), 0);
+    }
+
+    /// Behaves like the simulator, but every action fails or hangs.
+    struct BrokenMac {
+        sim: SimulatedMacController,
+        hang: bool,
+    }
+
+    #[async_trait]
+    impl PlatformController for BrokenMac {
+        async fn check_permissions(&self) -> crate::models::PermissionStatus {
+            self.sim.check_permissions().await
+        }
+        async fn open_permission_pane(&self, p: &str) -> Result<(), String> {
+            self.sim.open_permission_pane(p).await
+        }
+        async fn capture_context(&self, s: bool, m: usize) -> Result<ScreenContext, String> {
+            self.sim.capture_context(s, m).await
+        }
+        async fn execute_action(&self, _: &AgentAction) -> Result<String, String> {
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            Err("Permissão de Acessibilidade pendente".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_action_ends_the_task_with_an_error_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = AuditLogger::new(dir.path().join("audit.jsonl"));
+        let runtime = AgentRuntime::new(
+            Arc::new(BrokenMac { sim: SimulatedMacController::new(), hang: false }),
+            planner(vec![AgentAction::OpenApp { app_name: "Notes".into() }]),
+            audit.clone(),
+            KillSwitch::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let mut last = None;
+        assert!(runtime.run_goal(quick_config(), "Oi".into(), |ev| last = Some(ev)).await.is_err());
+        assert!(matches!(last, Some(SessionEvent::Error { message }) if message.contains("Acessibilidade")));
+        assert_eq!(audit.list_recent(1)[0].outcome, "action_error");
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_interrupts_an_action_already_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let kill = KillSwitch::new();
+        let runtime = AgentRuntime::new(
+            Arc::new(BrokenMac { sim: SimulatedMacController::new(), hang: true }),
+            planner(vec![AgentAction::OpenApp { app_name: "Notes".into() }]),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            kill.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            kill.trip();
+        });
+        let mut stopped = false;
+        let run = runtime.run_goal(quick_config(), "Oi".into(), |ev| {
+            stopped |= matches!(ev, SessionEvent::Stopped { .. });
+        });
+        tokio::time::timeout(Duration::from_secs(2), run).await.expect("não parou").unwrap();
+        assert!(stopped);
     }
 
     #[tokio::test]

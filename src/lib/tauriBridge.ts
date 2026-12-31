@@ -33,7 +33,7 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
       cliBinary: 'claude',
       enabled: true,
       supportsVision: true,
-      description: 'Usa sua assinatura Claude Pro/Max via CLI oficial da Anthropic (`claude login`).',
+      description: 'Usa sua assinatura Claude Pro/Max via CLI oficial da Anthropic (`claude auth login`).',
       hasApiKey: false,
     },
     {
@@ -213,6 +213,7 @@ export async function checkPermissions(): Promise<PermissionStatus> {
     accessibility: true,
     automationAppleEvents: true,
     microphone: true,
+    emergencyShortcut: true,
   };
 }
 
@@ -233,7 +234,7 @@ export async function detectCliBridges(): Promise<CliBridgeStatus[]> {
       binary: 'claude',
       installed: true,
       version: 'claude-code 2.1.x (simulado)',
-      loginCommand: 'claude login',
+      loginCommand: 'claude auth login',
       installHint: 'npm install -g @anthropic-ai/claude-code',
     },
     {
@@ -324,7 +325,7 @@ export async function stopAgent(): Promise<void> {
     previewApprovalResolver(false);
     previewApprovalResolver = null;
   }
-  emitPreview({ kind: 'stopped', reason: 'Kill Switch acionado pelo usuário.' });
+  emitPreview({ kind: 'stopped', reason: 'Você parou a tarefa.' });
 }
 
 export async function resolveApproval(requestId: string, approved: boolean): Promise<void> {
@@ -381,7 +382,7 @@ export async function startAgentTask(goal: string): Promise<void> {
   // Test privacy blocklist simulation if user mentions 1Password / banco
   if (lower.includes('1password') || lower.includes('nubank') || lower.includes('senha')) {
     const reason =
-      'Captura bloqueada por privacidade: a janela ativa contém aplicativo/termo da sua lista de bloqueio.';
+      'Não olhei por privacidade: 1Password está na sua lista de bloqueio.';
     previewAudit.unshift({
       id: `audit-${Date.now()}`,
       timestamp: new Date().toISOString(),
@@ -436,7 +437,7 @@ export async function startAgentTask(goal: string): Promise<void> {
     const action: AgentAction = {
       type: 'annotate_overlay',
       annotations,
-      message: 'Destaquei os controles no overlay transparente. Nenhum clique foi executado.',
+      message: 'Marquei na tela os dois lugares, na ordem.',
     };
     emitPreview({
       kind: 'planned',
@@ -516,7 +517,7 @@ export async function startAgentTask(goal: string): Promise<void> {
         outcome: 'rejected_by_user',
         riskFlag: 'user_rejected',
       });
-      emitPreview({ kind: 'stopped', reason: 'Ação recusada pelo usuário.' });
+      emitPreview({ kind: 'stopped', reason: 'Você não autorizou a ação.' });
       return;
     }
 

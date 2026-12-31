@@ -1,0 +1,108 @@
+# Plano do OpenDive
+
+Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
+
+## Pronto na 1.1.0
+
+- Barra pequena no lugar do painel de quatro abas, com três modos: Mostrar, Fazer comigo e Fazer sozinho.
+- Pedido de autorização com o comando, o script ou o texto exato que vai rodar.
+- Perguntas da IA podem ser respondidas na própria barra.
+- Revisão de segurança do motor (lista completa no PR).
+- Instalador de teste gerado em cada PR, sem publicar versão.
+
+## 1. Provar no Mac
+
+O que o código não prova fora de um Mac: cliques e digitação reais, permissões, Chaves do macOS, atalhos globais, voz e posição da barra. O roteiro está em [testar-no-mac.md](testar-no-mac.md). Nada das etapas seguintes começa antes disso.
+
+Pontos a olhar com atenção:
+
+- Clique certo em tela Retina e com dois monitores.
+- Barra por cima de apps em tela cheia.
+- Tempo de cada passo com a assinatura do Claude e do ChatGPT.
+
+## 2. MCP: outros agentes usando o OpenDive
+
+O OpenDive continua sendo um app separado. O orbe, o Claude Code e o Codex pedem coisas a ele por MCP, e o OpenDive decide o que pode.
+
+### Como funciona
+
+```
+orbe ─────────┐
+Claude Code ──┼─ stdio ─ opendive-mcp ─ socket local ─ app OpenDive ─ Mac
+Codex ────────┘                                        (regras, aprovação, parada)
+```
+
+- `opendive-mcp` é um programa pequeno que vai dentro do app. Ele só traduz MCP para o app aberto: não vê a tela, não clica e não guarda chave.
+- A conversa com o app usa um socket no próprio Mac, que só o usuário dono consegue abrir. Nada fica exposto na rede.
+- Com o app fechado, a ferramenta responde "abra o OpenDive". Ela não abre nem age sozinha.
+- Base: SDK oficial em Rust (`rmcp`), transporte stdio.
+
+### Ferramentas
+
+| Ferramenta | O que faz | Muda algo no Mac |
+| --- | --- | --- |
+| `see_screen` | App da frente e nomes dos botões visíveis. Sem imagem. | Não |
+| `show_on_screen` | Marca lugares na tela, como no modo Mostrar. | Não |
+| `run_task` | Recebe um objetivo e um modo, e faz a tarefa. | Sim, com as regras abaixo |
+| `task_status` | Passo atual, se está esperando a pessoa, resultado. | Não |
+| `stop` | Para a tarefa em andamento. | Não |
+
+Não existe ferramenta para aprovar uma ação, mudar a lista de bloqueio, trocar as regras ou ler o histórico. Um agente não consegue se autorizar.
+
+### O que continua só no OpenDive
+
+- **Aprovação.** Aparece na barra do OpenDive, para a pessoa, seja qual for o agente. O agente recebe só "autorizado" ou "não autorizado".
+- **Lista de bloqueio.** É conferida antes de olhar e antes de agir. Para um app bloqueado, `see_screen` responde que não pode olhar.
+- **Parada de emergência.** ⌘⇧Esc para tudo, inclusive o que veio por MCP. Depois dela, pedidos novos do mesmo agente esperam um sim.
+- **Uma tarefa por vez.** Um segundo pedido recebe "ocupado", sem fila escondida.
+- **Modo.** Pedido por MCP nunca começa em Fazer sozinho. O pior caso é Fazer comigo.
+
+### Quem está pedindo
+
+A barra mostra "Pedido do Claude Code" na tarefa, na aprovação e no histórico. As telas da 1.1.0 já têm esse lugar.
+
+O nome é declarado pelo próprio programa, então serve de rótulo e não de prova. Por isso, na primeira vez, o OpenDive pergunta se a pessoa quer conectar aquele agente e cria uma chave para ele. Em Ajustes, uma tela Agentes lista e desconecta cada um.
+
+### Como cada um se conecta
+
+Claude Code:
+
+```bash
+claude mcp add --transport stdio --scope user opendive -- /Applications/OpenDive.app/Contents/MacOS/opendive-mcp
+```
+
+Codex, em `~/.codex/config.toml`. O tempo padrão dele é de 60 segundos, pouco para quem espera uma aprovação:
+
+```toml
+[mcp_servers.opendive]
+command = "/Applications/OpenDive.app/Contents/MacOS/opendive-mcp"
+tool_timeout_sec = 600
+```
+
+orbe: o mesmo comando, por um botão "Conectar ao OpenDive", e a tarefa em andamento lida de `task_status`. Isso é trabalho no repositório do orbe, em outro PR.
+
+### Passos
+
+1. O motor recebe quem pediu (`requested_by`) e devolve o resultado para mais de um ouvinte.
+2. Socket local, com teste de permissão e de pedido malformado.
+3. `opendive-mcp` com `see_screen` e `task_status`, só leitura. Testar com Claude Code e Codex.
+4. `show_on_screen`, `run_task` e `stop`, com aprovação na barra.
+5. Tela Agentes em Ajustes.
+6. Botão no orbe.
+
+### Pronto quando
+
+- Um agente pede para rodar um comando e a aprovação aparece no OpenDive com o nome dele.
+- Nenhuma chamada consegue aprovar, mudar regra ou ver app bloqueado, com teste para cada caso.
+- ⌘⇧Esc para uma tarefa que veio de fora.
+
+## 3. Distribuir sem aviso do macOS
+
+Hoje o app não tem a assinatura da Apple. O macOS avisa na primeira abertura, e cada versão nova pede as permissões outra vez. Resolver isso exige a conta paga de desenvolvedor da Apple.
+
+## 4. Melhorias conhecidas
+
+- Atualizar os modelos padrão de cada IA, que são de 2025.
+- Levar a imagem da tela para as IAs por assinatura em tamanho menor, para responder mais rápido.
+- Parar também quando a pessoa mexe no mouse durante uma tarefa.
+- Atalho configurável na tela Geral.

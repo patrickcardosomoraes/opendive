@@ -101,7 +101,9 @@ impl Default for SafetyPolicy {
                 "Chase".to_string(),
                 "Stripe Dashboard".to_string(),
                 "Private Browsing".to_string(),
+                "Navegação Privada".to_string(),
                 "Incognito".to_string(),
+                "Anônima".to_string(),
             ],
             require_approval_for_shell: true,
             require_approval_for_destructive: true,
@@ -155,7 +157,7 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             cli_binary: Some("claude".to_string()),
             enabled: true,
             supports_vision: true,
-            description: "Usa sua assinatura Claude Pro/Max via CLI oficial da Anthropic (`claude login`).".to_string(),
+            description: "Usa sua assinatura Claude Pro/Max via CLI oficial da Anthropic (`claude auth login`).".to_string(),
             has_api_key: false,
         },
         ProviderProfile {
@@ -268,6 +270,9 @@ pub struct PermissionStatus {
     pub accessibility: bool,
     pub automation_apple_events: bool,
     pub microphone: bool,
+    /// False when another app already owns the emergency stop shortcut.
+    #[serde(default)]
+    pub emergency_shortcut: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,6 +308,13 @@ pub struct UiElement {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VisibleWindow {
+    pub app: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScreenContext {
     pub timestamp: DateTime<Utc>,
     pub active_app: String,
@@ -312,6 +324,9 @@ pub struct ScreenContext {
     pub screen_height: u32,
     pub scale_factor: f64,
     pub elements: Vec<UiElement>,
+    /// Every window on screen, front to back. A blocked app can be visible without being in front.
+    #[serde(default)]
+    pub visible_windows: Vec<VisibleWindow>,
     pub screenshot_base64: Option<String>,
     pub screenshot_mime: Option<String>,
 }
@@ -447,6 +462,8 @@ pub enum SessionEvent {
         window_title: String,
         elements_count: usize,
         injection_warnings: Vec<String>,
+        /// No screenshot was taken because a blocked app is visible on screen.
+        picture_withheld: bool,
     },
     Planned {
         step: u32,

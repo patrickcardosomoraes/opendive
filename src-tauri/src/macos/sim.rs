@@ -1,5 +1,7 @@
 use crate::macos::PlatformController;
-use crate::models::{AgentAction, PermissionStatus, Rect, ScreenContext, UiElement};
+use crate::models::{
+    AgentAction, PermissionStatus, Rect, ScreenContext, UiElement, VisibleWindow,
+};
 use async_trait::async_trait;
 use chrono::Utc;
 use std::sync::Mutex;
@@ -8,6 +10,8 @@ use std::sync::Mutex;
 pub struct SimulatedMacController {
     active_app: Mutex<String>,
     window_title: Mutex<String>,
+    background_window: Mutex<Option<VisibleWindow>>,
+    screenshots: Mutex<u32>,
     executed_log: Mutex<Vec<String>>,
 }
 
@@ -16,6 +20,8 @@ impl SimulatedMacController {
         Self {
             active_app: Mutex::new("Figma".to_string()),
             window_title: Mutex::new("OpenDive Launch Deck — Figma".to_string()),
+            background_window: Mutex::new(None),
+            screenshots: Mutex::new(0),
             executed_log: Mutex::new(Vec::new()),
         }
     }
@@ -24,6 +30,19 @@ impl SimulatedMacController {
     pub fn set_active_window(&self, app: &str, title: &str) {
         *self.active_app.lock().unwrap() = app.to_string();
         *self.window_title.lock().unwrap() = title.to_string();
+    }
+
+    #[cfg(test)]
+    pub fn set_background_window(&self, app: &str, title: &str) {
+        *self.background_window.lock().unwrap() = Some(VisibleWindow {
+            app: app.to_string(),
+            title: title.to_string(),
+        });
+    }
+
+    #[cfg(test)]
+    pub fn screenshots_taken(&self) -> u32 {
+        *self.screenshots.lock().unwrap()
     }
 
     #[cfg(test)]
@@ -42,6 +61,7 @@ impl PlatformController for SimulatedMacController {
             accessibility: true,
             automation_apple_events: true,
             microphone: true,
+            emergency_shortcut: false, // Filled in by the check_permissions command
         }
     }
 
@@ -55,11 +75,19 @@ impl PlatformController for SimulatedMacController {
 
     async fn capture_context(
         &self,
-        _include_screenshot: bool,
+        include_screenshot: bool,
         max_elements: usize,
     ) -> Result<ScreenContext, String> {
         let app = self.active_app.lock().unwrap().clone();
         let title = self.window_title.lock().unwrap().clone();
+        if include_screenshot {
+            *self.screenshots.lock().unwrap() += 1;
+        }
+        let mut visible_windows = vec![VisibleWindow {
+            app: app.clone(),
+            title: title.clone(),
+        }];
+        visible_windows.extend(self.background_window.lock().unwrap().clone());
 
         let mut elements = vec![
             UiElement {
@@ -102,6 +130,7 @@ impl PlatformController for SimulatedMacController {
             screen_height: 900,
             scale_factor: 2.0,
             elements,
+            visible_windows,
             screenshot_base64: None,
             screenshot_mime: None,
         })

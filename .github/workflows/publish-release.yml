@@ -24,10 +24,11 @@ jobs:
       - name: Download built macOS DMG artifact
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
         run: |
           mkdir -p dist-dmg
-          gh run download "${{ inputs.run_id }}" \
-            -R "${{ github.repository }}" \
+          gh run download "$RUN_ID" \
+            -R "$GITHUB_REPOSITORY" \
             -n OpenDive-macOS-Universal \
             -D dist-dmg
           ls -lh dist-dmg
@@ -35,10 +36,10 @@ jobs:
       - name: Create or update GitHub Release with DMG
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
         run: |
           DMG_FILE=$(ls dist-dmg/*.dmg | head -n 1)
-          TAG="${{ inputs.tag }}"
-          REPO="${{ github.repository }}"
+          REPO="$GITHUB_REPOSITORY"
           DMG_NAME=$(basename "$DMG_FILE")
 
           cat <<EOF > release_notes.md
@@ -47,10 +48,10 @@ jobs:
           Agente desktop open-source de controle de computador e guia visual multi-LLM para macOS construído em Tauri v2.
 
           ### Destaques
-          - **Assinaturas via CLIs oficiais:** Claude Pro/Max (\`claude login\`), ChatGPT Plus/Pro (\`codex login\`), Google AI/Gemini (\`gemini\`).
+          - **Assinaturas via CLIs oficiais:** Claude Pro/Max (\`claude auth login\`), ChatGPT Plus/Pro (\`codex login\`), Google AI/Gemini (\`gemini\`).
           - **APIs Diretas (BYOK) + Modelos Locais:** Gemini, Anthropic, OpenAI, OpenRouter (chaves no Keychain do macOS) e Ollama/MLX 100% offline.
-          - **3 Modos:** Guia Visual (overlay transparente *click-through* com zero cliques), Copiloto (confirmação em ações sensíveis) e Autônomo.
-          - **Privacidade & Segurança:** Lista de bloqueio automática (1Password, Keychain, bancos), scanner de prompt injection, auditoria local em JSONL e Kill Switch (\`Esc\` 2x).
+          - **3 modos:** Mostrar (marca na tela, sem clicar), Fazer comigo (pergunta antes de ações sensíveis) e Fazer sozinho.
+          - **Privacidade & Segurança:** Lista de bloqueio automática (1Password, Keychain, bancos), scanner de prompt injection, histórico só no Mac e parada de emergência (⌘⇧Esc).
 
           ### Instalação rápida no macOS (1 comando no Terminal)
           \`\`\`bash

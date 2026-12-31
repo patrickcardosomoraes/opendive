@@ -56,6 +56,9 @@ impl ConfigStore {
     /// Saves an API key using macOS Keychain on macOS, or restricted local JSON file elsewhere.
     pub fn set_api_key(&self, provider_id: &str, api_key: &str) -> Result<(), String> {
         let trimmed = api_key.trim();
+        if !provider_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err("Provedor desconhecido.".to_string());
+        }
 
         #[cfg(target_os = "macos")]
         {
@@ -65,33 +68,48 @@ impl ConfigStore {
                     .output();
                 return Ok(());
             }
-            let status = std::process::Command::new("/usr/bin/security")
-                .args([
-                    "add-generic-password",
-                    "-U",
-                    "-s",
-                    KEYCHAIN_SERVICE,
-                    "-a",
-                    provider_id,
-                    "-w",
-                    trimmed,
-                ])
-                .status()
-                .map_err(|e| format!("Erro ao acessar Keychain do macOS: {e}"))?;
-
-            if status.success() {
-                return Ok(());
+            // Characters outside this set would need quoting in the command below. No provider uses them.
+            if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:+/=".contains(c)) {
+                return Err("Esta chave tem caracteres inesperados. Copie de novo e tente outra vez.".to_string());
             }
+            // The key goes through stdin: as an argument, any process on the Mac could read it.
+            let mut child = std::process::Command::new("/usr/bin/security")
+                .arg("-i")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Erro ao acessar as Chaves do macOS: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                writeln!(
+                    stdin,
+                    "add-generic-password -U -s {KEYCHAIN_SERVICE} -a {provider_id} -w {trimmed}"
+                )
+                .map_err(|e| format!("Erro ao acessar as Chaves do macOS: {e}"))?;
+            }
+            let _ = child.wait();
+
+            // `security -i` does not report failures, so read the key back. Never fall through to
+            // the plain text file: the screen says the key is in the Keychain.
+            return if self.get_api_key(provider_id).as_deref() == Some(trimmed) {
+                Ok(())
+            } else {
+                Err("O macOS não guardou a chave. Libere o acesso às Chaves e tente de novo.".to_string())
+            };
         }
 
-        // Cross-platform local fallback (also used during tests / non-Keychain environments)
-        let mut map = self.read_local_secrets();
-        if trimmed.is_empty() {
-            map.remove(provider_id);
-        } else {
-            map.insert(provider_id.to_string(), trimmed.to_string());
+        #[cfg(not(target_os = "macos"))]
+        {
+            // Local file for the simulator and tests, where there is no Keychain
+            let mut map = self.read_local_secrets();
+            if trimmed.is_empty() {
+                map.remove(provider_id);
+            } else {
+                map.insert(provider_id.to_string(), trimmed.to_string());
+            }
+            self.write_local_secrets(&map)
         }
-        self.write_local_secrets(&map)
     }
 
     /// Retrieves an API key from macOS Keychain (with env-var and local fallback).
@@ -138,6 +156,7 @@ impl ConfigStore {
             .unwrap_or_default()
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn write_local_secrets(&self, map: &HashMap<String, String>) -> Result<(), String> {
         if let Some(parent) = self.secrets_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Falha ao criar pasta: {e}"))?;

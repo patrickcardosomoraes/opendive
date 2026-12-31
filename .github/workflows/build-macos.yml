@@ -3,28 +3,38 @@ name: Build OpenDive (macOS Universal DMG)
 on:
   push:
     branches: [main]
+  # Gera um instalador de teste para cada PR. Nada é publicado: ele fica só na página da execução.
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-macos:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
       - name: Setup Rust stable + Apple targets
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Install frontend dependencies
@@ -36,7 +46,7 @@ jobs:
           pnpm build
 
       - name: Run Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build macOS Universal App & DMG
         env:
@@ -50,7 +60,7 @@ jobs:
           hdiutil create -volname "OpenDive" -srcfolder "$APP_BUNDLE" -ov -format UDZO "src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenDive_${VERSION}_universal.dmg"
 
       - name: Upload macOS DMG artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OpenDive-macOS-Universal
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg

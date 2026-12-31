@@ -14,11 +14,11 @@ command -v pnpm >/dev/null || { echo "Instale pnpm: npm install -g pnpm"; exit 1
 command -v cargo >/dev/null || { echo "Instale Rust: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"; exit 1; }
 
 echo "1/4 Instalando dependências frontend..."
-pnpm install
+pnpm install --frozen-lockfile
 
 echo "2/4 Rodando testes frontend e Rust..."
 pnpm test
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 
 echo "3/4 Compilando bundle nativo macOS (.app e .dmg)..."
 APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" pnpm tauri build
@@ -29,7 +29,7 @@ fi
 echo "4/4 Pronto! Instale o .dmg gerado em:"
 echo "    src-tauri/target/release/bundle/dmg/"
 echo ""
-echo "Depois de abrir o OpenDive no Mac, vá na aba 'macOS' e conceda:"
+echo "Depois de abrir o OpenDive no Mac, vá em Ajustes, Permissões, e libere:"
 echo "  - Gravação de Tela (Screen Recording)"
 echo "  - Acessibilidade (Accessibility)"
 echo "  - Automação (Apple Events)"

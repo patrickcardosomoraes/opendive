@@ -57,6 +57,8 @@ export interface PermissionStatus {
   accessibility: boolean;
   automationAppleEvents: boolean;
   microphone: boolean;
+  /** Falso quando outro app já usa o atalho de parar tudo. */
+  emergencyShortcut: boolean;
 }
 
 export interface CliBridgeStatus {
@@ -158,6 +160,8 @@ export type SessionEvent =
       goal: string;
       mode: AgentMode;
       provider_name: string;
+      /** Agente externo que pediu a tarefa. O motor ainda não envia: entra com a etapa do MCP. */
+      requested_by?: string | null;
     }
   | {
       kind: 'perceived';
@@ -166,6 +170,8 @@ export type SessionEvent =
       window_title: string;
       elements_count: number;
       injection_warnings: string[];
+      /** Não houve imagem da tela porque um app protegido está visível. */
+      picture_withheld?: boolean;
     }
   | {
       kind: 'planned';
@@ -186,5 +192,5 @@ export type SessionEvent =
   | { kind: 'completed'; summary: string; steps: number }
   | { kind: 'error'; message: string };
 
-export type NavSection = 'command' | 'providers' | 'safety' | 'permissions';
+export type SettingsSection = 'ai' | 'permissions' | 'safety' | 'history' | 'general';
 export type ThemePreference = 'system' | 'light' | 'dark';

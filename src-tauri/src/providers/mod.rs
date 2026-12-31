@@ -11,6 +11,33 @@ use crate::models::{
 use async_trait::async_trait;
 use reqwest::Client;
 
+/// What the person reads when the AI can't be reached. The technical reason goes to the log only.
+pub(crate) fn connection_error(name: &str, err: &reqwest::Error) -> String {
+    eprintln!("[opendive] {name}: {err}");
+    if err.is_timeout() {
+        format!("{name} demorou demais para responder. Tente de novo.")
+    } else if err.is_connect() {
+        format!("Não consegui falar com {name}. Confira a internet ou, se for uma IA local, se ela está aberta.")
+    } else {
+        format!("{name} respondeu de um jeito que não entendi. Tente de novo.")
+    }
+}
+
+/// Says in plain words what an HTTP refusal means and keeps the service's own reason.
+pub(crate) fn refusal(name: &str, status: u16, reason: Option<&str>) -> String {
+    let what = match status {
+        401 | 403 => format!("{name} não aceitou a chave de API. Confira em Ajustes, IA."),
+        402 | 429 => format!("A cota de {name} acabou ou está no limite. Espere um pouco ou escolha outra IA em Ajustes."),
+        404 => format!("{name} não encontrou o modelo escolhido. Troque o modelo em Ajustes, IA."),
+        500..=599 => format!("{name} está com problemas agora. Tente de novo em alguns minutos."),
+        _ => format!("{name} recusou o pedido."),
+    };
+    match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => format!("{what} Detalhe: {}", r.chars().take(200).collect::<String>()),
+        None => what,
+    }
+}
+
 #[async_trait]
 pub trait ModelPlanner: Send + Sync {
     async fn plan_next_action(
@@ -85,7 +112,7 @@ impl MultiLlmRouter {
                     .get_api_key(&profile.id)
                     .ok_or_else(|| {
                         format!(
-                            "Chave de API não configurada para '{}'. Adicione na aba Provedores.",
+                            "Falta a chave de API de {}. Adicione em Ajustes, IA.",
                             profile.name
                         )
                     })?;
@@ -192,5 +219,19 @@ impl ModelPlanner for MultiLlmRouter {
                 Err(primary_err)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refusal;
+
+    #[test]
+    fn refusals_say_what_to_do_and_keep_the_reason() {
+        let bad_key = refusal("OpenAI", 401, Some("Incorrect API key"));
+        assert!(bad_key.contains("chave de API"));
+        assert!(bad_key.contains("Incorrect API key"));
+        assert!(refusal("Claude", 429, None).contains("cota"));
+        assert!(refusal("Gemini", 503, None).contains("alguns minutos"));
     }
 }
