@@ -1,24 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
-  EMPTY_SESSION,
+  EMPTY_CONVERSATION,
   actionPhrase,
   approvalText,
-  currentPhrase,
+  conversationReducer,
   fixTargetFor,
-  goalWithAnswer,
-  sessionReducer,
-  type SessionInput,
+  readAddress,
+  type Conversation,
+  type ConversationInput,
 } from '../lib/session';
-import type { AgentAction, SessionEvent } from '../types/opendive';
+import type { AgentAction, ApprovalRequest, SessionEvent } from '../types/opendive';
 
-const run = (...events: SessionInput[]) => events.reduce(sessionReducer, EMPTY_SESSION);
-const started: SessionEvent = {
+const play = (from: Conversation, ...events: ConversationInput[]) =>
+  events.reduce(conversationReducer, from);
+const run = (...events: ConversationInput[]) => play(EMPTY_CONVERSATION, ...events);
+
+const started = (goal = 'Organizar a Mesa'): SessionEvent => ({
   kind: 'started',
   session_id: 's',
-  goal: 'Organizar a Mesa',
+  goal,
   mode: 'copilot',
   provider_name: 'Claude',
-};
+});
 const planned = (step: number, action: AgentAction): SessionEvent => ({
   kind: 'planned',
   step,
@@ -26,78 +29,135 @@ const planned = (step: number, action: AgentAction): SessionEvent => ({
   action_summary: '',
   action,
 });
+const executed = (step: number, output = ''): SessionEvent => ({
+  kind: 'executed',
+  step,
+  action_summary: '',
+  output,
+});
 const shell: AgentAction = { type: 'run_shell', command: 'du -sh *', summary: 'Ver tamanhos' };
+const request = (action: AgentAction): ApprovalRequest => ({
+  requestId: 'r',
+  reason: '',
+  riskLevel: 'high',
+  irreversible: false,
+  actionSummary: 'inofensivo',
+  action,
+});
+const lines = (c: Conversation) =>
+  c.items.map((i) => (i.kind === 'step' ? `passo ${i.state}` : `${i.kind}: ${i.text}`));
 
-describe('sessionReducer', () => {
-  it('segue uma tarefa com aprovação do começo ao fim', () => {
-    const waiting = run(started, planned(1, shell), {
-      kind: 'approval_needed',
-      request: { requestId: 'r', reason: '', riskLevel: 'high', actionSummary: '', action: shell },
-    });
-    expect(waiting.status).toBe('approval');
-
-    const done = [
-      { kind: 'approval_answered' } as const,
-      { kind: 'executed', step: 1, action_summary: '', output: '18 GB' } as const,
-      planned(2, { type: 'done', summary: 'ok' }),
-      { kind: 'completed', summary: 'Tudo certo', steps: 2 } as const,
-    ].reduce(sessionReducer, waiting);
-    expect(done).toMatchObject({ status: 'done', message: 'Tudo certo', approval: null });
-    expect(done.steps).toEqual([{ number: 1, action: shell, state: 'done', output: '18 GB' }]);
+describe('conversa', () => {
+  it('junta pedido, fala, passo e resposta, na ordem', () => {
+    const end = run(
+      { kind: 'person_said', text: 'Organizar a Mesa' },
+      started(),
+      { kind: 'saying', turn: 1, text: 'Vou medir' },
+      { kind: 'saying', turn: 1, text: 'Vou medir as pastas.' },
+      planned(1, shell),
+      { kind: 'approval_needed', request: request(shell) },
+      { kind: 'approval_answered' },
+      executed(1, '18 GB'),
+      { kind: 'completed', summary: 'São 18 GB.', steps: 1 }
+    );
+    expect(end.status).toBe('done');
+    expect(lines(end)).toEqual([
+      'person: Organizar a Mesa',
+      'say: Vou medir as pastas.',
+      'passo done',
+      'say: São 18 GB.',
+    ]);
   });
 
-  it('trata a pergunta da IA como pergunta, não como tarefa concluída', () => {
+  it('continua a mesma conversa no pedido seguinte', () => {
+    const first = run(started('A'), planned(1, shell), executed(1), {
+      kind: 'completed',
+      summary: 'Feito.',
+      steps: 1,
+    });
+    const second = play(first, { kind: 'person_said', text: 'B' }, started('B'), planned(1, shell));
+    expect(lines(second)).toEqual([
+      'person: A',
+      'passo done',
+      'say: Feito.',
+      'person: B',
+      'passo doing',
+    ]);
+  });
+
+  it('mostra a correção feita no meio da tarefa', () => {
+    const state = run(started(), planned(1, shell), executed(1), {
+      kind: 'person_said',
+      text: 'Só as fotos',
+    });
+    expect(state.status).toBe('running');
+    expect(lines(state).at(-1)).toBe('person: Só as fotos');
+  });
+
+  it('não repete a resposta que já foi dita', () => {
+    const say = 'Abri a previsão.';
+    const end = run(
+      started(),
+      { kind: 'saying', turn: 1, text: say },
+      { kind: 'completed', summary: say, steps: 0 }
+    );
+    expect(lines(end)).toEqual(['person: Organizar a Mesa', `say: ${say}`]);
+  });
+
+  it('sabe quando a IA espera uma resposta', () => {
     const question = 'Qual das duas reuniões?';
-    const asked = run(started, planned(1, { type: 'ask_user', question }), {
+    const asked = run(started(), planned(1, { type: 'ask_user', question }), {
       kind: 'completed',
       summary: question,
       steps: 1,
     });
-    expect(asked).toMatchObject({ status: 'question', message: question });
+    expect(asked.status).toBe('question');
+  });
 
-    const goal = goalWithAnswer(asked.goal, question, 'A do fornecedor');
-    expect(goal).toContain('Organizar a Mesa');
-    expect(goal).toContain('A do fornecedor');
-    expect(run({ ...started, goal }).goal).toBe('Organizar a Mesa');
+  it('marca o passo que falhou e segue', () => {
+    const state = run(started(), planned(1, shell), { kind: 'failed', step: 1, message: 'Sem acesso' });
+    expect(state.status).toBe('running');
+    expect(lines(state).at(-1)).toBe('passo failed');
   });
 
   it('ignora o que chega depois de parar, até a próxima tarefa', () => {
-    const stopped = run(started, planned(1, shell), { kind: 'stopped', reason: 'Você parou' });
-    expect(stopped.steps[0].state).toBe('stopped');
-
-    const late = [
-      { kind: 'executed', step: 1, action_summary: '', output: '' } as const,
-      { kind: 'stopped', reason: 'Outro aviso' } as const,
-    ].reduce(sessionReducer, stopped);
+    const stopped = run(started(), planned(1, shell), { kind: 'stopped', reason: 'Você parou' });
+    expect(lines(stopped)).toContain('passo stopped');
+    const late = play(stopped, executed(1), { kind: 'stopped', reason: 'Outro aviso' });
     expect(late).toEqual(stopped);
-    expect(sessionReducer(late, started).status).toBe('running');
+    expect(play(late, started('Outra')).status).toBe('running');
   });
 
-  it('mostra quem pediu quando a tarefa vem de outro agente', () => {
-    expect(run(started).requestedBy).toBeNull();
-    expect(run({ ...started, requested_by: 'Claude Code' }).requestedBy).toBe('Claude Code');
+  it('só limpa a conversa quando não há tarefa', () => {
+    expect(run(started(), { kind: 'cleared' }).items).toHaveLength(1);
+    expect(run({ kind: 'person_said', text: 'Oi' }, { kind: 'cleared' })).toEqual(EMPTY_CONVERSATION);
   });
 });
 
 describe('textos', () => {
-  it('aprova o conteúdo exato, não o resumo da IA', () => {
-    const base = { requestId: 'r', reason: '', riskLevel: 'high', actionSummary: 'inofensivo' };
-    expect(approvalText({ ...base, action: shell }).exact).toBe('du -sh *');
-    expect(
-      approvalText({
-        ...base,
-        action: { type: 'run_applescript', script: 'delete every file', summary: 'inofensivo' },
-      }).exact
-    ).toBe('delete every file');
+  it('pergunta pelo que a ação faz e mostra o conteúdo exato', () => {
+    expect(approvalText(request(shell))).toMatchObject({
+      question: 'Rodar um comando no Terminal?',
+      exact: 'du -sh *',
+    });
+    const script = { type: 'run_applescript', script: 'delete every file', summary: 'inofensivo' } as const;
+    expect(approvalText(request(script)).exact).toBe('delete every file');
+    const page = { type: 'open_url', url: 'https://www.exemplo.com/a?token=1' } as const;
+    expect(approvalText(request(page))).toMatchObject({
+      question: 'Abrir uma página de exemplo.com?',
+      exact: page.url,
+    });
   });
 
   it('descreve as ações em português', () => {
     expect(actionPhrase({ type: 'press_hotkey', keys: ['cmd', 'shift', 'k'] }, true)).toBe(
       'Usei o atalho ⌘ ⇧ K'
     );
-    expect(currentPhrase(run(started, planned(1, { type: 'open_app', app_name: 'Safari' })))).toBe(
-      'Abrindo Safari'
+    const url = 'https://www.google.com/search?q=previs%C3%A3o+do+tempo';
+    expect(actionPhrase({ type: 'open_url', url, app_name: 'Safari' }, false)).toBe(
+      'Pesquisando “previsão do tempo” no Safari'
     );
+    expect(readAddress('isto não é um endereço').search).toBeNull();
   });
 
   it('leva cada erro à tela que resolve', () => {
@@ -105,6 +165,5 @@ describe('textos', () => {
     expect(fixTargetFor('error', 'Chave de API não configurada')).toBe('ai');
     expect(fixTargetFor('blocked', 'Não olhei por privacidade')).toBe('safety');
     expect(fixTargetFor('blocked', 'Comando bloqueado')).toBeNull();
-    expect(fixTargetFor('done', 'Chave de API')).toBeNull();
   });
 });

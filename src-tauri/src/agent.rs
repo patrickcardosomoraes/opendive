@@ -1,19 +1,69 @@
 use crate::macos::PlatformController;
 use crate::models::{
-    AgentAction, AppConfig, ApprovalRequest, SessionEvent,
+    AgentAction, AgentMode, AppConfig, ApprovalRequest, ScreenContext, SessionEvent, StepTiming, Turn,
 };
-use crate::providers::ModelPlanner;
+use crate::providers::{ModelPlanner, PlanRequest};
+use crate::quick::quick_plan;
 use crate::safety::{
-    audit_text, check_app_blocklist, describe_action, evaluate_action_in_context,
+    audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{oneshot, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{oneshot, Mutex, Notify};
 use uuid::Uuid;
 
 pub type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
+
+/// More than this in one answer is the model guessing about screens it has not seen.
+const MAX_ACTIONS_PER_ANSWER: usize = 5;
+const MAX_FAILURES: u32 = 2;
+const MAX_ELEMENTS: usize = 60;
+
+/// What the person writes while a task is running.
+#[derive(Clone, Default)]
+pub struct Steering {
+    waiting: Arc<std::sync::Mutex<Vec<String>>>,
+    notify: Arc<Notify>,
+}
+
+impl Steering {
+    pub fn say(&self, text: String) {
+        self.waiting.lock().unwrap().push(text);
+        self.notify.notify_waiters();
+    }
+
+    pub fn clear(&self) {
+        self.waiting.lock().unwrap().clear();
+    }
+
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.waiting.lock().unwrap())
+    }
+
+    fn is_waiting(&self) -> bool {
+        !self.waiting.lock().unwrap().is_empty()
+    }
+
+    async fn arrived(&self) {
+        let notified = self.notify.notified();
+        if self.is_waiting() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+pub struct AgentRuntime {
+    platform: Arc<dyn PlatformController>,
+    planner: Arc<dyn ModelPlanner>,
+    audit: AuditLogger,
+    kill_switch: KillSwitch,
+    pending_approvals: ApprovalMap,
+    steering: Steering,
+    conversation: Vec<Turn>,
+}
 
 /// Every way out of `run_goal` must emit a final event: the window shows the task as running
 /// until one arrives.
@@ -24,12 +74,38 @@ fn fail(emit: &mut impl FnMut(SessionEvent), err: String) -> String {
     err
 }
 
-pub struct AgentRuntime {
-    pub platform: Arc<dyn PlatformController>,
-    pub planner: Arc<dyn ModelPlanner>,
-    pub audit: AuditLogger,
-    pub kill_switch: KillSwitch,
-    pub pending_approvals: ApprovalMap,
+fn stopped(emit: &mut impl FnMut(SessionEvent), reason: &str) -> String {
+    emit(SessionEvent::Stopped {
+        reason: reason.to_string(),
+    });
+    reason.to_string()
+}
+
+const STOPPED: &str = "Você parou a tarefa.";
+
+/// The screen, already past the privacy check.
+struct Seen {
+    context: ScreenContext,
+    warnings: Vec<String>,
+    picture_withheld: bool,
+    look_ms: u64,
+}
+
+enum Look {
+    Seen(Box<Seen>),
+    Blocked { app: String, reason: String },
+}
+
+/// What came out of one action.
+enum Step {
+    Next,
+    /// The person wrote something: the rest of the answer no longer counts.
+    Replan,
+    End(Result<String, String>),
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    since.elapsed().as_millis() as u64
 }
 
 impl AgentRuntime {
@@ -46,6 +122,99 @@ impl AgentRuntime {
             audit,
             kill_switch,
             pending_approvals,
+            steering: Steering::default(),
+            conversation: Vec::new(),
+        }
+    }
+
+    /// Continues a conversation and listens to what the person writes meanwhile.
+    pub fn in_conversation(mut self, turns: Vec<Turn>, steering: Steering) -> Self {
+        self.conversation = turns;
+        self.steering = steering;
+        self
+    }
+
+    /// Names and controls first, without a picture, to apply the privacy blocklist. When a picture
+    /// is needed, looks again and checks once more: the front app may have changed in between, and
+    /// nothing may reach the model before the second check.
+    async fn look(&self, config: &AppConfig, picture: bool) -> Result<Look, String> {
+        let start = Instant::now();
+        let mut context = self.platform.capture_context(false, MAX_ELEMENTS).await?;
+        let mut blocked = check_app_blocklist(&context, &config.safety);
+        let mut hidden = has_blocked_window_on_screen(&context, &config.safety);
+        if picture && blocked.is_none() && !hidden {
+            context = self.platform.capture_context(true, MAX_ELEMENTS).await?;
+            blocked = check_app_blocklist(&context, &config.safety);
+            hidden = has_blocked_window_on_screen(&context, &config.safety);
+            if hidden {
+                context.screenshot_base64 = None;
+                context.screenshot_mime = None;
+            }
+        }
+        if let Some(reason) = blocked {
+            return Ok(Look::Blocked { app: context.active_app, reason });
+        }
+        let warnings = if config.safety.scan_prompt_injection {
+            scan_for_prompt_injection(&context)
+        } else {
+            Vec::new()
+        };
+        Ok(Look::Seen(Box::new(Seen {
+            context,
+            warnings,
+            picture_withheld: hidden,
+            look_ms: elapsed_ms(start),
+        })))
+    }
+
+    fn blocked_by_privacy(
+        &self,
+        config: &AppConfig,
+        provider: &str,
+        app: &str,
+        reason: String,
+        emit: &mut impl FnMut(SessionEvent),
+    ) -> String {
+        self.audit.record(
+            provider,
+            config.mode,
+            app,
+            &reason,
+            "blocked_privacy",
+            Some("privacy_blocklist".to_string()),
+            None,
+        );
+        emit(SessionEvent::Blocked {
+            reason: reason.clone(),
+        });
+        reason
+    }
+
+    /// Waits for the screen to stop changing after an action, instead of a fixed pause.
+    async fn settle(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext) {
+        if config.safety.action_delay_ms == 0 {
+            return;
+        }
+        let expected = match action {
+            AgentAction::OpenApp { app_name } => Some(app_name.as_str()),
+            AgentAction::OpenUrl { app_name, .. } => Some(app_name.as_deref().unwrap_or_default()),
+            _ => None,
+        };
+        let brings_new_app = expected.is_some_and(|name| !before.active_app.eq_ignore_ascii_case(name));
+        let start = Instant::now();
+        let limit = Duration::from_millis(if expected.is_some() { 2000 } else { 900 });
+        let mut last = None;
+        while start.elapsed() < limit {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return };
+            if brings_new_app && now.active_app == before.active_app {
+                continue;
+            }
+            let shape = (now.active_app, now.window_title, now.elements.len());
+            if last.as_ref() == Some(&shape) {
+                return;
+            }
+            last = Some(shape);
         }
     }
 
@@ -59,341 +228,316 @@ impl AgentRuntime {
         F: FnMut(SessionEvent) + Send,
     {
         self.kill_switch.reset();
-        let session_id = Uuid::new_v4().to_string();
         let provider_name = config
             .providers
             .iter()
             .find(|p| p.id == config.active_provider_id)
             .map(|p| p.name.clone())
             .unwrap_or_else(|| config.active_provider_id.clone());
-
         emit(SessionEvent::Started {
-            session_id,
+            session_id: Uuid::new_v4().to_string(),
             goal: goal.clone(),
             mode: config.mode,
             provider_name: provider_name.clone(),
         });
 
         let mut history: Vec<String> = Vec::new();
-        let max_steps = config.safety.max_steps_per_task.clamp(1, 40);
+        let mut step = 0;
+        let mut failures = 0;
+        let mut wants_picture = config.mode == AgentMode::Guide;
+        let mut plain_request = (config.mode != AgentMode::Guide).then(|| quick_plan(&goal)).flatten();
+        let max_turns = config.safety.max_steps_per_task.max(1);
 
-        for step in 1..=max_steps {
+        for turn in 1..=max_turns {
             if self.kill_switch.is_tripped() {
-                let reason = "Você parou a tarefa.".to_string();
-                emit(SessionEvent::Stopped {
-                    reason: reason.clone(),
-                });
-                return Ok(reason);
+                return Ok(stopped(&mut emit, STOPPED));
             }
-
+            for text in self.steering.take() {
+                history.push(format!("THE PERSON NOW SAYS, and this comes first: {text}"));
+                plain_request = None;
+            }
             if !self.platform.can_see_screen() {
                 let reason = "Ainda não consigo ver a tela. Libere a Gravação de Tela para o OpenDive no macOS e reabra o app.";
                 return Err(fail(&mut emit, reason.to_string()));
             }
 
-            // Look at names and controls first, without a picture, to apply the privacy blocklist.
-            // Then look again with the picture and check once more: the front app may have changed
-            // in between, and nothing may reach the model before the second check.
-            let mut context = match self.platform.capture_context(false, 45).await {
-                Ok(ctx) => ctx,
+            let mut seen = match self.look(&config, wants_picture).await {
+                Ok(Look::Seen(seen)) => seen,
+                Ok(Look::Blocked { app, reason }) => {
+                    return Ok(self.blocked_by_privacy(&config, &provider_name, &app, reason, &mut emit));
+                }
                 Err(err) => return Err(fail(&mut emit, err)),
             };
-            let mut block_reason = check_app_blocklist(&context, &config.safety);
-            if block_reason.is_none() && !has_blocked_window_on_screen(&context, &config.safety) {
-                context = match self.platform.capture_context(true, 45).await {
-                    Ok(ctx) => ctx,
-                    Err(err) => return Err(fail(&mut emit, err)),
-                };
-                block_reason = check_app_blocklist(&context, &config.safety);
-                if has_blocked_window_on_screen(&context, &config.safety) {
-                    context.screenshot_base64 = None;
-                    context.screenshot_mime = None;
-                }
-            }
-            if let Some(block_reason) = block_reason {
-                self.audit.record(
-                    &provider_name,
-                    config.mode,
-                    &context.active_app,
-                    &block_reason,
-                    "blocked_privacy",
-                    Some("privacy_blocklist".to_string()),
-                );
-                emit(SessionEvent::Blocked {
-                    reason: block_reason.clone(),
-                });
-                return Ok(block_reason);
-            }
-            let picture_withheld = has_blocked_window_on_screen(&context, &config.safety);
-            let injection_warnings = if config.safety.scan_prompt_injection {
-                scan_for_prompt_injection(&context)
-            } else {
-                Vec::new()
-            };
-
             emit(SessionEvent::Perceived {
-                step,
-                active_app: context.active_app.clone(),
-                window_title: context.window_title.clone(),
-                elements_count: context.elements.len(),
-                injection_warnings: injection_warnings.clone(),
-                picture_withheld,
+                step: turn,
+                active_app: seen.context.active_app.clone(),
+                window_title: seen.context.window_title.clone(),
+                elements_count: seen.context.elements.len(),
+                injection_warnings: seen.warnings.clone(),
+                picture_withheld: seen.picture_withheld && wants_picture,
             });
 
-            if self.kill_switch.is_tripped() {
-                let reason = "Você parou a tarefa.".to_string();
-                emit(SessionEvent::Stopped {
-                    reason: reason.clone(),
-                });
-                return Ok(reason);
-            }
-
-            let plan_res = tokio::select! {
-                _ = self.kill_switch.cancelled() => {
-                    let reason = "Você parou a tarefa.".to_string();
-                    emit(SessionEvent::Stopped {
-                        reason: reason.clone(),
-                    });
-                    return Ok(reason);
-                }
-                res = self.planner.plan_next_action(&config, &goal, step, &history, &context) => res,
-            };
-
-            let (plan, used_provider) = match plan_res {
-                Ok(res) => res,
-                Err(err) => {
-                    self.audit.record(
-                        &provider_name,
-                        config.mode,
-                        &context.active_app,
-                        &err,
-                        "provider_error",
-                        None,
-                    );
-                    emit(SessionEvent::Error {
-                        message: err.clone(),
-                    });
-                    return Err(err);
-                }
-            };
-
-            let action_summary = describe_action(&plan.action);
-            let audit_summary = audit_text(&plan.action);
-            emit(SessionEvent::Planned {
-                step,
-                thought: plan.thought.clone(),
-                action_summary: action_summary.clone(),
-                action: plan.action.clone(),
-            });
-
-            // Evaluate safety policy before touching the OS
-            let verdict = evaluate_action_in_context(&plan.action, config.mode, &config.safety, &context, !injection_warnings.is_empty());
-            match verdict {
-                SafetyVerdict::Block { reason } => {
-                    self.audit.record(
-                        &used_provider,
-                        config.mode,
-                        &context.active_app,
-                        &audit_summary,
-                        "blocked_safety",
-                        Some(reason.clone()),
-                    );
-                    emit(SessionEvent::Blocked {
-                        reason: reason.clone(),
-                    });
-                    return Ok(reason);
-                }
-                SafetyVerdict::RequireApproval { risk_level, reason } => {
-                    let request_id = Uuid::new_v4().to_string();
-                    let (tx, rx) = oneshot::channel();
-                    self.pending_approvals
-                        .lock()
-                        .await
-                        .insert(request_id.clone(), tx);
-
-                    emit(SessionEvent::ApprovalNeeded {
-                        request: ApprovalRequest {
-                            request_id: request_id.clone(),
-                            reason: reason.clone(),
-                            risk_level,
-                            action_summary: action_summary.clone(),
-                            action: plan.action.clone(),
-                        },
-                    });
-
-                    let approved = rx.await.unwrap_or(false);
-                    if !approved || self.kill_switch.is_tripped() {
-                        let stop_msg = format!("Você não autorizou: {action_summary}");
+            // Ask the model, unless the request is plain enough
+            let thinking = Instant::now();
+            let (plan, used_provider) = if let Some(plan) = plain_request.take() {
+                (plan, "Sem IA".to_string())
+            } else {
+                let (say_tx, mut say_rx) = tokio::sync::mpsc::unbounded_channel();
+                let request = PlanRequest {
+                    goal: &goal,
+                    step: turn,
+                    history: &history,
+                    conversation: &self.conversation,
+                    context: &seen.context,
+                    needs_main_model: failures > 0 || turn > 6,
+                };
+                let planning = self.planner.plan_next_action(&config, request, say_tx);
+                tokio::pin!(planning);
+                let answer = loop {
+                    tokio::select! {
+                        biased;
+                        _ = self.kill_switch.cancelled() => return Ok(stopped(&mut emit, STOPPED)),
+                        _ = self.steering.arrived() => break None,
+                        Some(text) = say_rx.recv() => emit(SessionEvent::Saying { turn, text }),
+                        answer = &mut planning => break Some(answer),
+                    }
+                };
+                match answer {
+                    None => continue,
+                    Some(Ok(answer)) => answer,
+                    Some(Err(err)) => {
                         self.audit.record(
-                            &used_provider,
+                            &provider_name,
                             config.mode,
-                            &context.active_app,
-                            &audit_summary,
-                            "rejected_by_user",
-                            Some(reason),
+                            &seen.context.active_app,
+                            &err,
+                            "provider_error",
+                            None,
+                            None,
                         );
-                        emit(SessionEvent::Stopped {
-                            reason: stop_msg.clone(),
-                        });
-                        return Ok(stop_msg);
+                        return Err(fail(&mut emit, err));
                     }
                 }
-                SafetyVerdict::Allow => {}
+            };
+            let mut think_ms = elapsed_ms(thinking);
+            if !plan.say.is_empty() {
+                emit(SessionEvent::Saying { turn, text: plan.say.clone() });
+                history.push(format!("You said: {}", plan.say));
             }
 
-            // Handle terminal and overlay-specific actions cleanly
-            match &plan.action {
-                AgentAction::Done { summary } => {
-                    self.audit.record(
-                        &used_provider,
-                        config.mode,
-                        &context.active_app,
-                        summary,
-                        "completed",
-                        None,
-                    );
-                    emit(SessionEvent::Completed {
-                        summary: summary.clone(),
-                        steps: step,
-                    });
-                    return Ok(summary.clone());
-                }
-                AgentAction::AskUser { question } => {
-                    self.audit.record(
-                        &used_provider,
-                        config.mode,
-                        &context.active_app,
-                        question,
-                        "awaiting_user_input",
-                        None,
-                    );
-                    emit(SessionEvent::Completed {
-                        summary: question.clone(),
-                        steps: step,
-                    });
-                    return Ok(question.clone());
-                }
-                AgentAction::AnnotateOverlay {
-                    annotations,
-                    message,
-                } => {
-                    emit(SessionEvent::OverlayUpdated {
-                        annotations: annotations.clone(),
-                        message: Some(message.clone()),
-                    });
-                    self.audit.record(
-                        &used_provider,
-                        config.mode,
-                        &context.active_app,
-                        &audit_summary,
-                        "overlay_drawn",
-                        None,
-                    );
-                    emit(SessionEvent::Executed {
-                        step,
-                        action_summary: action_summary.clone(),
-                        output: message.clone(),
-                    });
-                    // In Guide Mode, drawing visual guidance completes the turn so user can follow along
-                    if config.mode == crate::models::AgentMode::Guide {
-                        emit(SessionEvent::Completed {
-                            summary: message.clone(),
-                            steps: step,
-                        });
-                        return Ok(message.clone());
+            wants_picture = config.mode == AgentMode::Guide;
+            let mut interrupted = false;
+            let mut last_action = None;
+            for (i, action) in plan.actions.iter().take(MAX_ACTIONS_PER_ANSWER).enumerate() {
+                if matches!(action, AgentAction::Look) {
+                    if seen.picture_withheld {
+                        history.push("The picture is not available: a protected app is visible. Use the controls or ask the person.".to_string());
                     }
-                    history.push(format!("Step {step}: {action_summary} -> OK"));
+                    wants_picture = true;
+                    interrupted = true;
+                    break;
                 }
-                AgentAction::ClearOverlay => {
-                    emit(SessionEvent::OverlayUpdated {
-                        annotations: Vec::new(),
-                        message: None,
-                    });
-                    emit(SessionEvent::Executed {
-                        step,
-                        action_summary: action_summary.clone(),
-                        output: "Overlay limpo.".to_string(),
-                    });
-                    history.push(format!("Step {step}: Overlay cleared"));
-                }
-                other => {
-                    if self.kill_switch.is_tripped() {
-                        let reason = "Você parou antes de eu agir.".to_string();
-                        emit(SessionEvent::Stopped {
-                            reason: reason.clone(),
-                        });
-                        return Ok(reason);
+                // The screen changed with the previous action. Look again before touching it:
+                // a protected app may be in front now, or another button under the same point.
+                if i > 0 {
+                    if self.steering.is_waiting() {
+                        interrupted = true;
+                        break;
                     }
-                    // Dropping the future also ends the command it was running.
-                    let result = tokio::select! {
-                        _ = self.kill_switch.cancelled() => {
-                            let reason = "Você parou no meio da ação.".to_string();
-                            self.audit.record(
-                                &used_provider,
-                                config.mode,
-                                &context.active_app,
-                                &audit_summary,
-                                "stopped_by_user",
-                                None,
-                            );
-                            emit(SessionEvent::Stopped {
-                                reason: reason.clone(),
-                            });
-                            return Ok(reason);
+                    if let Some(previous) = last_action {
+                        self.settle(&config, previous, &seen.context).await;
+                    }
+                    seen = match self.look(&config, false).await {
+                        Ok(Look::Seen(seen)) => seen,
+                        Ok(Look::Blocked { app, reason }) => {
+                            return Ok(self.blocked_by_privacy(&config, &used_provider, &app, reason, &mut emit));
                         }
-                        res = self.platform.execute_action(other) => res,
+                        Err(err) => return Err(fail(&mut emit, err)),
                     };
-                    let output = match result {
-                        Ok(output) => output,
-                        Err(err) => {
-                            self.audit.record(
-                                &used_provider,
-                                config.mode,
-                                &context.active_app,
-                                &audit_summary,
-                                "action_error",
-                                None,
-                            );
-                            return Err(fail(&mut emit, err));
-                        }
-                    };
-                    let risk_flag = if injection_warnings.is_empty() {
-                        None
-                    } else {
-                        Some("prompt_injection_warning_present".to_string())
-                    };
-                    self.audit.record(
-                        &used_provider,
-                        config.mode,
-                        &context.active_app,
-                        &audit_summary,
-                        "executed",
-                        risk_flag,
-                    );
-                    emit(SessionEvent::Executed {
-                        step,
-                        action_summary: action_summary.clone(),
-                        output: output.clone(),
-                    });
-                    history.push(format!("Step {step}: {action_summary} -> {output}"));
+                    think_ms = 0;
                 }
-            }
-
-            if config.safety.action_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(config.safety.action_delay_ms.min(3000)))
+                step += 1;
+                let timing = StepTiming { look_ms: seen.look_ms, think_ms, act_ms: 0 };
+                let outcome = self
+                    .run_action(&config, &used_provider, &plan.say, action, step, &seen, timing, &mut history, &mut failures, &mut emit)
                     .await;
+                last_action = Some(action);
+                match outcome {
+                    Step::Next => {}
+                    Step::Replan => {
+                        interrupted = true;
+                        break;
+                    }
+                    Step::End(result) => return result,
+                }
+            }
+
+            if interrupted || self.steering.is_waiting() {
+                continue;
+            }
+            // Pointing at the screen, or an answer with nothing to do, ends the turn.
+            if plan.done || plan.actions.is_empty() || config.mode == AgentMode::Guide {
+                self.audit.record(
+                    &used_provider,
+                    config.mode,
+                    &seen.context.active_app,
+                    &plan.say,
+                    "completed",
+                    None,
+                    None,
+                );
+                let summary = if plan.say.is_empty() { "Pronto.".to_string() } else { plan.say };
+                emit(SessionEvent::Completed { summary: summary.clone(), steps: step });
+                return Ok(summary);
+            }
+            if let Some(action) = last_action {
+                self.settle(&config, action, &seen.context).await;
             }
         }
 
-        let msg = format!(
-            "Limite de {} passos atingido com segurança. Você pode continuar dando uma nova instrução.",
-            max_steps
-        );
-        emit(SessionEvent::Completed {
-            summary: msg.clone(),
-            steps: max_steps,
-        });
+        let msg = format!("Parei depois de {max_turns} rodadas para não me perder. Quer que eu continue?");
+        emit(SessionEvent::Completed { summary: msg.clone(), steps: step });
         Ok(msg)
+    }
+
+    /// Checks, asks when needed and runs one action.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_action(
+        &self,
+        config: &AppConfig,
+        provider: &str,
+        say: &str,
+        action: &AgentAction,
+        step: u32,
+        seen: &Seen,
+        mut timing: StepTiming,
+        history: &mut Vec<String>,
+        failures: &mut u32,
+        emit: &mut (impl FnMut(SessionEvent) + Send),
+    ) -> Step {
+        let context = &seen.context;
+        let summary = describe_action(action);
+        let audit_summary = audit_text(action);
+        let record = |outcome: &str, flag: Option<String>, timing: Option<StepTiming>| {
+            self.audit.record(provider, config.mode, &context.active_app, &audit_summary, outcome, flag, timing);
+        };
+        emit(SessionEvent::Planned {
+            step,
+            thought: say.to_string(),
+            action_summary: summary.clone(),
+            action: action.clone(),
+        });
+
+        // Safety policy before touching the Mac
+        match evaluate_action_in_context(action, config.mode, &config.safety, context, !seen.warnings.is_empty()) {
+            SafetyVerdict::Allow => {}
+            SafetyVerdict::Block { reason } => {
+                record("blocked_safety", Some(reason.clone()), None);
+                emit(SessionEvent::Blocked { reason: reason.clone() });
+                return Step::End(Ok(reason));
+            }
+            SafetyVerdict::RequireApproval { risk_level, reason } => {
+                let request_id = Uuid::new_v4().to_string();
+                let (tx, rx) = oneshot::channel();
+                self.pending_approvals.lock().await.insert(request_id.clone(), tx);
+                emit(SessionEvent::ApprovalNeeded {
+                    request: ApprovalRequest {
+                        request_id: request_id.clone(),
+                        reason: reason.clone(),
+                        risk_level,
+                        irreversible: cannot_undo(action),
+                        action_summary: summary.clone(),
+                        action: action.clone(),
+                    },
+                });
+                let approved = tokio::select! {
+                    biased;
+                    _ = self.kill_switch.cancelled() => false,
+                    // Writing something else is a no to this action.
+                    _ = self.steering.arrived() => {
+                        self.pending_approvals.lock().await.remove(&request_id);
+                        record("rejected_by_user", Some(reason), None);
+                        history.push(format!("Not done, the person answered something else instead: {summary}"));
+                        return Step::Replan;
+                    }
+                    answer = rx => answer.unwrap_or(false),
+                };
+                if self.kill_switch.is_tripped() {
+                    record("rejected_by_user", Some(reason), None);
+                    return Step::End(Ok(stopped(emit, STOPPED)));
+                }
+                if !approved {
+                    record("rejected_by_user", Some(reason), None);
+                    return Step::End(Ok(stopped(emit, "Tudo bem, não fiz. Me diga como prefere continuar.")));
+                }
+                // Time spent deciding is the person's, not the app's
+                timing.think_ms = 0;
+            }
+        }
+
+        match action {
+            AgentAction::AskUser { question } => {
+                record("awaiting_user_input", None, None);
+                emit(SessionEvent::Completed { summary: question.clone(), steps: step });
+                return Step::End(Ok(question.clone()));
+            }
+            AgentAction::Done { summary } => {
+                record("completed", None, None);
+                emit(SessionEvent::Completed { summary: summary.clone(), steps: step });
+                return Step::End(Ok(summary.clone()));
+            }
+            AgentAction::AnnotateOverlay { annotations, message } => {
+                emit(SessionEvent::OverlayUpdated {
+                    annotations: annotations.clone(),
+                    message: Some(message.clone()),
+                });
+                record("overlay_drawn", None, Some(timing));
+                emit(SessionEvent::Executed { step, action_summary: summary.clone(), output: message.clone() });
+                history.push(format!("{summary}: ok"));
+                return Step::Next;
+            }
+            AgentAction::ClearOverlay => {
+                emit(SessionEvent::OverlayUpdated { annotations: Vec::new(), message: None });
+                emit(SessionEvent::Executed { step, action_summary: summary, output: "Marcações limpas.".to_string() });
+                history.push("Marks cleared".to_string());
+                return Step::Next;
+            }
+            _ => {}
+        }
+
+        if self.kill_switch.is_tripped() {
+            return Step::End(Ok(stopped(emit, "Você parou antes de eu agir.")));
+        }
+        let acting = Instant::now();
+        // Dropping the future also ends the command it was running.
+        let result = tokio::select! {
+            _ = self.kill_switch.cancelled() => {
+                record("stopped_by_user", None, None);
+                return Step::End(Ok(stopped(emit, "Você parou no meio da ação.")));
+            }
+            result = self.platform.execute_action(action) => result,
+        };
+        timing.act_ms = elapsed_ms(acting);
+        match result {
+            Ok(output) => {
+                let flag = (!seen.warnings.is_empty()).then(|| "prompt_injection_warning_present".to_string());
+                record("executed", flag, Some(timing));
+                emit(SessionEvent::Executed { step, action_summary: summary.clone(), output: output.clone() });
+                history.push(format!("{summary}: {output}"));
+                Step::Next
+            }
+            Err(err) => {
+                record("action_error", None, Some(timing));
+                *failures += 1;
+                // A missing permission does not get better by trying another way.
+                if *failures > MAX_FAILURES || err.contains("Acessibilidade") {
+                    return Step::End(Err(fail(emit, err)));
+                }
+                emit(SessionEvent::Failed { step, message: err.clone() });
+                history.push(format!("{summary}: FAILED, {err}"));
+                Step::Replan
+            }
+        }
     }
 }
 
@@ -401,13 +545,20 @@ impl AgentRuntime {
 mod tests {
     use super::*;
     use crate::macos::sim::SimulatedMacController;
-    use crate::models::{AgentMode, AnnotationShape, ModelPlan, OverlayAnnotation, ScreenContext};
+    use crate::models::{AnnotationShape, ModelPlan, OverlayAnnotation};
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct ScriptedPlanner {
         plans: Vec<ModelPlan>,
         idx: AtomicUsize,
+        /// How many of the first answers never arrive in time.
+        slow_answers: usize,
+        saw: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+
+    fn script(plans: Vec<ModelPlan>) -> ScriptedPlanner {
+        ScriptedPlanner { plans, idx: AtomicUsize::new(0), slow_answers: 0, saw: Default::default() }
     }
 
     #[async_trait]
@@ -415,18 +566,18 @@ mod tests {
         async fn plan_next_action(
             &self,
             _config: &AppConfig,
-            _goal: &str,
-            _step: u32,
-            _history: &[String],
-            _context: &ScreenContext,
+            request: PlanRequest<'_>,
+            _on_say: tokio::sync::mpsc::UnboundedSender<String>,
         ) -> Result<(ModelPlan, String), String> {
             let i = self.idx.fetch_add(1, Ordering::SeqCst);
+            self.saw.lock().unwrap().push(request.history.to_vec());
+            if i < self.slow_answers {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
             let plan = self.plans.get(i).cloned().unwrap_or(ModelPlan {
-                thought: "Finalizado".into(),
-                confidence: 1.0,
-                action: AgentAction::Done {
-                    summary: "Concluído".into(),
-                },
+                say: "Concluído".into(),
+                actions: vec![],
+                done: true,
             });
             Ok((plan, "MockLLM".into()))
         }
@@ -438,10 +589,7 @@ mod tests {
         let sim = Arc::new(SimulatedMacController::new());
         sim.set_active_window("1Password", "Cofre Pessoal");
 
-        let planner = Arc::new(ScriptedPlanner {
-            plans: vec![],
-            idx: AtomicUsize::new(0),
-        });
+        let planner = Arc::new(script(vec![]));
         let runtime = AgentRuntime::new(
             sim.clone(),
             planner,
@@ -462,13 +610,12 @@ mod tests {
     }
 
     fn planner(actions: Vec<AgentAction>) -> Arc<ScriptedPlanner> {
-        Arc::new(ScriptedPlanner {
-            plans: actions
+        Arc::new(script(
+            actions
                 .into_iter()
-                .map(|action| ModelPlan { thought: "Teste".into(), confidence: 1.0, action })
+                .map(|action| ModelPlan { say: "Teste".into(), actions: vec![action], done: false })
                 .collect(),
-            idx: AtomicUsize::new(0),
-        })
+        ))
     }
 
     fn quick_config() -> AppConfig {
@@ -491,7 +638,7 @@ mod tests {
         );
         let mut withheld = false;
         runtime
-            .run_goal(quick_config(), "Oi".into(), |ev| {
+            .run_goal(AppConfig { mode: AgentMode::Guide, ..quick_config() }, "Oi".into(), |ev| {
                 withheld |= matches!(ev, SessionEvent::Perceived { picture_withheld: true, .. });
             })
             .await
@@ -612,27 +759,20 @@ mod tests {
     async fn guide_mode_draws_overlay_without_clicking() {
         let dir = tempfile::tempdir().unwrap();
         let sim = Arc::new(SimulatedMacController::new());
-        let planner = Arc::new(ScriptedPlanner {
-            plans: vec![ModelPlan {
-                thought: "Vou circular o botão Export PNG".into(),
-                confidence: 0.98,
-                action: AgentAction::AnnotateOverlay {
-                    annotations: vec![OverlayAnnotation {
-                        id: "ann-1".into(),
-                        shape: AnnotationShape::Circle,
-                        x: 1210.0,
-                        y: 690.0,
-                        width: Some(184.0),
-                        height: Some(36.0),
-                        label: "Clique em Export PNG".into(),
-                        color: Some("#10b981".into()),
-                        step_number: Some(1),
-                    }],
-                    message: "Destaquei o botão Export PNG na sua tela.".into(),
-                },
+        let planner = planner(vec![AgentAction::AnnotateOverlay {
+            annotations: vec![OverlayAnnotation {
+                id: "ann-1".into(),
+                shape: AnnotationShape::Circle,
+                x: 1210.0,
+                y: 690.0,
+                width: Some(184.0),
+                height: Some(36.0),
+                label: "Clique em Export PNG".into(),
+                color: Some("#10b981".into()),
+                step_number: Some(1),
             }],
-            idx: AtomicUsize::new(0),
-        });
+            message: "Destaquei o botão Export PNG na sua tela.".into(),
+        }]);
 
         let mut cfg = AppConfig::default();
         cfg.mode = AgentMode::Guide;
@@ -666,26 +806,17 @@ mod tests {
         let sim = Arc::new(SimulatedMacController::new());
         let approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
 
-        let planner = Arc::new(ScriptedPlanner {
-            plans: vec![
-                ModelPlan {
-                    thought: "Rodar comando no terminal".into(),
-                    confidence: 0.91,
-                    action: AgentAction::RunShell {
-                        command: "ls ~/Desktop".into(),
-                        summary: "Listar Desktop".into(),
-                    },
-                },
-                ModelPlan {
-                    thought: "Pronto".into(),
-                    confidence: 1.0,
-                    action: AgentAction::Done {
-                        summary: "Listei os arquivos".into(),
-                    },
-                },
-            ],
-            idx: AtomicUsize::new(0),
-        });
+        let planner = Arc::new(script(vec![
+            ModelPlan {
+                say: "Vou listar a Mesa".into(),
+                actions: vec![AgentAction::RunShell {
+                    command: "ls ~/Desktop".into(),
+                    summary: "Listar Desktop".into(),
+                }],
+                done: false,
+            },
+            ModelPlan { say: "Listei os arquivos".into(), actions: vec![], done: true },
+        ]));
 
         let mut cfg = AppConfig::default();
         cfg.mode = AgentMode::Copilot;
@@ -718,5 +849,109 @@ mod tests {
         let summary = task.await.unwrap().unwrap();
         assert_eq!(summary, "Listei os arquivos");
         assert_eq!(sim.executed_actions().len(), 1);
+    }
+
+    fn runtime(sim: Arc<SimulatedMacController>, planner: Arc<ScriptedPlanner>, dir: &std::path::Path) -> AgentRuntime {
+        AgentRuntime::new(
+            sim,
+            planner,
+            AuditLogger::new(dir.join("audit.jsonl")),
+            KillSwitch::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        )
+    }
+
+    fn open(app: &str) -> AgentAction {
+        AgentAction::OpenApp { app_name: app.into() }
+    }
+
+    #[tokio::test]
+    async fn one_answer_can_do_everything_and_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let planner = Arc::new(script(vec![ModelPlan {
+            say: "Abri os dois.".into(),
+            actions: vec![open("Notes"), open("Calendar")],
+            done: true,
+        }]));
+        let end = runtime(sim.clone(), planner.clone(), dir.path())
+            .run_goal(quick_config(), "Prepare meu dia".into(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(end, "Abri os dois.");
+        assert_eq!(sim.executed_actions().len(), 2);
+        assert_eq!(planner.idx.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn plain_requests_do_not_wait_for_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let planner = Arc::new(script(vec![]));
+        runtime(sim.clone(), planner.clone(), dir.path())
+            .run_goal(quick_config(), "Abra o Safari e pesquise a previsão do tempo".into(), |ev| {
+                assert!(!matches!(ev, SessionEvent::ApprovalNeeded { .. }));
+            })
+            .await
+            .unwrap();
+        assert_eq!(planner.idx.load(Ordering::SeqCst), 0);
+        assert!(sim.executed_actions()[0].contains("google.com/search"));
+    }
+
+    /// The first action brings a protected app to the front: the second one must not happen.
+    #[tokio::test]
+    async fn checks_the_blocklist_again_between_actions_of_the_same_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let planner = Arc::new(script(vec![ModelPlan {
+            say: "x".into(),
+            actions: vec![open("1Password"), AgentAction::TypeText { text: "oi".into(), press_enter: false }],
+            done: true,
+        }]));
+        let mut blocked = false;
+        runtime(sim.clone(), planner, dir.path())
+            .run_goal(quick_config(), "x".into(), |ev| blocked |= matches!(ev, SessionEvent::Blocked { .. }))
+            .await
+            .unwrap();
+        assert!(blocked);
+        assert_eq!(sim.executed_actions().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_message_in_the_middle_changes_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let mut plans = script(vec![]);
+        plans.slow_answers = 1;
+        let planner = Arc::new(plans);
+        let steering = Steering::default();
+        let late = steering.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            late.say("no Chrome, não no Safari".into());
+        });
+        let runtime = runtime(sim, planner.clone(), dir.path()).in_conversation(vec![], steering);
+        let run = runtime.run_goal(quick_config(), "Abra o site da loja".into(), |_| {});
+        tokio::time::timeout(Duration::from_secs(2), run).await.expect("não mudou de plano").unwrap();
+        let saw = planner.saw.lock().unwrap();
+        assert!(saw[1][0].contains("no Chrome, não no Safari"));
+    }
+
+    #[tokio::test]
+    async fn writing_during_an_approval_does_not_approve_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let planner = planner(vec![AgentAction::RunShell { command: "rm x".into(), summary: "Listar".into() }]);
+        let steering = Steering::default();
+        let answer = steering.clone();
+        let runtime = runtime(sim.clone(), planner, dir.path()).in_conversation(vec![], steering);
+        let run = runtime.run_goal(quick_config(), "limpe".into(), move |ev| {
+            if let SessionEvent::ApprovalNeeded { request } = ev {
+                assert!(request.irreversible);
+                answer.say("não, só me mostre".into());
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), run).await.unwrap().unwrap();
+        assert!(sim.executed_actions().is_empty());
     }
 }

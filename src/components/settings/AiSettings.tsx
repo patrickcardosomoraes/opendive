@@ -74,8 +74,8 @@ export function AiSettings({ config, clis, onRefreshClis, onSave, onSaveKey }: A
         </SettingRow>
         <Switch
           id="smart-routing"
-          title="Usar o modelo rápido nos passos simples"
-          detail="Responde antes e gasta menos da sua cota."
+          title="Usar o modelo rápido"
+          detail="Responde antes e gasta menos da sua cota. Se um passo falhar, o principal assume."
           checked={config.smartRoutingEnabled}
           onChange={(v) => onSave({ ...config, smartRoutingEnabled: v })}
         />

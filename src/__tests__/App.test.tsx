@@ -3,12 +3,43 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import * as bridge from '../lib/tauriBridge';
-import type { SessionEvent } from '../types/opendive';
+import type { AgentAction, ApprovalRequest, SessionEvent } from '../types/opendive';
 
 const send = async (text: string) => {
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('O que você quer fazer'), `${text}{Enter}`);
   return user;
+};
+
+type Started = Extract<SessionEvent, { kind: 'started' }>;
+const started = (goal: string): Started => ({
+  kind: 'started',
+  session_id: 's',
+  goal,
+  mode: 'copilot',
+  provider_name: 'Claude',
+});
+
+const ask = (action: AgentAction, extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+  requestId: 'r',
+  reason: '',
+  riskLevel: 'low',
+  irreversible: false,
+  actionSummary: '',
+  action,
+  ...extra,
+});
+
+/** Abre o app com os eventos do motor nas mãos do teste. */
+const openWithEvents = async () => {
+  let handler: (ev: SessionEvent) => void = () => {};
+  vi.spyOn(bridge, 'subscribeSessionEvents').mockImplementation(async (h) => {
+    handler = h;
+    return () => {};
+  });
+  render(<App />);
+  await screen.findByLabelText('O que você quer fazer');
+  return { emit: (ev: SessionEvent) => handler(ev) };
 };
 
 beforeEach(() => {
@@ -29,63 +60,86 @@ describe('barra', () => {
   it('mostra na tela sem clicar e deixa limpar as marcações', async () => {
     render(<App />);
     const user = await send('Me mostre onde exportar');
-    expect(await screen.findByRole('heading', { name: 'Pronto' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Limpar marcações da tela' }));
+    await user.click(await screen.findByRole('button', { name: 'Limpar marcações da tela' }));
     expect(screen.queryByRole('button', { name: /Limpar marcações/ })).not.toBeInTheDocument();
   });
 
   it('explica o bloqueio e leva ao que está protegido', async () => {
     render(<App />);
     const user = await send('Copie minha senha do 1Password');
-    expect(await screen.findByRole('heading', { name: 'Não olhei esta tela' })).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Não olhei por privacidade');
     await user.click(screen.getByRole('button', { name: 'Ver o que está protegido' }));
     expect(await screen.findByRole('heading', { name: 'Proteção' })).toBeInTheDocument();
   });
 
-  it('para antes do Terminal, mostra o comando exato e só segue com o sim', async () => {
+  it('pede autorização com calma e guarda o código em Ver detalhes', async () => {
     render(<App />);
-    const user = await send('Limpar a Mesa pelo Terminal');
-    const dialog = await screen.findByRole('alertdialog', { name: /comando no Terminal/ });
-    expect(within(dialog).getByText(/find ~\/Desktop/)).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Não, pare aqui' })).toHaveFocus();
-
-    const allow = within(dialog).getByRole('button', { name: 'Pode fazer' });
-    expect(allow).toBeDisabled();
-    await vi.waitFor(() => expect(allow).toBeEnabled());
-    await user.click(allow);
-    expect(await screen.findByRole('heading', { name: 'Pronto' })).toBeInTheDocument();
+    const user = await send('Veja o espaço da Mesa');
+    const card = await screen.findByRole('alertdialog', { name: 'Rodar um comando no Terminal?' });
+    expect(within(card).queryByText('du -sh ~/Desktop')).not.toBeInTheDocument();
+    expect(within(card).queryByText(/desfazer/)).not.toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: 'Ver detalhes' }));
+    expect(within(card).getByText('du -sh ~/Desktop')).toBeInTheDocument();
   });
 
-  it('Esc recusa a ação', async () => {
+  it('com risco real, o comando inteiro já aparece e o sim demora a valer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const resolve = vi.spyOn(bridge, 'resolveApproval');
+      const { emit } = await openWithEvents();
+      const action = { type: 'run_shell', command: 'rm ~/Desktop/a.png', summary: 'Limpar' } as const;
+      act(() => {
+        emit(started('Limpar'));
+        emit({ kind: 'approval_needed', request: ask(action, { riskLevel: 'high', irreversible: true }) });
+      });
+      const card = screen.getByRole('alertdialog');
+      expect(within(card).getByText('rm ~/Desktop/a.png')).toBeInTheDocument();
+      expect(within(card).getByText('Pode não dar para desfazer.')).toBeInTheDocument();
+      expect(within(card).getByRole('button', { name: 'Agora não' })).toHaveFocus();
+      const allow = within(card).getByRole('button', { name: 'Rodar' });
+      expect(allow).toBeDisabled();
+      act(() => vi.advanceTimersByTime(500));
+      expect(allow).toBeEnabled();
+      act(() => allow.click());
+      expect(resolve).toHaveBeenCalledWith('r', true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Esc recusa a ação e a conversa continua', async () => {
     render(<App />);
-    const user = await send('Limpar a Mesa pelo Terminal');
+    const user = await send('Veja o espaço da Mesa');
     await screen.findByRole('alertdialog');
     await user.keyboard('{Escape}');
-    expect(await screen.findByRole('heading', { name: 'Parei' })).toBeInTheDocument();
+    expect(await screen.findByText(/Tudo bem, não fiz/)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('O que a gente vai fazer?')).toBeEnabled();
+  });
+
+  it('o que se escreve durante a tarefa corrige a tarefa', async () => {
+    const { emit } = await openWithEvents();
+    const steer = vi.spyOn(bridge, 'steerAgent').mockResolvedValueOnce(true);
+    const start = vi.spyOn(bridge, 'startAgentTask').mockResolvedValue();
+    act(() => emit(started('Pesquise o tempo')));
+    const user = userEvent.setup();
+    const field = screen.getByLabelText('Corrigir ou completar');
+    await user.type(field, 'Em Guarulhos{Enter}');
+    expect(steer).toHaveBeenCalledWith('Em Guarulhos');
+    expect(start).not.toHaveBeenCalled();
+    expect(screen.getByText('Em Guarulhos')).toBeInTheDocument();
+
+    // A tarefa acabou antes de a mensagem chegar: ela vira o próximo pedido.
+    steer.mockResolvedValueOnce(false);
+    await user.type(field, 'E amanhã{Enter}');
+    await vi.waitFor(() => expect(start).toHaveBeenCalledWith('E amanhã'));
   });
 
   it('mostra qual agente pediu a ação', async () => {
-    let emit: (ev: SessionEvent) => void = () => {};
-    vi.spyOn(bridge, 'subscribeSessionEvents').mockImplementation(async (handler) => {
-      emit = handler;
-      return () => {};
-    });
-    render(<App />);
-    await screen.findByLabelText('O que você quer fazer');
+    const { emit } = await openWithEvents();
     const action = { type: 'run_shell', command: 'ls', summary: 'Listar' } as const;
     act(() => {
-      emit({
-        kind: 'started',
-        session_id: 's',
-        goal: 'Listar arquivos',
-        mode: 'copilot',
-        provider_name: 'Claude',
-        requested_by: 'Claude Code',
-      });
-      emit({
-        kind: 'approval_needed',
-        request: { requestId: 'r', reason: '', riskLevel: 'medium', actionSummary: '', action },
-      });
+      emit({ ...started('Listar arquivos'), requested_by: 'Claude Code' });
+      emit({ kind: 'approval_needed', request: ask(action) });
     });
     expect(screen.getByText('Pedido do Claude Code')).toBeInTheDocument();
   });
@@ -96,6 +150,15 @@ describe('barra', () => {
     await send('Oi');
     expect(await screen.findByRole('alert')).toHaveTextContent('Chave de API não configurada');
     expect(screen.getByRole('button', { name: 'Configurar a IA' })).toBeInTheDocument();
+  });
+
+  it('começa outra conversa do zero', async () => {
+    const forget = vi.spyOn(bridge, 'newConversation');
+    render(<App />);
+    const user = await send('Me mostre onde exportar');
+    await user.click(await screen.findByRole('button', { name: 'Nova conversa' }));
+    expect(forget).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('log')).not.toBeInTheDocument();
   });
 
   it('diz o que falta antes da primeira tarefa', async () => {

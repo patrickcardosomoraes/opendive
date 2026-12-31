@@ -19,6 +19,13 @@ const OUTCOMES: Record<string, { label: string; tone: 'ok' | 'stop' }> = {
   action_error: { label: 'Falhou', tone: 'stop' },
 };
 
+/** Quanto a ação levou, da leitura da tela ao fim. */
+function seconds({ timing }: AuditEntry): string {
+  if (!timing) return '';
+  const total = (timing.lookMs + timing.thinkMs + timing.actMs) / 1000;
+  return ` · ${total.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+}
+
 function dayLabel(date: Date): string {
   const today = new Date();
   const yesterday = new Date(today);
@@ -58,7 +65,10 @@ export function HistorySettings({ entries, onClear }: HistorySettingsProps) {
                   </time>
                   <span>
                     {entry.summary}
-                    <small>{entry.activeApp}</small>
+                    <small>
+                      {entry.activeApp}
+                      {seconds(entry)}
+                    </small>
                   </span>
                   <span className="state" data-ready={outcome.tone === 'ok'}>
                     {outcome.label}

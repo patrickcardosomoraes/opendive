@@ -130,6 +130,9 @@ pub fn build_cli_args(kind: ProviderKind, model: &str, full_prompt: &str) -> Vec
             "read-only".to_string(),
             "--ephemeral".to_string(),
             "--ignore-user-config".to_string(),
+            // Choosing the next click needs no long reflection.
+            "-c".to_string(),
+            "model_reasoning_effort=\"low\"".to_string(),
             full_prompt.to_string(),
         ],
         ProviderKind::GeminiCli => vec![
@@ -145,10 +148,14 @@ pub fn build_cli_args(kind: ProviderKind, model: &str, full_prompt: &str) -> Vec
 /// Private folder for one CLI call, removed on drop. An emergency stop drops the call halfway,
 /// and the screenshot must not stay behind. It is also the working folder: opened from the Dock,
 /// the app runs in "/", which would let the CLI read the whole disk.
-struct CallDir(PathBuf);
+pub(super) struct CallDir(PathBuf);
 
 impl CallDir {
-    fn create() -> Result<Self, String> {
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    pub(super) fn create() -> Result<Self, String> {
         let path = std::env::temp_dir().join(format!("opendive-cli-{}", uuid::Uuid::new_v4()));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]

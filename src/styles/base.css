@@ -1,8 +1,8 @@
 /*
  * OpenDive
  * Duas cores carregam significado e não são usadas para mais nada:
- *   azul     o OpenDive está agindo
- *   amarelo  é a vez da pessoa
+ *   azul      o OpenDive está agindo, ou vai agir se a pessoa disser sim
+ *   vermelho  parar, falha ou algo que pode não ter volta
  */
 
 :root {
@@ -26,6 +26,7 @@
   --red-wash: light-dark(rgb(191 36 21 / 0.09), rgb(255 110 90 / 0.16));
 
   --frame: 24px;
+  --bar-width: 500px;
   --radius: 22px;
 
   color-scheme: light dark;
@@ -108,8 +109,17 @@ svg {
   white-space: nowrap;
 }
 
+/* Preso à base: enquanto a janela cresce, o campo de texto não sai do lugar. */
 .stage {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 100vh;
+  max-height: 100vh;
   padding: var(--frame);
+}
+.stage > * {
+  flex-shrink: 0;
 }
 
 /* Botões */

@@ -19,12 +19,13 @@ function Icon({ children, size = 18 }: { children: ReactNode; size?: number }) {
 }
 
 /** Marca do OpenDive: o traço de um mergulho, com descida, ponto mais fundo e parada na subida. */
-export function Mark({ size = 30 }: { size?: number }) {
+export function Mark({ size = 30, live = false }: { size?: number; live?: boolean }) {
   return (
-    <svg aria-hidden="true" className="mark" width={size} height={size} viewBox="0 0 32 32">
+    <svg aria-hidden="true" className="mark" data-live={live} width={size} height={size} viewBox="0 0 32 32">
       <rect className="mark-bg" width="32" height="32" rx="9" />
       <path
         className="mark-line"
+        pathLength={1}
         d="M5 10h4.2l4.6 12.4L19 15h3.6L26 10"
         fill="none"
         strokeWidth="2.6"
@@ -75,9 +76,24 @@ export const IconHide = () => (
     <path d="M6 9.5l6 6 6-6" />
   </Icon>
 );
-export const IconClose = () => (
-  <Icon>
+export const IconClose = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
     <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+  </Icon>
+);
+export const IconNew = () => (
+  <Icon>
+    <path d="M12 5v14M5 12h14" />
+  </Icon>
+);
+export const IconStop = () => (
+  <Icon>
+    <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
+  </Icon>
+);
+export const IconAlert = () => (
+  <Icon size={15}>
+    <path d="M12 4.5l8.5 14.5h-17zM12 10.5v3.8M12 16.6v.1" />
   </Icon>
 );
 export const IconBack = () => (

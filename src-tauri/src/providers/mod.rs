@@ -1,15 +1,19 @@
 pub mod api_anthropic;
 pub mod api_gemini;
 pub mod api_openai;
+pub mod claude_session;
 pub mod cli_bridges;
 pub mod prompt;
 
 use crate::config::ConfigStore;
 use crate::models::{
-    AgentMode, AppConfig, AuthMethod, ModelPlan, ProviderKind, ProviderProfile, ScreenContext,
+    AppConfig, AuthMethod, ModelPlan, ProviderKind, ProviderProfile, ScreenContext, Turn,
 };
+use claude_session::{ClaudePool, ClaudeSession};
 use async_trait::async_trait;
 use reqwest::Client;
+use std::collections::HashMap;
+use tokio::sync::{mpsc::UnboundedSender, Mutex};
 
 /// What the person reads when the AI can't be reached. The technical reason goes to the log only.
 pub(crate) fn connection_error(name: &str, err: &reqwest::Error) -> String {
@@ -38,52 +42,119 @@ pub(crate) fn refusal(name: &str, status: u16, reason: Option<&str>) -> String {
     }
 }
 
+/// Everything the model needs for one answer.
+pub struct PlanRequest<'a> {
+    pub goal: &'a str,
+    pub step: u32,
+    pub history: &'a [String],
+    pub conversation: &'a [Turn],
+    pub context: &'a ScreenContext,
+    /// The fast model already failed in this task.
+    pub needs_main_model: bool,
+}
+
 #[async_trait]
 pub trait ModelPlanner: Send + Sync {
+    /// Sends the growing sentence to `on_say` when the provider can stream.
     async fn plan_next_action(
         &self,
         config: &AppConfig,
-        goal: &str,
-        step: u32,
-        history: &[String],
-        context: &ScreenContext,
+        request: PlanRequest<'_>,
+        on_say: UnboundedSender<String>,
     ) -> Result<(ModelPlan, String), String>;
 }
 
+/// One per task: the open Claude process carries what was already said in it.
 pub struct MultiLlmRouter {
     client: Client,
     config_store: ConfigStore,
+    claude: ClaudePool,
+    sessions: Mutex<HashMap<String, ClaudeSession>>,
+}
+
+fn pick_model<'a>(config: &AppConfig, profile: &'a ProviderProfile, needs_main_model: bool) -> &'a str {
+    // Pointing at the right place asks for the better eyes of the main model.
+    let fast = config.smart_routing_enabled
+        && !needs_main_model
+        && config.mode != crate::models::AgentMode::Guide;
+    match profile.fast_model.as_deref() {
+        Some(model) if fast => model,
+        _ => &profile.model,
+    }
+}
+
+/// Opens the chosen AI ahead of time, while the person is still typing.
+pub fn prepare(pool: &ClaudePool, config: &AppConfig) {
+    let profile = config
+        .providers
+        .iter()
+        .find(|p| p.id == config.active_provider_id && p.kind == ProviderKind::ClaudeCodeCli);
+    let Some(profile) = profile else { return };
+    if let Some(bin) = cli_bridges::resolve_binary(profile.cli_binary.as_deref().unwrap_or("claude")) {
+        let system = prompt::build_system_prompt(config.mode, config.safety.prefer_hybrid_tools);
+        pool.prepare(&bin, pick_model(config, profile, false), &system);
+    }
 }
 
 impl MultiLlmRouter {
-    pub fn new(config_store: ConfigStore) -> Self {
+    pub fn new(config_store: ConfigStore, claude: ClaudePool) -> Self {
         Self {
             client: Client::new(),
             config_store,
+            claude,
+            sessions: Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn ask_claude(
+        &self,
+        profile: &ProviderProfile,
+        model: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+        context: &ScreenContext,
+        on_say: &UnboundedSender<String>,
+    ) -> Result<ModelPlan, String> {
+        let bin = cli_bridges::resolve_binary(profile.cli_binary.as_deref().unwrap_or("claude"))
+            .ok_or("Não encontrei o programa claude neste Mac. Instale e faça o login em Ajustes, IA.")?;
+        // Out of the map while it works: an interrupted answer must not be read by the next question.
+        let open = self.sessions.lock().await.remove(model);
+        let mut session = match open {
+            Some(session) => session,
+            None => self.claude.take(&bin, model, system_prompt)?,
+        };
+        let picture = context
+            .screenshot_mime
+            .as_deref()
+            .zip(context.screenshot_base64.as_deref());
+        let answer = session.ask(user_prompt, picture, on_say).await?;
+        self.sessions.lock().await.insert(model.to_string(), session);
+        prompt::parse_model_plan(&answer)
     }
 
     async fn invoke_profile(
         &self,
+        config: &AppConfig,
         profile: &ProviderProfile,
-        mode: AgentMode,
-        prefer_hybrid: bool,
-        use_fast_model: bool,
-        goal: &str,
-        step: u32,
-        history: &[String],
-        context: &ScreenContext,
+        request: &PlanRequest<'_>,
+        on_say: &UnboundedSender<String>,
     ) -> Result<ModelPlan, String> {
-        let model = if use_fast_model {
-            profile.fast_model.as_deref().unwrap_or(&profile.model)
-        } else {
-            &profile.model
-        };
+        let model = pick_model(config, profile, request.needs_main_model);
+        let context = request.context;
+        let system_prompt = prompt::build_system_prompt(config.mode, config.safety.prefer_hybrid_tools);
+        let user_prompt = prompt::build_user_prompt(
+            request.goal,
+            request.step,
+            request.history,
+            request.conversation,
+            context,
+        );
 
-        let system_prompt = prompt::build_system_prompt(mode, prefer_hybrid);
-        let user_prompt = prompt::build_user_prompt(goal, step, history, context, None);
-
-        match profile.auth_method {
+        let plan = match profile.auth_method {
+            AuthMethod::SubscriptionCli if profile.kind == ProviderKind::ClaudeCodeCli => {
+                self.ask_claude(profile, model, &system_prompt, &user_prompt, context, on_say)
+                    .await
+            }
             AuthMethod::SubscriptionCli => {
                 cli_bridges::call_subscription_cli(
                     profile,
@@ -157,7 +228,8 @@ impl MultiLlmRouter {
                     _ => Err("Tipo de provedor API inválido.".to_string()),
                 }
             }
-        }
+        }?;
+        Ok(prompt::to_screen(plan, context))
     }
 }
 
@@ -166,59 +238,28 @@ impl ModelPlanner for MultiLlmRouter {
     async fn plan_next_action(
         &self,
         config: &AppConfig,
-        goal: &str,
-        step: u32,
-        history: &[String],
-        context: &ScreenContext,
+        request: PlanRequest<'_>,
+        on_say: UnboundedSender<String>,
     ) -> Result<(ModelPlan, String), String> {
-        let primary = config
-            .providers
-            .iter()
-            .find(|p| p.id == config.active_provider_id)
-            .ok_or_else(|| "Provedor ativo não encontrado.".to_string())?;
+        let find = |id: &str| config.providers.iter().find(|p| p.id == id);
+        let primary = find(&config.active_provider_id)
+            .ok_or_else(|| "Escolha uma IA em Ajustes, IA.".to_string())?;
 
-        // Smart routing: use fast model on straightforward continuation steps when enabled
-        let use_fast = config.smart_routing_enabled && step > 1 && context.elements.len() <= 35;
-
-        match self
-            .invoke_profile(
-                primary,
-                config.mode,
-                config.safety.prefer_hybrid_tools,
-                use_fast,
-                goal,
-                step,
-                history,
-                context,
-            )
-            .await
-        {
-            Ok(plan) => Ok((plan, primary.name.clone())),
-            Err(primary_err) => {
-                if let Some(ref fb_id) = config.fallback_provider_id {
-                    if fb_id != &primary.id {
-                        if let Some(fb) = config.providers.iter().find(|p| &p.id == fb_id) {
-                            if let Ok(plan) = self
-                                .invoke_profile(
-                                    fb,
-                                    config.mode,
-                                    config.safety.prefer_hybrid_tools,
-                                    false,
-                                    goal,
-                                    step,
-                                    history,
-                                    context,
-                                )
-                                .await
-                            {
-                                return Ok((plan, format!("{} (fallback)", fb.name)));
-                            }
-                        }
-                    }
-                }
-                Err(primary_err)
+        let first_error = match self.invoke_profile(config, primary, &request, &on_say).await {
+            Ok(plan) => return Ok((plan, primary.name.clone())),
+            Err(err) => err,
+        };
+        let backup = config
+            .fallback_provider_id
+            .as_deref()
+            .filter(|id| *id != primary.id)
+            .and_then(find);
+        if let Some(backup) = backup {
+            if let Ok(plan) = self.invoke_profile(config, backup, &request, &on_say).await {
+                return Ok((plan, format!("{} (reserva)", backup.name)));
             }
         }
+        Err(first_error)
     }
 }
 

@@ -383,6 +383,14 @@ pub enum AgentAction {
     OpenApp {
         app_name: String,
     },
+    /// Opens a web page. Checked piece by piece, so it does not need the freedom of a script.
+    OpenUrl {
+        url: String,
+        #[serde(default)]
+        app_name: Option<String>,
+    },
+    /// The names of the controls were not enough: send the picture of the screen next time.
+    Look,
     #[serde(rename = "run_applescript", alias = "run_apple_script")]
     RunAppleScript {
         script: String,
@@ -422,12 +430,20 @@ fn default_clicks() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// One answer from the model: a sentence for the person and what to do now, in order.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ModelPlan {
-    pub thought: String,
-    pub confidence: f32,
-    pub action: AgentAction,
+    pub say: String,
+    pub actions: Vec<AgentAction>,
+    /// Nothing is left to do after these actions, so there is no need to ask the model again.
+    pub done: bool,
+}
+
+/// One line of the conversation, kept while the app is open so the next request has context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub from_user: bool,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,6 +452,8 @@ pub struct ApprovalRequest {
     pub request_id: String,
     pub reason: String,
     pub risk_level: String,
+    /// Decided from the action itself, never from what the model says about it.
+    pub irreversible: bool,
     pub action_summary: String,
     pub action: AgentAction,
 }
@@ -451,6 +469,19 @@ pub struct AuditEntry {
     pub summary: String,
     pub outcome: String,
     pub risk_flag: Option<String>,
+    /// How long the step took, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<StepTiming>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepTiming {
+    /// Reading the screen, with or without a picture.
+    pub look_ms: u64,
+    /// Waiting for the model. Zero when no model was needed.
+    pub think_ms: u64,
+    pub act_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,6 +502,11 @@ pub enum SessionEvent {
         /// No screenshot was taken because a blocked app is visible on screen.
         picture_withheld: bool,
     },
+    /// The model's sentence, sent again each time it grows.
+    Saying {
+        turn: u32,
+        text: String,
+    },
     Planned {
         step: u32,
         thought: String,
@@ -484,6 +520,11 @@ pub enum SessionEvent {
         step: u32,
         action_summary: String,
         output: String,
+    },
+    /// The action did not work and another way will be tried.
+    Failed {
+        step: u32,
+        message: String,
     },
     OverlayUpdated {
         annotations: Vec<OverlayAnnotation>,

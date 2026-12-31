@@ -1,178 +1,199 @@
-import type { AgentAction, AgentMode, ApprovalRequest, SessionEvent } from '../types/opendive';
+import type { AgentAction, ApprovalRequest, SessionEvent } from '../types/opendive';
 
-export type SessionStatus =
-  | 'idle'
-  | 'running'
-  | 'approval'
-  | 'question'
-  | 'done'
-  | 'stopped'
-  | 'blocked'
-  | 'error';
+export type SessionStatus = 'idle' | 'running' | 'approval' | 'question' | 'done' | 'stopped' | 'blocked' | 'error';
 
-export interface SessionStep {
+export interface StepItem {
+  kind: 'step';
+  id: string;
   number: number;
   action: AgentAction;
-  state: 'doing' | 'done' | 'stopped';
+  state: 'doing' | 'done' | 'stopped' | 'failed';
   output: string | null;
 }
 
-export interface SessionView {
+export type ChatItem =
+  | { kind: 'person'; id: string; text: string; from: string | null }
+  | { kind: 'say'; id: string; text: string }
+  | { kind: 'problem'; id: string; status: 'blocked' | 'error'; text: string }
+  | { kind: 'notice'; id: string; text: string }
+  | StepItem;
+
+export interface Conversation {
   status: SessionStatus;
-  goal: string;
-  mode: AgentMode;
-  providerName: string;
+  items: ChatItem[];
+  /** Conta as tarefas da conversa: separa as falas e os passos de uma e de outra. */
+  task: number;
   /** Agente externo que pediu a tarefa (etapa do MCP). Vazio quando o pedido é da própria pessoa. */
   requestedBy: string | null;
   activeApp: string | null;
-  thought: string | null;
-  steps: SessionStep[];
-  warnings: string[];
-  pictureWithheld: boolean;
   approval: ApprovalRequest | null;
-  message: string | null;
   lastAction: AgentAction | null;
 }
 
-export const EMPTY_SESSION: SessionView = {
+export const EMPTY_CONVERSATION: Conversation = {
   status: 'idle',
-  goal: '',
-  mode: 'copilot',
-  providerName: '',
+  items: [],
+  task: 0,
   requestedBy: null,
   activeApp: null,
-  thought: null,
-  steps: [],
-  warnings: [],
-  pictureWithheld: false,
   approval: null,
-  message: null,
   lastAction: null,
 };
 
-export type SessionInput =
+export type ConversationInput =
   | SessionEvent
+  | { kind: 'person_said'; text: string }
   | { kind: 'approval_answered' }
-  | { kind: 'start_failed'; goal: string; message: string }
-  | { kind: 'dismissed' };
+  | { kind: 'start_failed'; message: string }
+  | { kind: 'cleared' };
 
 export function isActive(status: SessionStatus): boolean {
   return status === 'running' || status === 'approval';
 }
 
-function closeSteps(steps: SessionStep[]): SessionStep[] {
-  return steps.map((s) => (s.state === 'doing' ? { ...s, state: 'stopped' } : s));
+const SUSPICIOUS =
+  'Há um texto suspeito nesta tela tentando dar ordens à IA. A partir daqui, pergunto antes de cada ação.';
+const WITHHELD =
+  'Há um app protegido visível. Sigo sem ver a imagem da tela, só pelos nomes dos botões.';
+
+/** Acrescenta uma linha, ou troca a que já tem o mesmo id. */
+function put(items: ChatItem[], item: ChatItem): ChatItem[] {
+  const at = items.findIndex((i) => i.id === item.id);
+  return at < 0 ? [...items, item] : items.with(at, item);
+}
+
+function endSteps(items: ChatItem[], state: StepItem['state']): ChatItem[] {
+  return items.map((i) => (i.kind === 'step' && i.state === 'doing' ? { ...i, state } : i));
+}
+
+function lastSaid(items: ChatItem[]): string | null {
+  const last = items.at(-1);
+  return last?.kind === 'say' ? last.text : null;
 }
 
 /**
- * Traduz o fluxo de eventos do motor em uma única visão da tarefa.
+ * Transforma os eventos do motor em uma conversa.
  * Depois de um evento final, tudo é ignorado até a próxima tarefa: o motor pode
  * mandar "stopped" duas vezes ou terminar um passo que já estava em curso.
  */
-export function sessionReducer(state: SessionView, ev: SessionInput): SessionView {
-  if (ev.kind === 'dismissed') return isActive(state.status) ? state : EMPTY_SESSION;
+export function conversationReducer(state: Conversation, ev: ConversationInput): Conversation {
+  if (ev.kind === 'cleared') return isActive(state.status) ? state : EMPTY_CONVERSATION;
+
+  const newId = `${state.task}-${state.items.length}`;
+
+  // Aparece na hora, antes de o motor confirmar.
+  if (ev.kind === 'person_said') {
+    const item: ChatItem = { kind: 'person', id: `${newId}-p`, text: ev.text, from: null };
+    return { ...state, items: [...state.items, item] };
+  }
 
   if (ev.kind === 'start_failed') {
-    return { ...EMPTY_SESSION, status: 'error', goal: ev.goal, message: ev.message };
+    const item: ChatItem = { kind: 'problem', id: newId, status: 'error', text: ev.message };
+    return { ...state, status: 'error', items: [...state.items, item] };
   }
 
   if (ev.kind === 'started') {
+    const from = ev.requested_by ?? null;
+    const shown = state.items.findLast((i) => i.kind === 'person')?.text === ev.goal;
     return {
-      ...EMPTY_SESSION,
+      ...state,
       status: 'running',
-      goal: ev.goal.split('\n')[0],
-      mode: ev.mode,
-      providerName: ev.provider_name,
-      requestedBy: ev.requested_by ?? null,
+      task: state.task + 1,
+      requestedBy: from,
+      activeApp: null,
+      approval: null,
+      lastAction: null,
+      items: shown ? state.items : [...state.items, { kind: 'person', id: `${newId}-p`, text: ev.goal, from }],
     };
   }
 
   if (!isActive(state.status)) return state;
 
   switch (ev.kind) {
-    case 'perceived':
+    case 'perceived': {
+      let items = state.items;
+      if (ev.injection_warnings.length > 0) {
+        items = put(items, { kind: 'notice', id: `${state.task}-suspicious`, text: SUSPICIOUS });
+      }
+      if (ev.picture_withheld) {
+        items = put(items, { kind: 'notice', id: `${state.task}-withheld`, text: WITHHELD });
+      }
+      return { ...state, items, activeApp: ev.active_app };
+    }
+    case 'saying':
       return {
         ...state,
-        activeApp: ev.active_app,
-        pictureWithheld: ev.picture_withheld ?? false,
-        warnings: [...new Set([...state.warnings, ...ev.injection_warnings])],
+        items: put(state.items, { kind: 'say', id: `${state.task}-say-${ev.turn}`, text: ev.text }),
       };
     case 'planned': {
-      const isFinal = ev.action.type === 'done' || ev.action.type === 'ask_user';
-      return {
-        ...state,
-        thought: ev.thought,
-        lastAction: ev.action,
-        steps: isFinal
-          ? state.steps
-          : [...state.steps, { number: ev.step, action: ev.action, state: 'doing', output: null }],
+      const next = { ...state, lastAction: ev.action };
+      if (['done', 'ask_user', 'look'].includes(ev.action.type)) return next;
+      const step: StepItem = {
+        kind: 'step',
+        id: `${state.task}-step-${ev.step}`,
+        number: ev.step,
+        action: ev.action,
+        state: 'doing',
+        output: null,
       };
+      return { ...next, items: put(state.items, step) };
     }
     case 'approval_needed':
       return { ...state, status: 'approval', approval: ev.request };
     case 'approval_answered':
       return { ...state, status: 'running', approval: null };
     case 'executed':
+    case 'failed': {
+      const id = `${state.task}-step-${ev.step}`;
       return {
         ...state,
         status: 'running',
         approval: null,
-        steps: state.steps.map((s) =>
-          s.number === ev.step ? { ...s, state: 'done', output: ev.output } : s
+        items: state.items.map((i) =>
+          i.kind === 'step' && i.id === id
+            ? ev.kind === 'executed'
+              ? { ...i, state: 'done', output: ev.output }
+              : { ...i, state: 'failed', output: ev.message }
+            : i
         ),
       };
-    case 'completed':
+    }
+    case 'completed': {
+      const items = endSteps(state.items, 'done');
       return {
         ...state,
         // O motor encerra a rodada quando a IA pergunta algo; para a pessoa, ainda falta responder.
-        status: state.lastAction?.type === 'ask_user' ? 'question' : 'done',
+        status:
+          state.lastAction?.type === 'ask_user' || ev.summary.trimEnd().endsWith('?')
+            ? 'question'
+            : 'done',
         approval: null,
-        message: ev.summary,
-        steps: state.steps.map((s) => (s.state === 'doing' ? { ...s, state: 'done' } : s)),
+        items:
+          lastSaid(items) === ev.summary ? items : [...items, { kind: 'say', id: newId, text: ev.summary }],
       };
+    }
     case 'stopped':
+      return {
+        ...state,
+        status: 'stopped',
+        approval: null,
+        items: [...endSteps(state.items, 'stopped'), { kind: 'say', id: newId, text: ev.reason }],
+      };
     case 'blocked':
+    case 'error': {
+      const text = ev.kind === 'blocked' ? ev.reason : ev.message;
       return {
         ...state,
         status: ev.kind,
         approval: null,
-        message: ev.reason,
-        steps: closeSteps(state.steps),
+        items: [
+          ...endSteps(state.items, 'stopped'),
+          { kind: 'problem', id: newId, status: ev.kind, text },
+        ],
       };
-    case 'error':
-      return {
-        ...state,
-        status: 'error',
-        approval: null,
-        message: ev.message,
-        steps: closeSteps(state.steps),
-      };
+    }
     default:
       return state;
-  }
-}
-
-/** Junta a resposta ao pedido original, porque cada rodada do motor começa sem memória da anterior. */
-export function goalWithAnswer(goal: string, question: string, answer: string): string {
-  return `${goal}\n\nVocê me perguntou: ${question}\nMinha resposta: ${answer}`;
-}
-
-/** 0 a 4: quanto a ação mexe no Mac. É o que o traço de mergulho desenha. */
-export function depthOf(action: AgentAction): number {
-  switch (action.type) {
-    case 'open_app':
-    case 'scroll':
-      return 1;
-    case 'click':
-      return 2;
-    case 'type_text':
-    case 'press_hotkey':
-      return 3;
-    case 'run_applescript':
-    case 'run_shell':
-      return 4;
-    default:
-      return 0;
   }
 }
 
@@ -209,6 +230,19 @@ function short(text: string, max = 60): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
+/** O site e, em uma página de busca, o que foi pesquisado. */
+export function readAddress(raw: string): { site: string; search: string | null } {
+  try {
+    const url = new URL(raw);
+    return {
+      site: url.hostname.replace(/^www\./, ''),
+      search: url.searchParams.get('q') ?? url.searchParams.get('search_query'),
+    };
+  } catch {
+    return { site: short(raw), search: null };
+  }
+}
+
 /** Frase da ação, no gerúndio enquanto acontece e no passado depois. */
 export function actionPhrase(action: AgentAction, done: boolean): string {
   switch (action.type) {
@@ -227,6 +261,13 @@ export function actionPhrase(action: AgentAction, done: boolean): string {
       return `${done ? 'Rolei' : 'Rolando'} a tela para ${action.delta_y < 0 ? 'baixo' : 'cima'}`;
     case 'open_app':
       return `${done ? 'Abri' : 'Abrindo'} ${action.app_name}`;
+    case 'open_url': {
+      const { site, search } = readAddress(action.url);
+      const where = action.app_name ? ` no ${action.app_name}` : '';
+      return search
+        ? `${done ? 'Pesquisei' : 'Pesquisando'} “${short(search)}”${where}`
+        : `${done ? 'Abri' : 'Abrindo'} ${site}${where}`;
+    }
     case 'run_applescript':
       return `${done ? 'Rodei um script' : 'Rodando um script'}: ${short(action.summary)}`;
     case 'run_shell':
@@ -239,6 +280,8 @@ export function actionPhrase(action: AgentAction, done: boolean): string {
       return done ? 'Limpei as marcações' : 'Limpando as marcações';
     case 'wait':
       return done ? 'Esperei a tela carregar' : 'Esperando a tela carregar';
+    case 'look':
+      return done ? 'Olhei a tela' : 'Olhando a tela';
     case 'ask_user':
       return 'Pergunta para você';
     case 'done':
@@ -246,69 +289,80 @@ export function actionPhrase(action: AgentAction, done: boolean): string {
   }
 }
 
-/** O que está acontecendo agora, em uma linha. */
-export function currentPhrase(session: SessionView): string {
-  if (session.status === 'approval') return 'Parei aqui e espero você';
-  const last = session.steps.at(-1);
-  if (last?.state === 'doing') return actionPhrase(last.action, false);
-  if (last) return 'Decidindo o próximo passo';
-  return session.activeApp ? `Olhando a tela do ${session.activeApp}` : 'Olhando a sua tela';
+/** O que está acontecendo enquanto não há um passo em andamento. */
+export function waitingPhrase(state: Conversation): string {
+  return state.activeApp ? `Olhando o ${state.activeApp}` : 'Olhando a tela';
 }
 
 export interface ApprovalText {
+  /** Vem do que a ação faz, não do que a IA diz dela. */
   question: string;
-  /** Conteúdo exato do que vai rodar. Nunca o resumo escrito pela IA. */
+  confirm: string;
+  /** Conteúdo exato do que vai rodar. */
   exact: string | null;
-  summary: string | null;
+  /** O que a IA diz sobre a ação, sempre apresentado como fala dela. */
+  claim: string | null;
 }
 
-export function approvalText(request: ApprovalRequest): ApprovalText {
-  const { action } = request;
+export function approvalText({ action }: ApprovalRequest): ApprovalText {
   switch (action.type) {
     case 'run_shell':
       return {
-        question: 'Posso rodar este comando no Terminal?',
+        question: 'Rodar um comando no Terminal?',
+        confirm: 'Rodar',
         exact: action.command,
-        summary: action.summary,
+        claim: action.summary,
       };
     case 'run_applescript':
       return {
-        question: 'Posso rodar este script no seu Mac?',
+        question: 'Rodar um script no seu Mac?',
+        confirm: 'Rodar',
         exact: action.script,
-        summary: action.summary,
+        claim: action.summary,
       };
+    case 'open_url':
+      return {
+        question: `Abrir uma página de ${readAddress(action.url).site}?`,
+        confirm: 'Abrir',
+        exact: action.url,
+        claim: null,
+      };
+    case 'open_app':
+      return { question: `Abrir ${short(action.app_name)}?`, confirm: 'Abrir', exact: null, claim: null };
     case 'click':
       return {
         question: action.target_label
-          ? `Posso clicar em “${short(action.target_label)}”?`
-          : 'Posso clicar neste ponto da tela?',
+          ? `Clicar em “${short(action.target_label)}”?`
+          : 'Clicar neste ponto da tela?',
+        confirm: 'Clicar',
         exact: null,
-        summary: request.reason,
+        claim: null,
       };
     case 'type_text':
       return {
-        question: action.press_enter ? 'Posso digitar e enviar este texto?' : 'Posso digitar este texto?',
+        question: action.press_enter ? 'Digitar este texto e apertar Enter?' : 'Digitar este texto?',
+        confirm: 'Digitar',
         exact: action.text,
-        summary: null,
+        claim: null,
       };
     case 'press_hotkey':
       return {
-        question: `Posso usar o atalho ${formatKeys(action.keys)}?`,
+        question: `Usar o atalho ${formatKeys(action.keys)}?`,
+        confirm: 'Usar',
         exact: null,
-        summary: request.reason,
+        claim: null,
       };
     default:
-      return { question: 'Posso fazer isto?', exact: null, summary: request.reason };
+      return { question: `${actionPhrase(action, false)}. Pode ser?`, confirm: 'Pode', exact: null, claim: null };
   }
 }
 
 export type FixTarget = 'ai' | 'permissions' | 'safety';
 
 /** Tela que resolve o problema descrito na mensagem do motor, quando existe uma. */
-export function fixTargetFor(status: SessionStatus, message: string | null): FixTarget | null {
-  const text = (message ?? '').toLowerCase();
+export function fixTargetFor(status: 'blocked' | 'error', message: string): FixTarget | null {
+  const text = message.toLowerCase();
   if (status === 'blocked') return text.includes('privacidade') ? 'safety' : null;
-  if (status !== 'error') return null;
   if (text.includes('acessibilidade') || text.includes('gravação de tela')) return 'permissions';
   if (/chave de api|login|em ajustes|ia local|abrir o programa/.test(text)) return 'ai';
   return null;

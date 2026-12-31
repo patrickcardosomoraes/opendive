@@ -1,6 +1,6 @@
 import type { PermissionStatus } from '../types/opendive';
 
-export type PermissionKey = 'screen_recording' | 'accessibility' | 'automation';
+export type PermissionKey = 'screen_recording' | 'accessibility';
 
 export interface PermissionItem {
   key: PermissionKey;
@@ -33,13 +33,6 @@ export function permissionItems(
       title: 'Clicar e digitar',
       detail: 'Acessibilidade. Também lê o nome dos botões.',
       granted: permissions?.accessibility ?? false,
-      needsReopen: false,
-    },
-    {
-      key: 'automation',
-      title: 'Conversar com outros apps',
-      detail: 'Automação. Finder, Safari, Mail e outros.',
-      granted: permissions?.automationAppleEvents ?? false,
       needsReopen: false,
     },
   ];

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { Chat } from './components/Chat';
 import { Composer } from './components/Composer';
-import { SessionPanel } from './components/SessionPanel';
 import { Welcome } from './components/Welcome';
-import { WorkingDock } from './components/WorkingDock';
 import { AiSettings } from './components/settings/AiSettings';
 import { GeneralSettings } from './components/settings/GeneralSettings';
 import { HistorySettings } from './components/settings/HistorySettings';
@@ -10,7 +9,7 @@ import { PermissionSettings } from './components/settings/PermissionSettings';
 import { SafetySettings } from './components/settings/SafetySettings';
 import { Settings } from './components/settings/Settings';
 import { activeProvider, aiCopy, aiReadiness } from './lib/ai';
-import { EMPTY_SESSION, goalWithAnswer, isActive, sessionReducer } from './lib/session';
+import { conversationReducer, EMPTY_CONVERSATION, isActive } from './lib/session';
 import * as bridge from './lib/tauriBridge';
 import { closeSettingsFrame, fitBar, hideBar, openSettingsFrame } from './lib/windowFrame';
 import type {
@@ -43,8 +42,7 @@ export function App() {
   const [askedPermissions, setAskedPermissions] = useState<ReadonlySet<string>>(new Set());
   const [clis, setClis] = useState<CliBridgeStatus[] | null>(null);
   const [history, setHistory] = useState<AuditEntry[]>([]);
-  const [session, dispatch] = useReducer(sessionReducer, EMPTY_SESSION);
-  const [showSteps, setShowSteps] = useState(false);
+  const [chat, dispatch] = useReducer(conversationReducer, EMPTY_CONVERSATION);
   const [hasMarks, setHasMarks] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const [draft, setDraft] = useState({ text: '', id: 0 });
@@ -52,7 +50,7 @@ export function App() {
 
   const barRef = useRef<HTMLDivElement>(null);
   const lastEsc = useRef(0);
-  const active = isActive(session.status);
+  const active = isActive(chat.status);
 
   useEffect(() => {
     if (theme === 'system') delete document.documentElement.dataset.theme;
@@ -70,12 +68,17 @@ export function App() {
   useEffect(() => {
     bridge.getConfig().then(setConfig, (err) => setBootError(errorText(err)));
     // Cada leitura é independente: uma falha aqui não pode impedir a barra de abrir.
-    void Promise.allSettled([refreshPermissions(), refreshClis(), refreshHistory()]);
-  }, [refreshPermissions, refreshClis, refreshHistory]);
+    void Promise.allSettled([refreshClis(), refreshHistory()]);
+  }, [refreshClis, refreshHistory]);
 
   // Quem volta do painel do macOS acabou de mudar uma permissão.
   useEffect(() => {
-    const onFocus = () => void refreshPermissions();
+    const onFocus = () => {
+      void refreshPermissions();
+      // A IA já fica aberta enquanto a pessoa escreve.
+      void bridge.prepareAi();
+    };
+    onFocus();
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [refreshPermissions]);
@@ -121,8 +124,8 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (session.status === 'approval' && session.approval) {
-        void decide(session.approval.requestId, false);
+      if (chat.status === 'approval' && chat.approval) {
+        void decide(chat.approval.requestId, false);
       } else if (active) {
         const now = Date.now();
         if (now - lastEsc.current <= DOUBLE_ESC_MS) void bridge.stopAgent();
@@ -135,7 +138,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, session.status, session.approval, settings, decide]);
+  }, [active, chat.status, chat.approval, settings, decide]);
 
   // A janela acompanha o tamanho do que está na barra.
   useLayoutEffect(() => {
@@ -162,20 +165,18 @@ export function App() {
   const reopen = () =>
     void bridge.reopenApp().catch((err) => {
       setSettings(null);
-      dispatch({ kind: 'start_failed', goal: 'Reabrir o OpenDive', message: errorText(err) });
+      dispatch({ kind: 'start_failed', message: errorText(err) });
     });
 
-  const start = async (text: string) => {
-    const goal =
-      session.status === 'question'
-        ? goalWithAnswer(session.goal, session.message ?? '', text)
-        : text;
-    setShowSteps(false);
+  const send = async (text: string) => {
+    dispatch({ kind: 'person_said', text });
     if (hasMarks) await clearMarks();
     try {
-      await bridge.startAgentTask(goal);
+      // Se a tarefa acabou nesse meio tempo, a mensagem vira o próximo pedido.
+      if (active && (await bridge.steerAgent(text))) return;
+      await bridge.startAgentTask(text);
     } catch (err) {
-      dispatch({ kind: 'start_failed', goal: text, message: errorText(err) });
+      dispatch({ kind: 'start_failed', message: errorText(err) });
     }
   };
 
@@ -246,13 +247,13 @@ export function App() {
     );
   }
 
-  const toggleSteps = () => setShowSteps((v) => !v);
   const changeMode = (mode: AgentMode) => void saveConfig({ ...config, mode });
 
   return (
     <div className="stage">
-      <div className="bar" ref={barRef} data-status={session.status}>
-        {session.status === 'idle' ? (
+      <div className="bar" ref={barRef} data-status={chat.status}>
+        <span className="handle" title="Arraste para mover" />
+        {chat.items.length === 0 ? (
           <Welcome
             aiReady={aiReady}
             aiName={aiName}
@@ -267,44 +268,37 @@ export function App() {
             }}
           />
         ) : (
-          <SessionPanel
-            session={session}
+          <Chat
+            chat={chat}
             hasMarks={hasMarks}
-            showSteps={showSteps}
-            onToggleSteps={toggleSteps}
             onDecision={decide}
             onClearMarks={clearMarks}
-            onDismiss={() => {
-              dispatch({ kind: 'dismissed' });
+            onClear={() => {
+              dispatch({ kind: 'cleared' });
+              void bridge.newConversation();
               if (hasMarks) void clearMarks();
+              setFocusSignal((n) => n + 1);
             }}
             onFix={setSettings}
           />
         )}
-        {active ? (
-          <WorkingDock
-            session={session}
-            showSteps={showSteps}
-            onToggleSteps={toggleSteps}
-            stopShortcut={stopShortcut}
-            onStop={() => void bridge.stopAgent()}
-          />
-        ) : (
-          <Composer
-            mode={config.mode}
-            voiceLanguage={config.voiceLanguage}
-            focusSignal={focusSignal}
-            draft={draft}
-            aiName={aiName}
-            aiReady={aiReady}
-            answering={session.status === 'question'}
-            onModeChange={changeMode}
-            onSubmit={start}
-            onOpenAi={() => setSettings('ai')}
-            onOpenSettings={() => setSettings('general')}
-            onHide={() => void hideBar()}
-          />
-        )}
+        <Composer
+          mode={config.mode}
+          voiceLanguage={config.voiceLanguage}
+          focusSignal={focusSignal}
+          draft={draft}
+          aiName={aiName}
+          aiReady={aiReady}
+          answering={chat.status === 'question'}
+          working={active}
+          stopShortcut={stopShortcut}
+          onStop={() => void bridge.stopAgent()}
+          onModeChange={changeMode}
+          onSubmit={send}
+          onOpenAi={() => setSettings('ai')}
+          onOpenSettings={() => setSettings('general')}
+          onHide={() => void hideBar()}
+        />
         {!bridge.isTauriRuntime() && (
           <p className="demo">Demonstração no navegador: nada acontece no seu computador.</p>
         )}

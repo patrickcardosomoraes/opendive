@@ -126,6 +126,8 @@ export type AgentAction =
   | { type: 'press_hotkey'; keys: string[] }
   | { type: 'scroll'; x: number; y: number; delta_x: number; delta_y: number }
   | { type: 'open_app'; app_name: string }
+  | { type: 'open_url'; url: string; app_name?: string | null }
+  | { type: 'look' }
   | { type: 'run_applescript'; script: string; summary: string }
   | { type: 'run_shell'; command: string; summary: string }
   | { type: 'annotate_overlay'; annotations: OverlayAnnotation[]; message: string }
@@ -137,7 +139,10 @@ export type AgentAction =
 export interface ApprovalRequest {
   requestId: string;
   reason: string;
+  /** Só em 'low' o conteúdo exato pode ficar recolhido. */
   riskLevel: string;
+  /** Decidido pelo motor a partir da ação, nunca pelo que a IA diz dela. */
+  irreversible: boolean;
   actionSummary: string;
   action: AgentAction;
 }
@@ -151,6 +156,7 @@ export interface AuditEntry {
   summary: string;
   outcome: string;
   riskFlag?: string | null;
+  timing?: { lookMs: number; thinkMs: number; actMs: number } | null;
 }
 
 export type SessionEvent =
@@ -180,8 +186,12 @@ export type SessionEvent =
       action_summary: string;
       action: AgentAction;
     }
+  /** A frase da IA, reenviada inteira cada vez que cresce. */
+  | { kind: 'saying'; turn: number; text: string }
   | { kind: 'approval_needed'; request: ApprovalRequest }
   | { kind: 'executed'; step: number; action_summary: string; output: string }
+  /** A ação não funcionou e o motor vai tentar de outro jeito. */
+  | { kind: 'failed'; step: number; message: string }
   | {
       kind: 'overlay_updated';
       annotations: OverlayAnnotation[];

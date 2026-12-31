@@ -156,6 +156,11 @@ impl PlatformController for SimulatedMacController {
             *self.window_title.lock().unwrap() = format!("{app_name} — Janela Principal");
         }
 
+        if let AgentAction::OpenUrl { app_name, .. } = action {
+            *self.active_app.lock().unwrap() = app_name.clone().unwrap_or_else(|| "Safari".to_string());
+            *self.window_title.lock().unwrap() = "Página".to_string();
+        }
+
         Ok(format!("[Simulado] {desc}"))
     }
 }

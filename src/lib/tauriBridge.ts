@@ -351,52 +351,63 @@ export async function clearOverlay(): Promise<void> {
   emitPreview({ kind: 'overlay_updated', annotations: [], message: null });
 }
 
+/** Uma mensagem no meio da tarefa. Falso quando a tarefa já tinha acabado. */
+export async function steerAgent(text: string): Promise<boolean> {
+  if (isTauriRuntime()) return invoke<boolean>('steer_agent', { text });
+  return false;
+}
+
+export async function newConversation(): Promise<void> {
+  if (isTauriRuntime()) await invoke('new_conversation');
+}
+
+/** Deixa a IA aberta antes do pedido, para a primeira resposta sair logo. */
+export async function prepareAi(): Promise<void> {
+  if (isTauriRuntime()) await invoke('prepare_ai').catch(() => undefined);
+}
+
+/** Tamanho e posição juntos: um de cada vez faria a barra pular. */
+export async function placeBar(
+  width: number,
+  height: number,
+  spot: { x: number; y: number } | null
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('place_bar', { x: spot?.x ?? null, y: spot?.y ?? null, width, height });
+  }
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function recordPreview(summary: string, outcome: string, activeApp = 'Finder'): void {
+  previewAudit.unshift({
+    id: `audit-${previewAudit.length}-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    providerId: previewConfig.activeProviderId,
+    mode: previewConfig.mode,
+    activeApp,
+    summary,
+    outcome,
+    riskFlag: null,
+  });
+}
+
+/** Faz de conta, só para ver as telas fora do Mac. */
 export async function startAgentTask(goal: string): Promise<void> {
   if (isTauriRuntime()) {
     await invoke('start_agent_task', { goal });
     return;
   }
-
-  // Interactive preview simulation so the web/Linux UI demonstrates every real workflow
-  const trimmed = goal.trim();
-  if (!trimmed) {
-    throw new Error('Digite ou fale uma instrução antes de iniciar.');
-  }
-
-  previewAborted = false;
-  const active =
-    previewConfig.providers.find((p) => p.id === previewConfig.activeProviderId) ??
-    previewConfig.providers[0];
+  const lower = goal.toLowerCase();
   const mode = previewConfig.mode;
-
-  emitPreview({
-    kind: 'started',
-    session_id: `sim-${Date.now()}`,
-    goal: trimmed,
-    mode,
-    provider_name: active.name,
-  });
-
-  const lower = trimmed.toLowerCase();
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-  await wait(240);
+  previewAborted = false;
+  emitPreview({ kind: 'started', session_id: `demo-${Date.now()}`, goal, mode, provider_name: 'Claude' });
+  await wait(120);
   if (previewAborted) return;
 
-  // Test privacy blocklist simulation if user mentions 1Password / banco
-  if (lower.includes('1password') || lower.includes('nubank') || lower.includes('senha')) {
-    const reason =
-      'Não olhei por privacidade: 1Password está na sua lista de bloqueio.';
-    previewAudit.unshift({
-      id: `audit-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      providerId: active.id,
-      mode,
-      activeApp: '1Password',
-      summary: reason,
-      outcome: 'blocked_privacy',
-      riskFlag: 'privacy_blocklist',
-    });
+  if (lower.includes('1password') || lower.includes('senha')) {
+    const reason = 'Não olhei por privacidade: 1Password está na sua lista de bloqueio.';
+    recordPreview(reason, 'blocked_privacy', '1Password');
     emitPreview({ kind: 'blocked', reason });
     return;
   }
@@ -404,175 +415,99 @@ export async function startAgentTask(goal: string): Promise<void> {
   emitPreview({
     kind: 'perceived',
     step: 1,
-    active_app: 'Figma',
-    window_title: 'OpenDive Launch Deck — Figma',
+    active_app: 'Finder',
+    window_title: 'Mesa',
     elements_count: 4,
     injection_warnings: [],
   });
 
-  await wait(320);
+  const plan = previewPlan(lower, mode);
+  emitPreview({ kind: 'saying', turn: 1, text: plan.say });
+  await wait(120);
   if (previewAborted) return;
+  emitPreview({ kind: 'planned', step: 1, thought: plan.say, action_summary: '', action: plan.action });
 
-  if (mode === 'guide' || lower.includes('onde') || lower.includes('mostre') || lower.includes('guia')) {
-    const annotations: OverlayAnnotation[] = [
-      {
-        id: 'guide-1',
-        shape: 'circle',
-        x: 430,
-        y: 204,
-        width: 162,
-        height: 36,
-        label: '1. Menu Layer Mask',
-        color: '#10b981',
-        stepNumber: 1,
-      },
-      {
-        id: 'guide-2',
-        shape: 'box',
-        x: 1180,
-        y: 690,
-        width: 196,
-        height: 38,
-        label: '2. Export PNG (2x)',
-        color: '#f59e0b',
-        stepNumber: 2,
-      },
-    ];
-    const action: AgentAction = {
-      type: 'annotate_overlay',
-      annotations,
-      message: 'Marquei na tela os dois lugares, na ordem.',
-    };
-    emitPreview({
-      kind: 'planned',
-      step: 1,
-      thought: 'Modo Guia ativo: vou mapear os controles exatos na árvore de acessibilidade e destacá-los no overlay.',
-      action_summary: 'Guia visual (2 marcações): Destaquei os controles na tela',
-      action,
-    });
-    emitPreview({
-      kind: 'overlay_updated',
-      annotations,
-      message: action.message,
-    });
-    previewAudit.unshift({
-      id: `audit-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      providerId: active.id,
-      mode,
-      activeApp: 'Figma',
-      summary: 'Overlay visual desenhado com 2 marcações',
-      outcome: 'overlay_drawn',
-      riskFlag: null,
-    });
-    emitPreview({
-      kind: 'completed',
-      summary: action.message,
-      steps: 1,
-    });
-    return;
-  }
-
-  // Trigger confirmation modal for shell / delete / send actions
-  const needsApproval =
-    lower.includes('apagar') ||
-    lower.includes('delete') ||
-    lower.includes('enviar') ||
-    lower.includes('terminal') ||
-    lower.includes('limpar');
-
-  if (needsApproval && previewConfig.safety.requireApprovalForShell) {
-    const shellAction: AgentAction = {
-      type: 'run_shell',
-      command: 'find ~/Desktop -maxdepth 1 -name "*.tmp" -print',
-      summary: 'Inspecionar arquivos temporários na Mesa via zsh',
-    };
-    emitPreview({
-      kind: 'planned',
-      step: 1,
-      thought: 'Um comando híbrido de Terminal resolve isso muito mais rápido do que clicar no Finder.',
-      action_summary: 'Terminal: Inspecionar arquivos temporários na Mesa via zsh',
-      action: shellAction,
-    });
-
-    const reqId = `req-${Date.now()}`;
-    emitPreview({
-      kind: 'approval_needed',
-      request: {
-        requestId: reqId,
-        reason: 'Execução de comando no Terminal: find ~/Desktop -maxdepth 1 -name "*.tmp" -print',
-        riskLevel: 'high',
-        actionSummary: 'Terminal: Inspecionar arquivos temporários na Mesa via zsh',
-        action: shellAction,
-      },
-    });
-
+  if (plan.irreversible !== undefined) {
+    const { action, irreversible } = plan;
     const approved = await new Promise<boolean>((resolve) => {
       previewApprovalResolver = resolve;
-    });
-    if (!approved || previewAborted) {
-      previewAudit.unshift({
-        id: `audit-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        providerId: active.id,
-        mode,
-        activeApp: 'Figma',
-        summary: 'Ação recusada pelo usuário',
-        outcome: 'rejected_by_user',
-        riskFlag: 'user_rejected',
+      emitPreview({
+        kind: 'approval_needed',
+        request: {
+          requestId: `req-${Date.now()}`,
+          reason: '',
+          riskLevel: irreversible ? 'high' : 'low',
+          irreversible,
+          actionSummary: '',
+          action,
+        },
       });
-      emitPreview({ kind: 'stopped', reason: 'Você não autorizou a ação.' });
+    });
+    if (previewAborted) return;
+    if (!approved) {
+      recordPreview('Comando no Terminal', 'rejected_by_user');
+      emitPreview({ kind: 'stopped', reason: 'Tudo bem, não fiz. Me diga como prefere continuar.' });
       return;
     }
-
-    emitPreview({
-      kind: 'executed',
-      step: 1,
-      action_summary: 'Terminal: Inspecionar arquivos temporários na Mesa via zsh',
-      output: '[Simulado] 0 arquivos temporários pendentes.',
-    });
-  } else {
-    const clickAction: AgentAction = {
-      type: 'click',
-      x: 1278,
-      y: 709,
-      button: 'left',
-      clicks: 1,
-      target_label: 'Export PNG',
-    };
-    emitPreview({
-      kind: 'planned',
-      step: 1,
-      thought: 'Localizei o botão Export PNG via Accessibility Tree (ax-2) e vou acionar o clique.',
-      action_summary: 'Clique em "Export PNG" (1278, 709)',
-      action: clickAction,
-    });
-    await wait(240);
-    if (previewAborted) return;
-    emitPreview({
-      kind: 'executed',
-      step: 1,
-      action_summary: 'Clique em "Export PNG" (1278, 709)',
-      output: '[Simulado] Exportação iniciada com sucesso.',
-    });
   }
 
-  previewAudit.unshift({
-    id: `audit-${Date.now()}`,
-    timestamp: new Date().toISOString(),
-    providerId: active.id,
-    mode,
-    activeApp: 'Figma',
-    summary: `Tarefa concluída: ${trimmed}`,
-    outcome: 'completed',
-    riskFlag: null,
-  });
+  if (plan.action.type === 'annotate_overlay') {
+    emitPreview({ kind: 'overlay_updated', annotations: plan.action.annotations, message: plan.action.message });
+  }
+  emitPreview({ kind: 'executed', step: 1, action_summary: '', output: plan.output });
+  recordPreview(goal, 'completed');
+  emitPreview({ kind: 'completed', summary: plan.end, steps: 1 });
+}
 
-  emitPreview({
-    kind: 'completed',
-    summary: `Concluído com ${active.name}: "${trimmed}"`,
-    steps: 1,
-  });
+interface PreviewPlan {
+  say: string;
+  action: AgentAction;
+  output: string;
+  end: string;
+  /** Presente quando a ação pede autorização. */
+  irreversible?: boolean;
+}
+
+function previewPlan(goal: string, mode: AppConfig['mode']): PreviewPlan {
+  if (mode === 'guide' || goal.includes('mostre')) {
+    const message = 'Marquei na tela: é em Arquivo, depois Exportar.';
+    const mark = { id: 'm1', shape: 'box' as const, x: 430, y: 204, width: 162, height: 36, label: 'Exportar' };
+    return {
+      say: message,
+      action: { type: 'annotate_overlay', annotations: [mark], message },
+      output: message,
+      end: message,
+    };
+  }
+  if (goal.includes('apag') || goal.includes('limp')) {
+    return {
+      say: 'Achei 12 capturas de tela antigas na Mesa.',
+      action: {
+        type: 'run_shell',
+        command: 'rm ~/Desktop/Captura*.png',
+        summary: 'Apagar as capturas de tela da Mesa',
+      },
+      irreversible: true,
+      output: '',
+      end: 'Apaguei as 12 capturas da Mesa.',
+    };
+  }
+  if (goal.includes('espaço') || goal.includes('terminal')) {
+    return {
+      say: 'Vou medir as pastas da Mesa.',
+      action: { type: 'run_shell', command: 'du -sh ~/Desktop', summary: 'Ver o tamanho da Mesa' },
+      irreversible: false,
+      output: '18G\t~/Desktop',
+      end: 'A Mesa ocupa 18 GB.',
+    };
+  }
+  const url = 'https://www.google.com/search?q=previs%C3%A3o+do+tempo';
+  return {
+    say: 'Pesquisando a previsão do tempo no Safari.',
+    action: { type: 'open_url', url, app_name: 'Safari' },
+    output: '',
+    end: 'Abri a previsão do tempo no Safari.',
+  };
 }
 
 export async function subscribeSessionEvents(

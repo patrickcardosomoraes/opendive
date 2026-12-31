@@ -1,4 +1,5 @@
 use crate::macos::PlatformController;
+use crate::safety::BROWSERS;
 use crate::models::{picture_side, AgentAction, PermissionStatus, ScreenContext};
 use async_trait::async_trait;
 use base64::Engine;
@@ -64,10 +65,6 @@ impl MacOsController {
                 forget_permission("Accessibility").await;
                 ask_accessibility();
             }
-            "automation" if !automation_works().await => {
-                forget_permission("AppleEvents").await;
-                automation_works().await;
-            }
             _ => {}
         }
     }
@@ -101,30 +98,19 @@ async fn forget_permission(service: &str) {
     }
 }
 
-/// macOS shows its own question the first time this runs.
-async fn automation_works() -> bool {
-    Command::new("/usr/bin/osascript")
-        .args(["-e", "tell application \"System Events\" to get name of first process whose frontmost is true"])
-        .output()
-        .await
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
 #[async_trait]
 impl PlatformController for MacOsController {
     async fn check_permissions(&self) -> PermissionStatus {
         let accessibility = unsafe { AXIsProcessTrusted() };
         let screen_recording = self.can_see_screen();
 
-        let automation_ok = automation_works().await;
-
         PermissionStatus {
             platform: "macOS".to_string(),
             is_native_macos: true,
             screen_recording,
             accessibility,
-            automation_apple_events: automation_ok,
+            // Only scripts need it now, and macOS asks by itself the first time.
+            automation_apple_events: true,
             microphone: true, // Prompted dynamically via AVFoundation / WebView getUserMedia
             emergency_shortcut: false, // Filled in by the check_permissions command
         }
@@ -284,6 +270,25 @@ impl PlatformController for MacOsController {
                     Err(format!("Não foi possível abrir o aplicativo '{app_name}'."))
                 }
             }
+            AgentAction::OpenUrl { url, app_name } => {
+                let browser = app_name
+                    .as_deref()
+                    .and_then(|name| BROWSERS.iter().find(|b| b.eq_ignore_ascii_case(name)));
+                // The address goes as one argument to `open`, never through a shell.
+                if let Some(browser) = browser {
+                    let opened = Command::new("/usr/bin/open").args(["-a", browser, url]).output().await;
+                    if opened.is_ok_and(|o| o.status.success()) {
+                        return Ok(format!("Página aberta no {browser}."));
+                    }
+                }
+                let opened = Command::new("/usr/bin/open").arg(url).output().await;
+                if opened.is_ok_and(|o| o.status.success()) {
+                    Ok("Página aberta no navegador padrão.".to_string())
+                } else {
+                    Err("Não consegui abrir esta página.".to_string())
+                }
+            }
+            AgentAction::Look => Ok(String::new()),
             AgentAction::RunAppleScript { script, .. } => {
                 let out = Command::new("/usr/bin/osascript")
                     .args(["-e", script])

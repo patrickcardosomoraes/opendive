@@ -8,8 +8,8 @@ import {
   IconMic,
   IconPoint,
   IconSend,
+  IconStop,
   IconTogether,
-  Mark,
 } from './Icons';
 
 export const MODES: {
@@ -51,6 +51,10 @@ interface ComposerProps {
   aiReady: boolean;
   /** Quando a IA fez uma pergunta, o campo vira a resposta. */
   answering: boolean;
+  /** Durante a tarefa, o que a pessoa escreve corrige o que está sendo feito. */
+  working: boolean;
+  stopShortcut: boolean;
+  onStop: () => void;
   onModeChange: (mode: AgentMode) => void;
   onSubmit: (text: string) => void;
   onOpenAi: () => void;
@@ -59,7 +63,7 @@ interface ComposerProps {
 }
 
 export function Composer(props: ComposerProps) {
-  const { mode, voiceLanguage, focusSignal, draft, answering } = props;
+  const { mode, voiceLanguage, focusSignal, draft, answering, working } = props;
   const [text, setText] = useState('');
   const [listening, setListening] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -117,11 +121,8 @@ export function Composer(props: ComposerProps) {
           submit();
         }}
       >
-        <span className="grip" data-tauri-drag-region title="Arraste para mover">
-          <Mark />
-        </span>
         <label htmlFor="goal" className="sr-only">
-          {answering ? 'Sua resposta' : 'O que você quer fazer'}
+          {working ? 'Corrigir ou completar' : answering ? 'Sua resposta' : 'O que você quer fazer'}
         </label>
         <textarea
           id="goal"
@@ -136,7 +137,13 @@ export function Composer(props: ComposerProps) {
             }
           }}
           placeholder={
-            listening ? 'Pode falar' : answering ? 'Escreva sua resposta' : current.placeholder
+            listening
+              ? 'Pode falar'
+              : working
+                ? 'Corrija ou complete, se quiser'
+                : answering
+                  ? 'Escreva sua resposta'
+                  : current.placeholder
           }
         />
         <button
@@ -151,9 +158,21 @@ export function Composer(props: ComposerProps) {
         >
           <IconMic />
         </button>
-        <button type="submit" className="round round-go" disabled={!text.trim()} aria-label="Começar">
-          <IconSend />
-        </button>
+        {working && !text.trim() ? (
+          <button
+            type="button"
+            className="round round-stop"
+            onClick={props.onStop}
+            aria-label="Parar"
+            title={props.stopShortcut ? 'Parar (⌘⇧Esc)' : 'Parar (Esc duas vezes)'}
+          >
+            <IconStop />
+          </button>
+        ) : (
+          <button type="submit" className="round round-go" disabled={!text.trim()} aria-label="Enviar">
+            <IconSend />
+          </button>
+        )}
       </form>
 
       <div className="composer-foot">
@@ -165,10 +184,11 @@ export function Composer(props: ComposerProps) {
                 name="mode"
                 className="sr-only"
                 checked={m.id === mode}
+                disabled={working}
                 onChange={() => props.onModeChange(m.id)}
               />
               <m.icon />
-              {m.label}
+              <span className="mode-name">{m.label}</span>
             </label>
           ))}
         </div>

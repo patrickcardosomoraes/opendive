@@ -3,9 +3,10 @@ pub mod config;
 pub mod macos;
 pub mod models;
 pub mod providers;
+pub mod quick;
 pub mod safety;
 
-use agent::{AgentRuntime, ApprovalMap};
+use agent::{AgentRuntime, ApprovalMap, Steering};
 use config::ConfigStore;
 use macos::{create_platform_controller, PlatformController};
 use models::{
@@ -13,6 +14,7 @@ use models::{
     SessionEvent,
 };
 use providers::cli_bridges::detect_all_cli_bridges;
+use providers::claude_session::ClaudePool;
 use providers::MultiLlmRouter;
 use safety::{AuditLogger, KillSwitch};
 use std::collections::HashMap;
@@ -22,7 +24,13 @@ use tokio::sync::Mutex;
 
 const STOP_SHORTCUT: &str = "CommandOrControl+Shift+Escape";
 
+/// Older lines leave the conversation: they would only make every answer slower.
+const REMEMBERED_TURNS: usize = 12;
+
 pub struct AppState {
+    pub conversation: Arc<Mutex<Vec<models::Turn>>>,
+    pub steering: Steering,
+    pub claude: ClaudePool,
     pub config_store: ConfigStore,
     pub platform: Arc<dyn PlatformController>,
     pub audit: AuditLogger,
@@ -159,44 +167,125 @@ async fn start_agent_task(
         return Err("Digite ou fale uma instrução antes de iniciar.".to_string());
     }
 
-    {
+    // A task that was just stopped may still be putting its things away.
+    let mut waited = 0;
+    loop {
         let mut running = state.is_running.lock().await;
-        if *running {
+        if !*running {
+            *running = true;
+            break;
+        }
+        drop(running);
+        if waited >= 30 {
             return Err("Já existe uma tarefa em execução. Pare a atual primeiro.".to_string());
         }
-        *running = true;
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 
     let config = state.config_store.load();
-    let runtime = AgentRuntime::new(
-        state.platform.clone(),
-        Arc::new(MultiLlmRouter::new(state.config_store.clone())),
-        state.audit.clone(),
-        state.kill_switch.clone(),
-        state.pending_approvals.clone(),
-    );
+    let conversation = state.conversation.clone();
+    let steering = state.steering.clone();
+    steering.clear();
+    let platform = state.platform.clone();
+    let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone()));
+    let audit = state.audit.clone();
+    let kill_switch = state.kill_switch.clone();
+    let approvals = state.pending_approvals.clone();
+    let claude = state.claude.clone();
     let running_flag = state.is_running.clone();
     let app_handle = app.clone();
 
     tokio::spawn(async move {
-        let _ = runtime
-            .run_goal(config, trimmed, |ev| {
-                if let SessionEvent::OverlayUpdated {
-                    ref annotations,
-                    ref message,
-                } = ev
-                {
-                    sync_overlay_window(&app_handle, annotations, message.as_deref());
-                }
-                let _ = app_handle.emit("opendive://session-event", ev);
-            })
-            .await;
+        let mut goal = trimmed;
+        loop {
+            let earlier = conversation.lock().await.clone();
+            let runtime = AgentRuntime::new(
+                platform.clone(),
+                planner.clone(),
+                audit.clone(),
+                kill_switch.clone(),
+                approvals.clone(),
+            )
+            .in_conversation(earlier, steering.clone());
+            let result = runtime
+                .run_goal(config.clone(), goal.clone(), |ev| {
+                    if let SessionEvent::OverlayUpdated {
+                        ref annotations,
+                        ref message,
+                    } = ev
+                    {
+                        sync_overlay_window(&app_handle, annotations, message.as_deref());
+                    }
+                    let _ = app_handle.emit("opendive://session-event", ev);
+                })
+                .await;
 
-        let mut flag = running_flag.lock().await;
-        *flag = false;
+            let answer = result.unwrap_or_else(|err| err);
+            let mut turns = conversation.lock().await;
+            for (from_user, text) in [(true, goal), (false, answer)] {
+                turns.push(models::Turn { from_user, text: text.chars().take(600).collect() });
+            }
+            let extra = turns.len().saturating_sub(REMEMBERED_TURNS);
+            turns.drain(..extra);
+            drop(turns);
+
+            // Written in the last instant of the task: it becomes the next request.
+            let mut running = running_flag.lock().await;
+            let late = steering.take();
+            if late.is_empty() || kill_switch.is_tripped() {
+                *running = false;
+                break;
+            }
+            goal = late.join("\n");
+        }
+        // The next request usually comes right after this one.
+        providers::prepare(&claude, &config);
     });
 
     Ok(())
+}
+
+/// A message written while a task is running: a correction, a detail or a change of mind.
+/// Returns false when the task ended in the meantime, so the window starts a new one with it.
+#[tauri::command]
+async fn steer_agent(state: State<'_, AppState>, text: String) -> Result<bool, String> {
+    let text: String = text.trim().chars().take(2000).collect();
+    // Held while the message is handed over, so the task cannot end in between and lose it.
+    let running = state.is_running.lock().await;
+    if text.is_empty() || !*running || state.kill_switch.is_tripped() {
+        return Ok(false);
+    }
+    state.steering.say(text);
+    Ok(true)
+}
+
+#[tauri::command]
+async fn new_conversation(state: State<'_, AppState>) -> Result<(), String> {
+    state.conversation.lock().await.clear();
+    Ok(())
+}
+
+/// The bar has the focus: gets the AI program ready while the person types.
+#[tauri::command]
+async fn prepare_ai(state: State<'_, AppState>) -> Result<(), String> {
+    if !*state.is_running.lock().await {
+        providers::prepare(&state.claude, &state.config_store.load());
+    }
+    Ok(())
+}
+
+/// Size and position together. Set one at a time, the bar would jump while it grows.
+#[tauri::command]
+fn place_bar(app: AppHandle, x: Option<f64>, y: Option<f64>, width: f64, height: f64) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("main") else { return Ok(()) };
+    app.run_on_main_thread(move || {
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+        if let (Some(x), Some(y)) = (x, y) {
+            let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+        }
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn sync_overlay_window(
@@ -248,6 +337,9 @@ pub fn run() {
     let pending_approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
 
     let state = AppState {
+        conversation: Arc::new(Mutex::new(Vec::new())),
+        steering: Steering::default(),
+        claude: ClaudePool::default(),
         config_store,
         platform,
         audit,
@@ -315,6 +407,10 @@ pub fn run() {
             save_api_key,
             check_permissions,
             reopen_app,
+            steer_agent,
+            new_conversation,
+            prepare_ai,
+            place_bar,
             open_permission_settings,
             detect_cli_bridges,
             capture_screen_preview,

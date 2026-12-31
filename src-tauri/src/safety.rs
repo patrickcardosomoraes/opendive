@@ -1,4 +1,4 @@
-use crate::models::{AgentAction, AgentMode, AuditEntry, SafetyPolicy, ScreenContext};
+use crate::models::{AgentAction, AgentMode, AuditEntry, SafetyPolicy, ScreenContext, StepTiming};
 use chrono::Utc;
 use regex::Regex;
 use std::fs::{self, OpenOptions};
@@ -168,6 +168,7 @@ pub fn evaluate_action_safety(
         return match action {
             AgentAction::AnnotateOverlay { .. }
             | AgentAction::ClearOverlay
+            | AgentAction::Look
             | AgentAction::Wait { .. }
             | AgentAction::AskUser { .. }
             | AgentAction::Done { .. } => SafetyVerdict::Allow,
@@ -180,9 +181,12 @@ pub fn evaluate_action_safety(
     match action {
         AgentAction::AnnotateOverlay { .. }
         | AgentAction::ClearOverlay
+        | AgentAction::Look
         | AgentAction::Wait { .. }
         | AgentAction::AskUser { .. }
         | AgentAction::Done { .. } => SafetyVerdict::Allow,
+
+        AgentAction::OpenUrl { url, .. } => evaluate_address(url),
 
         AgentAction::RunShell { command, .. } => {
             let cmd_lower = command.to_lowercase();
@@ -204,8 +208,16 @@ pub fn evaluate_action_safety(
             let is_destructive = ["rm ", "sudo ", "chmod ", "chown ", "mv ", "kill ", "curl ", "git push"]
                 .iter()
                 .any(|p| cmd_lower.contains(p));
+            // "low" is the only level whose exact content the window may keep folded.
+            let risk_level = if is_destructive {
+                "high"
+            } else if is_read_only_command(command) {
+                "low"
+            } else {
+                "medium"
+            };
             SafetyVerdict::RequireApproval {
-                risk_level: if is_destructive { "high" } else { "medium" }.to_string(),
+                risk_level: risk_level.to_string(),
                 reason: format!("Execução de comando no Terminal: {command}"),
             }
         }
@@ -300,6 +312,83 @@ pub fn evaluate_action_safety(
     }
 }
 
+/// Browsers the model may name. Any other name falls back to the person's default browser.
+pub const BROWSERS: [&str; 8] = [
+    "Safari", "Google Chrome", "Firefox", "Arc", "Microsoft Edge", "Brave Browser", "Opera", "Vivaldi",
+];
+
+/// Search pages: what follows the address is what was searched, and opening it changes nothing.
+const SEARCH_PAGES: [(&str, &str); 7] = [
+    ("www.google.com", "/search"),
+    ("www.google.com.br", "/search"),
+    ("duckduckgo.com", "/"),
+    ("www.bing.com", "/search"),
+    ("www.youtube.com", "/results"),
+    ("www.google.com", "/maps/search/"),
+    ("pt.wikipedia.org", "/w/index.php"),
+];
+
+/// Opening an ordinary page or a search goes ahead. The rest asks, because a link can carry data
+/// away, confirm something or reach a device at home.
+fn evaluate_address(raw: &str) -> SafetyVerdict {
+    let ask = |reason: &str| SafetyVerdict::RequireApproval {
+        risk_level: "medium".to_string(),
+        reason: reason.to_string(),
+    };
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return SafetyVerdict::Block { reason: "Não abri: este endereço não é válido.".to_string() };
+    };
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return SafetyVerdict::Block {
+            reason: "Não abri: só abro páginas da web comuns.".to_string(),
+        };
+    }
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    let is_public_name = host.contains('.')
+        && !host.ends_with(".local")
+        && !host.starts_with("xn--")
+        && !host.contains(".xn--")
+        && host.chars().last().is_some_and(|c| c.is_ascii_alphabetic());
+    if !is_public_name || url.port().is_some() {
+        return ask("Este endereço não é de um site comum.");
+    }
+    let is_search = SEARCH_PAGES
+        .iter()
+        .any(|(site, path)| host == *site && url.path().starts_with(path));
+    if is_search && url.as_str().len() <= 400 {
+        return SafetyVerdict::Allow;
+    }
+    if url.query().is_some() || url.fragment().is_some() || url.path().len() > 80 {
+        return ask("O endereço leva informações junto.");
+    }
+    SafetyVerdict::Allow
+}
+
+/// True only when the action itself cannot be taken back. The model's own words do not count.
+pub fn cannot_undo(action: &AgentAction) -> bool {
+    let has = |text: &str, words: &[&str]| {
+        let text = text.to_lowercase();
+        words.iter().any(|w| text.contains(w))
+    };
+    match action {
+        AgentAction::RunShell { command, .. } => has(
+            command,
+            &["rm ", "rmdir", "unlink", "-delete", "sudo ", "mv ", "kill", ">", "curl ", "git push", "truncate", "shred"],
+        ),
+        AgentAction::RunAppleScript { script, .. } => {
+            has(script, &["empty", "delete", "send", "do shell script", "do script", "restart", "shut down"])
+        }
+        AgentAction::Click { target_label: Some(label), .. } => has(
+            label,
+            &[
+                "send", "enviar", "publish", "publicar", "pay", "pagar", "buy", "comprar", "checkout",
+                "transfer", "place order", "finalizar", "permanently", "definitivamente", "erase", "esvaziar",
+            ],
+        ),
+        _ => false,
+    }
+}
+
 /// Commands that only report information, alone or piped into one another.
 /// Everything else keeps asking, even with the Terminal confirmation turned off.
 fn is_read_only_command(command: &str) -> bool {
@@ -373,6 +462,7 @@ pub fn evaluate_action_in_context(
         action,
         AgentAction::AnnotateOverlay { .. }
             | AgentAction::ClearOverlay
+            | AgentAction::Look
             | AgentAction::Wait { .. }
             | AgentAction::AskUser { .. }
             | AgentAction::Done { .. }
@@ -454,6 +544,8 @@ pub fn describe_action(action: &AgentAction) -> String {
             }
         }
         AgentAction::OpenApp { app_name } => format!("Abrir aplicativo \"{app_name}\""),
+        AgentAction::OpenUrl { url, .. } => format!("Abrir {url}"),
+        AgentAction::Look => "Olhar a imagem da tela".to_string(),
         AgentAction::RunAppleScript { summary, .. } => format!("AppleScript: {summary}"),
         AgentAction::RunShell { summary, .. } => format!("Terminal: {summary}"),
         AgentAction::AnnotateOverlay { annotations, message } => {
@@ -505,6 +597,7 @@ impl AuditLogger {
         summary: &str,
         outcome: &str,
         risk_flag: Option<String>,
+        timing: Option<StepTiming>,
     ) -> AuditEntry {
         let entry = AuditEntry {
             id: Uuid::new_v4().to_string(),
@@ -515,6 +608,7 @@ impl AuditLogger {
             summary: summary.to_string(),
             outcome: outcome.to_string(),
             risk_flag,
+            timing,
         };
 
         if let Some(parent) = self.path.parent() {
@@ -743,6 +837,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ordinary_pages_open_and_unusual_addresses_ask() {
+        let policy = SafetyPolicy::default();
+        let open = |url: &str| {
+            let action = AgentAction::OpenUrl { url: url.into(), app_name: None };
+            evaluate_action_safety(&action, AgentMode::Autopilot, &policy)
+        };
+        for url in [
+            "https://www.google.com/search?q=previs%C3%A3o+do+tempo",
+            "https://pt.wikipedia.org/wiki/Brasil",
+            "https://www.mercadolivre.com.br",
+        ] {
+            assert_eq!(open(url), SafetyVerdict::Allow, "{url}");
+        }
+        for url in [
+            "https://exemplo.com/?d=segredo",
+            "https://exemplo.com/#segredo",
+            "http://192.168.0.1/reboot",
+            "http://localhost:3000",
+            "http://roteador.local/",
+            "https://google.com.evil.io/search?q=x",
+            "https://xn--80ak6aa92e.com",
+            &format!("https://exemplo.com/{}", "a".repeat(90)),
+        ] {
+            assert!(asks(open(url)), "{url}");
+        }
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "https://a:b@site.com", "tel:190", "nada"] {
+            assert!(matches!(open(url), SafetyVerdict::Block { .. }), "{url}");
+        }
+    }
+
+    #[test]
+    fn only_warns_about_undo_when_it_is_true() {
+        let shell = |c: &str| cannot_undo(&AgentAction::RunShell { command: c.into(), summary: "Apagar tudo".into() });
+        assert!(!shell("df -h /"));
+        assert!(shell("rm notas.txt"));
+        let script = |s: &str| cannot_undo(&AgentAction::RunAppleScript { script: s.into(), summary: String::new() });
+        assert!(!script("tell application \"Safari\" to activate"));
+        assert!(script("tell application \"Finder\" to empty trash"));
+    }
+
     fn asks(verdict: SafetyVerdict) -> bool {
         matches!(verdict, SafetyVerdict::RequireApproval { .. })
     }
@@ -844,8 +979,8 @@ mod tests {
     fn audit_logger_persists_and_clears() {
         let dir = tempfile::tempdir().unwrap();
         let logger = AuditLogger::new(dir.path().join("audit.jsonl"));
-        logger.record("claude-code-sub", AgentMode::Copilot, "Figma", "Clique em Exportar", "ok", None);
-        logger.record("gemini-api", AgentMode::Guide, "Safari", "Circulou botão", "ok", None);
+        logger.record("claude-code-sub", AgentMode::Copilot, "Figma", "Clique em Exportar", "ok", None, None);
+        logger.record("gemini-api", AgentMode::Guide, "Safari", "Circulou botão", "ok", None, None);
         let items = logger.list_recent(10);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].provider_id, "gemini-api");

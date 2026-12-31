@@ -37,6 +37,14 @@ export function PermissionSettings(props: PermissionSettingsProps) {
           </SettingRow>
         ))}
         <SettingRow
+          title="Conversar com outros apps"
+          detail="Automação. O macOS pergunta quando uma tarefa precisar."
+        >
+          <button type="button" className="btn btn-small" onClick={() => onOpenPane('automation')}>
+            Abrir no macOS
+          </button>
+        </SettingRow>
+        <SettingRow
           title="Ouvir sua voz"
           detail="Microfone. O macOS pergunta na primeira vez que você tocar em Falar."
         >
