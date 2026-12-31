@@ -251,6 +251,10 @@ pub fn question_on_screen(screen: &ScreenContext) -> Option<String> {
 
 /// The document or page in front, as its window names it.
 pub fn object_on_screen(screen: &ScreenContext) -> Option<String> {
+    // A panel has a title of its own ("Salvar"), and says between quotes which document it is about.
+    if let Some(asked) = question_on_screen(screen) {
+        return pattern!(r#"[“"«]\s*([^”"»]+?)\s*[”"»]"#).captures(&asked).map(|found| found[1].to_string());
+    }
     let title = pattern!(r"(?i)\s+[—–-]\s+(?:editad[oa]|edited)$").replace(screen.window_title.trim(), "").to_string();
     (!title.is_empty() && !title.eq_ignore_ascii_case(&screen.active_app)).then_some(title)
 }
@@ -312,6 +316,31 @@ mod tests {
         assert!(shortcut("Feche sem salvar", &said("Abra o Pages")).is_none());
         assert!(shortcut("Feche sem salvar", &[]).is_none());
         assert!(shortcut("Feche o documento contrato no Editor de Texto sem salvar", &[]).is_none());
+    }
+
+    #[test]
+    fn a_panel_is_about_the_document_that_it_names() {
+        let element = |role: &str, title: &str| crate::models::UiElement {
+            id: String::new(),
+            role: role.into(),
+            title: title.into(),
+            value: None,
+            bounds: Default::default(),
+        };
+        // As a real Mac describes it.
+        let mut screen = ScreenContext {
+            active_app: "TextEdit".into(),
+            window_title: "Save".into(),
+            elements: vec![
+                element("AXStaticText", "Do you want to keep this new document “Untitled 2”?"),
+                element("AXButton", "Delete"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(object_on_screen(&screen).as_deref(), Some("Untitled 2"));
+        screen.elements.clear();
+        screen.window_title = "Contrato.rtf — Editado".into();
+        assert_eq!(object_on_screen(&screen).as_deref(), Some("Contrato.rtf"));
     }
 
     #[test]

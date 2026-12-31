@@ -40,6 +40,7 @@ const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
 /// How long a click has to change something on screen.
 const FELT_LIMIT: Duration = Duration::from_millis(1500);
 /// How long the result of a quick task has to show on screen.
+const FIRST_START_LIMIT: Duration = Duration::from_secs(4);
 const SHOWN_LIMIT: Duration = Duration::from_millis(2000);
 /// How long a browser has to show that it has a page.
 const NO_PAGE_LIMIT: Duration = Duration::from_secs(5);
@@ -372,7 +373,7 @@ impl AgentRuntime {
         };
         let brings_new_app = expected.is_some_and(|name| !same_app(&before.active_app, name));
         let start = Instant::now();
-        let limit = if opens_page {
+        let mut limit = if opens_page {
             PAGE_LIMIT
         } else {
             Duration::from_millis(if expected.is_some() { 2000 } else { 900 })
@@ -384,6 +385,8 @@ impl AgentRuntime {
             tokio::time::sleep(pause).await;
             let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return };
             if brings_new_app && now.active_app == before.active_app {
+                // The first start of an app takes longer than any other change.
+                limit = limit.max(FIRST_START_LIMIT);
                 continue;
             }
             // The page that was there before looks still too, until the new one takes its place.

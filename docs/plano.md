@@ -2,14 +2,30 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
-## Em andamento, para a 1.5.2
+## Pronto na 1.5.2
 
-Veio do teste da 1.5.1 no Mac, em 31/12/2026.
+Veio do teste da 1.5.1 no Mac e do relatório que o Skydive fez dela, em 31/12/2026. Cada item do relatório foi conferido no código antes.
 
-- Solta em cima do Dock ou fora da tela, a barra volta para a área livre. Antes, o macOS não avisava o fim do arraste, e ela só voltava quando mudasse de altura.
-- Enquanto a pessoa segura a barra, nenhuma resposta nova a tira da mão. Um clique sem arrastar não conta mais como mudança de lugar.
-- "Editor de Texto", "Ajustes do Sistema" e outros nomes em português abrem na primeira tentativa. Um nome fora da lista é procurado entre os nomes que o Finder mostra.
-- Ele só diz "Olhando o …" quando esse app tem a janela da frente. Um app com o teclado e sem janela à vista vira "Olhando a tela".
+**Mais rápido, sem consultar a IA**
+
+- "Abra a Calculadora e calcule 128x47", "abra o Editor de Texto e escreva num documento novo: …" e "feche sem salvar" rodam direto. O resultado é lido na tela antes de ser contado. Se algo sai do esperado, a IA assume dali, sabendo o que já foi feito.
+- "Quanto é 128x47?" responde na hora.
+- Esses atalhos só valem para frases com um sentido só, e só apertam teclas no app certo. A autorização e a lista de bloqueio são as mesmas.
+- Com imagem, a tela é lida uma vez em vez de duas.
+
+**Autorização e correção**
+
+- O cartão diz em qual documento vai clicar e repete a pergunta do macOS. Isso vem da tela, nunca da IA.
+- Entre o cartão e o seu sim, se o documento ou o botão mudar, ele não clica e pergunta de novo.
+- Uma correção escrita no meio vale antes de qualquer ação, inclusive abrir app ou página. Nada do plano antigo roda depois dela.
+
+**O que aparece na barra**
+
+- Solta em cima do Dock ou fora da tela, a barra volta para a área livre, e nada a tira da mão durante o arraste.
+- O andamento diz o que acontece agora ("Lendo a página", "Preparando a resposta") e mostra os segundos quando a espera passa de 4.
+- "Editor de Texto" e outros nomes em português abrem na primeira tentativa.
+- A fonte da resposta é o site, e não o começo da busca.
+- Os três modos mostram o nome o tempo todo.
 
 ## Pronto na 1.5.1
 
@@ -193,5 +209,8 @@ Existe um atalho que não vamos usar: assinar sem certificado e dizer ao macOS p
 - ChatGPT na mesma velocidade do Claude: usar o `codex app-server`, que também fica aberto entre os passos. Hoje o Codex ainda abre de novo a cada resposta.
 - Testar um modelo só para escolher o próximo botão, como o Jev. O levantamento está em [ferramentas.md](ferramentas.md).
 - Falar sem apertar botão e ouvir a resposta.
+- Conferir a barra com dois monitores de verdade. Hoje isso só foi testado por simulação.
+- Modo local: escolher uma IA que roda no próprio Mac e mostrar na barra que nada sai dele.
+- Resposta de busca em menos de 10 s. O que falta é quase todo o tempo da IA: ler menos texto por página e manter o Codex aberto são os próximos passos a medir.
 - Parar também quando a pessoa mexe no mouse durante uma tarefa.
 - Atalho configurável na tela Geral.
