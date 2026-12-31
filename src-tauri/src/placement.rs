@@ -121,7 +121,18 @@ pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
         tokio::time::sleep(std::time::Duration::from_millis(8)).await;
     }
     window.state::<Sheet>().hold(false);
+    if !moved {
+        // The page took the press for itself, so macOS may leave the keyboard with the other app, and
+        // what the person types next would land there.
+        take_keyboard(window);
+    }
     Ok(moved)
+}
+
+fn take_keyboard(window: &WebviewWindow) {
+    let _ = window.set_focus();
+    let page: &tauri::Webview = window.as_ref();
+    let _ = page.set_focus();
 }
 
 /// In the simulator the system carries the bar, and one that stopped moving counts as released.
@@ -182,6 +193,8 @@ pub fn show(window: &WebviewWindow) {
     let _ = window.unminimize();
     keep_in_sight(window);
     let _ = window.set_focus();
+    let page: &tauri::Webview = window.as_ref();
+    let _ = page.set_focus();
 }
 
 /// macOS does not tell the app that a screen was unplugged, so it looks from time to time.

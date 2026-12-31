@@ -11,9 +11,10 @@ mao() { "$OUT/mao" "$@"; }
 foto() { screencapture -x "$OUT/$1.png"; }
 aparencia() { osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1"; sleep 1.5; }
 certo() { echo "  certo: $1"; }
-errado() { echo "  ERRADO: $1 (na frente: $(lsappinfo info -only name "$(lsappinfo front)"))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | sed 's/^/      /'; }
+frente() { lsappinfo info -only name "$(lsappinfo front)" | cut -d'"' -f4; }
+errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | cut -d' ' -f5- | sort -u | cut -c1-60 | paste -sd'|' - | sed 's/^/      /'; }
 # acha TEXTO: x y largura altura do primeiro elemento do OpenDive que tem esse texto
-acha() { mao texts "$PID" | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
+acha() { mao texts "$PID" | grep -E " AX(StaticText|Heading|Button|TextArea|RadioButton) " | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
 tem() { if [ -n "$(acha "$1")" ]; then certo "${2:-aparece} \"$1\""; else errado "não aparece \"$1\""; fi; }
 cliques() { mao texts "$(pgrep -x Safari)" | grep -o "Cliques na página: [0-9]*" | head -1 | grep -o "[0-9]*$"; }
 read -r W H <<< "$(mao screen)"
@@ -49,9 +50,11 @@ for look in claro escuro; do
   foto "$look-1-parada"
   antes=$(cliques)
   mao click $((X - 110)) "$Y"; sleep 0.8; foto "$look-2-clique-ao-lado"
-  [ "$(cliques)" != "$antes" ] && certo "o clique ao lado da barra chegou à página" || errado "a página não recebeu o clique ($antes)"
+  # O primeiro clique em uma janela que não está na frente só a traz para a frente: já prova que passou.
+  [ "$(frente)" = Safari ] || [ "$(cliques)" != "$antes" ] && certo "o clique ao lado da barra passou para o Safari" || errado "o clique ao lado da barra não passou"
   mao click "$X" "$Y"; sleep 0.8; foto "$look-3-aberta"
   tem "Fazer sozinho" "um toque abre a barra:"
+  [ "$(frente)" = OpenDive ] && certo "o teclado passou para o OpenDive" || errado "o teclado ficou em outro app"
   mao type "Quanto é 128x47?"; sleep 0.6; foto "$look-4-escrevendo"
   mao key 36; sleep 2.5; foto "$look-5-resposta"
   tem "$SOMA"
