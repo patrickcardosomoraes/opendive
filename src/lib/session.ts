@@ -13,7 +13,8 @@ export interface StepItem {
 }
 
 export type ChatItem =
-  | { kind: 'person'; id: string; text: string; from: string | null }
+  /** 'during' é o que a pessoa escreveu no meio de uma tarefa, para corrigir. */
+  | { kind: 'person'; id: string; text: string; from: string | null; during: boolean }
   | { kind: 'say'; id: string; text: string }
   | { kind: 'answer'; id: string; answer: Answer }
   | { kind: 'problem'; id: string; status: 'blocked' | 'error'; text: string }
@@ -31,6 +32,8 @@ export interface Conversation {
   phase: string;
   approval: ApprovalRequest | null;
   lastAction: AgentAction | null;
+  /** Notas que a pessoa fechou, pelo id do pedido. */
+  closed: string[];
 }
 
 const LOOKING = 'Olhando a tela';
@@ -44,6 +47,7 @@ export const EMPTY_CONVERSATION: Conversation = {
   phase: LOOKING,
   approval: null,
   lastAction: null,
+  closed: [],
 };
 
 export type ConversationInput =
@@ -51,6 +55,7 @@ export type ConversationInput =
   | { kind: 'person_said'; text: string }
   | { kind: 'approval_answered'; approved: boolean }
   | { kind: 'start_failed'; message: string }
+  | { kind: 'note_closed'; id: string }
   | { kind: 'cleared' };
 
 export function isActive(status: SessionStatus): boolean {
@@ -92,11 +97,13 @@ function lastSaid(items: ChatItem[]): string | null {
 export function conversationReducer(state: Conversation, ev: ConversationInput): Conversation {
   if (ev.kind === 'cleared') return isActive(state.status) ? state : EMPTY_CONVERSATION;
 
+  if (ev.kind === 'note_closed') return { ...state, closed: [...state.closed, ev.id] };
+
   const newId = `${state.task}-${state.items.length}`;
 
   // Aparece na hora, antes de o motor confirmar.
   if (ev.kind === 'person_said') {
-    const item: ChatItem = { kind: 'person', id: `${newId}-p`, text: ev.text, from: null };
+    const item: ChatItem = { kind: 'person', id: `${newId}-p`, text: ev.text, from: null, during: isActive(state.status) };
     return { ...state, items: [...state.items, item] };
   }
 
@@ -107,7 +114,7 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
 
   if (ev.kind === 'started') {
     const from = ev.requested_by ?? null;
-    const shown = state.items.findLast((i) => i.kind === 'person')?.text === ev.goal;
+    const asked = state.items.findLast((i) => i.kind === 'person');
     return {
       ...state,
       status: 'running',
@@ -116,7 +123,11 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       phase: LOOKING,
       approval: null,
       lastAction: null,
-      items: shown ? state.items : [...state.items, { kind: 'person', id: `${newId}-p`, text: ev.goal, from }],
+      items:
+        asked?.kind === 'person' && asked.text === ev.goal
+          ? // Uma correção que chegou tarde demais vira um pedido próprio.
+            put(state.items, { ...asked, during: false })
+          : [...state.items, { kind: 'person', id: `${newId}-p`, text: ev.goal, from, during: false }],
     };
   }
 

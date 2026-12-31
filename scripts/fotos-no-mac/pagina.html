@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+  <meta charset="utf-8" />
+  <title>Casa do Linho</title>
+  <style>
+    :root { --bg: #ffffff; --ink: #2a2723; --a: #e9e2d6; --b: #cbbca6; }
+    .escuro { --bg: #0e1013; --ink: #dcd7cf; --a: #1c232b; --b: #0a0d11; }
+    .cor { --bg: #ffffff; --ink: #1c1036; --a: #ff5a36; --b: #6a2bff; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, sans-serif; user-select: none; }
+    nav { display: flex; gap: 28px; padding: 16px 40px; } nav b { margin-right: auto; font-size: 19px; }
+    header { height: 380px; padding: 40px; box-sizing: border-box; background: linear-gradient(135deg, var(--a), var(--b)); }
+    h1 { max-width: 420px; margin: 0; font-size: 46px; line-height: 1.05; letter-spacing: -0.02em; }
+    .cor nav, .cor main { background: linear-gradient(90deg, #ffe14d, #2bd9a0); }
+    main { columns: 4; gap: 28px; padding: 28px 40px; }
+  </style>
+  <body>
+    <nav><b>Casa do Linho</b><span>Cortinas</span><span>Cama</span><span>Mesa</span><span id="n">Cliques na página: 0</span></nav>
+    <header><h1>Linho que filtra a luz da manhã</h1></header>
+    <main></main>
+    <script>
+      document.body.className = location.hash.slice(1);
+      document.querySelector('main').textContent = 'Cortina de linho natural, com caimento leve e barra pronta para instalar. '.repeat(24);
+      let n = 0;
+      addEventListener('mousedown', () => (document.getElementById('n').textContent = `Cliques na página: ${++n}`));
+    </script>
+  </body>
+</html>

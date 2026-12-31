@@ -99,6 +99,20 @@ jobs:
           codesign --verify --deep --strict "$RUNNER_TEMP/installed/OpenDive.app"
           hdiutil detach "$RUNNER_TEMP/disk"
 
+      # The look can only be judged on a real Mac: the glass is drawn by macOS. Never blocks the build.
+      - name: Take pictures of the app
+        continue-on-error: true
+        timeout-minutes: 6
+        run: ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
+
+      - name: Upload the pictures
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: OpenDive-fotos
+          path: ${{ runner.temp }}/fotos
+
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

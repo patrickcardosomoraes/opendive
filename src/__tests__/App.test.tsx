@@ -1,4 +1,4 @@
-import { act, render, screen, within, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -9,6 +9,13 @@ const send = async (text: string) => {
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('O que você quer fazer'), `${text}{Enter}`);
   return user;
+};
+
+const theBar = async () => (await screen.findByLabelText(/O que você quer fazer|Sua resposta|Corrigir/)).closest('form')!;
+/** Parada, a barra é só alça: um toque abre o campo, com os modos, a IA e os ajustes. */
+const openBar = async () => {
+  fireEvent.mouseDown(await theBar());
+  await waitFor(async () => expect(await theBar()).toHaveAttribute('data-state', 'write'));
 };
 
 type Started = Extract<SessionEvent, { kind: 'started' }>;
@@ -54,6 +61,8 @@ describe('barra', () => {
   it('troca o modo de ajuda e o convite do campo', async () => {
     const user = userEvent.setup();
     render(<App />);
+    expect(screen.queryByLabelText('Mostrar')).not.toBeInTheDocument();
+    await openBar();
     await user.click(await screen.findByLabelText('Mostrar'));
     expect(await screen.findByPlaceholderText('O que você quer que eu mostre?')).toBeInTheDocument();
     await user.click(screen.getByLabelText('Fazer comigo'));
@@ -116,7 +125,7 @@ describe('barra', () => {
     await screen.findByRole('alertdialog');
     await user.keyboard('{Escape}');
     expect(await screen.findByText(/Tudo bem, não fiz/)).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('O que a gente vai fazer?')).toBeEnabled();
+    expect(screen.getByPlaceholderText('Pergunte ou peça')).toBeEnabled();
   });
 
   it('o que se escreve durante a tarefa corrige a tarefa', async () => {
@@ -159,6 +168,8 @@ describe('barra', () => {
     const forget = vi.spyOn(bridge, 'newConversation');
     render(<App />);
     const user = await send('Me mostre onde exportar');
+    await screen.findByRole('log');
+    await openBar();
     await user.click(await screen.findByRole('button', { name: 'Nova conversa' }));
     expect(forget).toHaveBeenCalledOnce();
     expect(screen.queryByRole('log')).not.toBeInTheDocument();
@@ -184,7 +195,12 @@ describe('barra', () => {
     render(<App />);
     await user.click(await screen.findByRole('button', { name: 'Instalar' }));
     expect(install).toHaveBeenCalledOnce();
-    expect(await screen.findByText(failed)).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Não consegui copiar sozinho');
+    expect(alert).toHaveTextContent('Arraste o OpenDive para a pasta Aplicativos e abra de lá.');
+    // Fechado o erro, o que falta fazer volta a aparecer.
+    await user.click(screen.getByRole('button', { name: /Fechar a nota/ }));
+    expect(await screen.findByRole('button', { name: 'Instalar' })).toBeInTheDocument();
   });
 
   it('pede para reabrir depois de liberar a tela', async () => {
@@ -202,10 +218,92 @@ describe('barra', () => {
   });
 });
 
+describe('notas', () => {
+  const finished = (goal: string, headline: string, detail = ''): SessionEvent[] => [
+    started(goal),
+    { kind: 'completed', summary: `${headline}.`, steps: 1, answer: { headline, detail, source: 'Google' } },
+  ];
+  const ask3 = async () => {
+    const { emit } = await openWithEvents();
+    act(() => {
+      finished('Tempo em Santos', '24 a 29 °C').forEach(emit);
+      finished('Tempo em Campinas', '21 a 31 °C').forEach(emit);
+      finished('Tempo em Guarulhos', '19 a 31 °C').forEach(emit);
+    });
+    return { emit, user: userEvent.setup() };
+  };
+
+  it('a mais nova fica aberta e as outras se recolhem sozinhas', async () => {
+    const { user } = await ask3();
+    expect(screen.getByRole('heading', { name: '19 a 31 °C' })).toBeInTheDocument();
+    expect(screen.getAllByRole('heading')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Abrir a nota 24 a 29 °C' }));
+    expect(screen.getAllByRole('heading')).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: 'Recolher' }));
+    expect(screen.getAllByRole('heading')).toHaveLength(1);
+  });
+
+  it('cada nota fecha sozinha, sem fechar as outras', async () => {
+    const { user, emit } = await ask3();
+    await user.click(screen.getByRole('button', { name: 'Fechar a nota 21 a 31 °C' }));
+    expect(screen.queryByText('21 a 31 °C')).not.toBeInTheDocument();
+    expect(screen.getByText('24 a 29 °C')).toBeInTheDocument();
+    expect(screen.getByText('19 a 31 °C')).toBeInTheDocument();
+    // Uma nota fechada não volta quando chega a próxima.
+    act(() => finished('Tempo em Itu', '18 a 27 °C').forEach(emit));
+    expect(screen.queryByText('21 a 31 °C')).not.toBeInTheDocument();
+  });
+
+  it('a autorização e o Parar continuam à vista, com qualquer nota na tela', async () => {
+    const { emit } = await ask3();
+    act(() => {
+      emit(started('Limpar a Mesa'));
+      emit({ kind: 'approval_needed', request: ask({ type: 'run_shell', command: 'ls', summary: 'Listar' }) });
+    });
+    const card = screen.getByRole('alertdialog');
+    // Fora da lista, que rola quando há muitas notas.
+    expect(screen.getByRole('log')).not.toContainElement(card);
+    expect(within(card).queryByRole('button', { name: /Fechar/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Parar' })).toBeVisible();
+    expect(screen.getByText('Esperando você')).toBeInTheDocument();
+  });
+
+  it('o Parar também fica à vista enquanto a pessoa escreve uma correção', async () => {
+    const { emit } = await openWithEvents();
+    act(() => emit(started('Pesquise o tempo')));
+    const stop = vi.spyOn(bridge, 'stopAgent').mockResolvedValue();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Corrigir ou completar'), 'Em Santos');
+    await user.click(screen.getByRole('button', { name: 'Parar' }));
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('a resposta longa só abre quando a pessoa quer', async () => {
+    const { emit } = await openWithEvents();
+    act(() => finished('Compare cortinas', 'Três cortinas até R$ 210', 'Muitos detalhes. '.repeat(20)).forEach(emit));
+    const more = screen.getByRole('button', { name: 'Abrir a resposta' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.setup().click(more);
+    expect(screen.getByRole('button', { name: 'Mostrar menos' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('um erro sem conserto nos ajustes oferece tentar de novo', async () => {
+    const { emit } = await openWithEvents();
+    const start = vi.spyOn(bridge, 'startAgentTask').mockResolvedValue();
+    act(() => {
+      emit(started('Pesquise o tempo'));
+      emit({ kind: 'error', message: 'A página não abriu. O Mac está sem internet.' });
+    });
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Tentar de novo' }));
+    expect(start).toHaveBeenCalledWith('Pesquise o tempo');
+  });
+});
+
 describe('ajustes', () => {
   const open = async (section: string) => {
     const user = userEvent.setup();
     render(<App />);
+    await openBar();
     await user.click(await screen.findByRole('button', { name: 'Ajustes' }));
     await user.click(screen.getByRole('button', { name: section }));
     return user;
@@ -215,6 +313,7 @@ describe('ajustes', () => {
     const user = await open('IA');
     await user.click(screen.getByRole('radio', { name: /Ollama/ }));
     await user.click(screen.getByRole('button', { name: 'Voltar à barra' }));
+    await openBar();
     expect(await screen.findByRole('button', { name: 'Ollama' })).toBeInTheDocument();
   });
 

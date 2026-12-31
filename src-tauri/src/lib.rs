@@ -9,6 +9,7 @@ pub mod placement;
 pub mod quick;
 pub mod truth;
 pub mod safety;
+pub mod sheet;
 pub mod shortcuts;
 
 use agent::{AgentRuntime, ApprovalMap, Steering};
@@ -20,6 +21,7 @@ use models::{
     SessionEvent,
 };
 use providers::catalog::{self, ModelList};
+use sheet::{Block, Sheet};
 use providers::cli_bridges::detect_all_cli_bridges;
 use providers::claude_session::ClaudePool;
 use providers::MultiLlmRouter;
@@ -221,14 +223,12 @@ async fn start_agent_task(
     let window = app.get_webview_window("main");
     let platform = Arc::new(BehindBar::new(
         state.platform.clone(),
-        Arc::new(move |_on| {
+        Arc::new(move |on| {
+            let Some(window) = &window else { return };
+            window.state::<Sheet>().pass_clicks(on);
             // On Linux (simulator) this call crashes the event loop while the window is hidden.
             #[cfg(not(target_os = "linux"))]
-            if let Some(window) = &window {
-                let _ = window.set_ignore_cursor_events(_on);
-            }
-            #[cfg(target_os = "linux")]
-            let _ = &window;
+            let _ = window.set_ignore_cursor_events(on);
         }),
     ));
     let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone()));
@@ -326,23 +326,52 @@ async fn prepare_ai(state: State<'_, AppState>) -> Result<(), String> {
 
 /// Size and position together. Set one at a time, the bar would jump while it grows.
 #[tauri::command]
-fn place_bar(app: AppHandle, x: Option<f64>, y: Option<f64>, width: f64, height: f64) -> Result<(), String> {
+fn place_bar(app: AppHandle, x: Option<f64>, y: Option<f64>, width: f64, height: f64, glide: bool) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else { return Ok(()) };
-    app.run_on_main_thread(move || {
-        let _ = window.set_size(tauri::LogicalSize::new(width, height));
-        if let (Some(x), Some(y)) = (x, y) {
-            let _ = window.set_position(tauri::LogicalPosition::new(x, y));
-        }
-        placement::keep_in_sight(&window);
-    })
-    .map_err(|e| e.to_string())
+    app.run_on_main_thread(move || placement::place(&window, x.zip(y), (width, height), glide))
+        .map_err(|e| e.to_string())
 }
 
-/// macOS moves the bar by itself and never tells the page that the button was released. Answers when
-/// the drag is over, and whether the bar really moved.
+/// Answers when the person releases the bar, and whether it moved or was only clicked.
 #[tauri::command]
-async fn drag_ended(window: tauri::WebviewWindow) -> Result<bool, String> {
-    placement::drag_ended(&window).await.map_err(|e| e.to_string())
+async fn drag_bar(window: tauri::WebviewWindow) -> Result<bool, String> {
+    placement::drag(&window).await.map_err(|e| e.to_string())
+}
+
+/// The page says what it drew on the window. Answers whether there is glass behind it: without glass,
+/// the page uses a fill that is easy to read by itself.
+#[tauri::command]
+async fn draw_blocks(app: AppHandle, sheet: State<'_, Sheet>, blocks: Option<Vec<Block>>) -> Result<bool, String> {
+    sheet.draw(blocks.clone());
+    #[cfg(target_os = "macos")]
+    {
+        let Some(window) = app.get_webview_window("main") else { return Ok(false) };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let panes: Vec<_> =
+                blocks.unwrap_or_default().iter().map(|b| (b.x, b.y, b.width, b.height, b.radius)).collect();
+            let laid = window.ns_window().map(|ns| unsafe { macos::glass::lay(ns, &panes) });
+            let _ = tx.send(laid.unwrap_or(false));
+        })
+        .map_err(|e| e.to_string())?;
+        return rx.await.map_err(|e| e.to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, blocks);
+        Ok(false)
+    }
+}
+
+/// The glass follows the look of the window, so a look chosen in the settings has to reach macOS too.
+#[tauri::command]
+fn set_look(window: tauri::WebviewWindow, look: String) -> Result<(), String> {
+    let theme = match look.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(theme).map_err(|e| e.to_string())
 }
 
 fn sync_overlay_window(
@@ -436,8 +465,11 @@ pub fn run() {
                 .build(),
         )
         .manage(state)
+        .manage(Sheet::default())
         .setup(|app| {
             placement::watch(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            placement::watch_mouse(app.handle().clone());
             // Configure transparent overlay window to always be click-through
             #[cfg(not(target_os = "linux"))]
             if let Some(overlay) = app.get_webview_window("overlay") {
@@ -469,7 +501,9 @@ pub fn run() {
             new_conversation,
             prepare_ai,
             place_bar,
-            drag_ended,
+            drag_bar,
+            draw_blocks,
+            set_look,
             open_permission_settings,
             detect_cli_bridges,
             list_models,

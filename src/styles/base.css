@@ -26,8 +26,12 @@
   --red-wash: light-dark(rgb(191 36 21 / 0.09), rgb(255 110 90 / 0.16));
 
   --frame: 24px;
-  --bar-width: 500px;
-  --radius: 22px;
+  /* Medidas que o código da janela também usa. */
+  --wide: 470px;
+  --rest: 206px;
+  --thin: 40px;
+  --center: calc(var(--wide) / 2);
+  --room: 592px;
 
   color-scheme: light dark;
   accent-color: var(--blue);
@@ -109,14 +113,32 @@ svg {
   white-space: nowrap;
 }
 
-/* Preso à base: enquanto a janela cresce, o campo de texto não sai do lugar. */
+/*
+ * A janela é uma folha transparente de tamanho fixo. A barra fica presa a um dos lados dela e as
+ * notas abrem para o outro, então nada sai do lugar quando uma nota aparece.
+ */
 .stage {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  min-height: 100vh;
-  max-height: 100vh;
+  width: calc(var(--wide) + var(--frame) * 2);
+  max-height: calc(var(--room) + var(--frame) * 2);
   padding: var(--frame);
+}
+:root:not([data-side]) .stage:not([data-settings]) {
+  visibility: hidden;
+}
+:root[data-side='up'] .stage:not([data-settings]) {
+  top: auto;
+  bottom: 0;
+  flex-direction: column-reverse;
+}
+.stage[data-settings] {
+  position: static;
+  width: auto;
+  max-height: none;
 }
 .stage > * {
   flex-shrink: 0;

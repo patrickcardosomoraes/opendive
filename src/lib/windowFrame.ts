@@ -1,36 +1,130 @@
 import { availableMonitors, currentMonitor, getCurrentWindow, primaryMonitor, type Monitor } from '@tauri-apps/api/window';
-import { dragEnded, isTauriRuntime, placeBar } from './tauriBridge';
+import { dragBar, drawBlocks, isTauriRuntime, placeBar, type Block } from './tauriBridge';
 
-/** Margem transparente em volta da barra, onde a sombra é desenhada. Igual a --frame no CSS. */
+/** Margem transparente em volta do desenho, para a sombra. Igual a --frame no CSS. */
 const FRAME = 24;
-/** Igual a --bar-width no CSS. */
-const BAR_WIDTH = 500 + FRAME * 2;
+/** Largura da barra aberta, a peça mais larga. Igual a --wide no CSS. */
+const WIDE = 470;
+/** A barra parada. Iguais a --rest e --thin no CSS. */
+const REST = { width: 206, height: 40 };
+/** Folga entre o desenho e a borda da tela. */
+const EDGE = 8;
+/** A janela é uma folha transparente que nunca muda de tamanho: assim, nada pula quando uma nota abre. */
+export const SHEET = { width: WIDE + FRAME * 2, height: 640 };
 const SETTINGS_SIZE = { width: 820, height: 620 };
 /** Distância da base da tela quando o sistema não informa a área útil (altura comum do Dock). */
 const DOCK_FALLBACK = 88;
-const PLACE_KEY = 'opendive.place';
+const PLACE_KEY = 'opendive.spot';
 
-interface Anchor {
+/** O centro da barra parada na tela. É o que a pessoa escolhe quando arrasta. */
+export interface Spot {
   x: number;
-  bottom: number;
+  y: number;
 }
-interface Area {
+export interface Area {
   left: number;
   top: number;
   right: number;
   bottom: number;
 }
+export interface Layout {
+  /** Para onde as notas abrem: sempre o lado com mais espaço. */
+  side: 'down' | 'up';
+  /** Canto da janela. */
+  x: number;
+  y: number;
+  /** Centro da barra, contado do começo do desenho. Perto da borda, ela sai do meio da janela. */
+  center: number;
+  /** Altura que a barra e as notas podem usar sem sair da área livre. */
+  room: number;
+}
 
-/** Onde fica a base da barra. Só muda quando a pessoa arrasta. */
-let anchor: Anchor | null = null;
-let barHeight = 0;
-let dragged = false;
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
+
+/**
+ * No alto, para a direita e abaixo da barra de endereço dos navegadores: é onde menos se lê.
+ * Só vale até a pessoa arrastar.
+ */
+export function firstSpot(area: Area): Spot {
+  return { x: area.right - 190, y: area.top + 120 };
+}
+
+export function layoutAt(spot: Spot, area: Area): Layout {
+  const x = clamp(spot.x, area.left + EDGE + REST.width / 2, area.right - EDGE - REST.width / 2);
+  const y = clamp(spot.y, area.top + EDGE + REST.height / 2, area.bottom - EDGE - REST.height / 2);
+  const start = clamp(x - WIDE / 2, area.left + EDGE, area.right - EDGE - WIDE);
+  const side = y <= (area.top + area.bottom) / 2 ? 'down' : 'up';
+  const edge = side === 'down' ? y - REST.height / 2 : y + REST.height / 2;
+  const free = side === 'down' ? area.bottom - EDGE - edge : edge - area.top - EDGE;
+  return {
+    side,
+    x: start - FRAME,
+    y: side === 'down' ? edge - FRAME : edge + FRAME - SHEET.height,
+    center: x - start,
+    room: Math.min(free, SHEET.height - FRAME * 2),
+  };
+}
+
+/** Desfaz layoutAt: onde ficou a barra de uma janela que a pessoa soltou aqui. */
+function spotOf(window: { x: number; y: number }, now: Layout): Spot {
+  return {
+    x: window.x + FRAME + now.center,
+    y: now.side === 'down' ? window.y + FRAME + REST.height / 2 : window.y + SHEET.height - FRAME - REST.height / 2,
+  };
+}
+
+export interface Frame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** O espaço da barra com uma nota de autorização, que pode surgir a qualquer momento da tarefa. */
+const BUSY = { width: 340, height: 200 };
+/** Quanto pode ficar coberto sem atrapalhar. Os botões de um painel ficam na beirada dele. */
+const TOLERATED = 0.02;
+
+function busyFrame(spot: Spot, area: Area): Frame {
+  const at = layoutAt(spot, area);
+  const top = at.side === 'down' ? at.y + FRAME : at.y + SHEET.height - FRAME - BUSY.height;
+  return { x: at.x + FRAME + clamp(at.center - BUSY.width / 2, 0, WIDE - BUSY.width), y: top, ...BUSY };
+}
+
+/**
+ * Onde a barra menos cobre a janela em que o OpenDive está trabalhando. Só sai do lugar da pessoa
+ * quando isso ajuda de verdade: com uma janela que ocupa a tela toda, fica onde está.
+ */
+export function stepAside(home: Spot, area: Area, work: Frame): Spot {
+  const covered = (spot: Spot) => {
+    const bar = busyFrame(spot, area);
+    const across = Math.min(bar.x + bar.width, work.x + work.width) - Math.max(bar.x, work.x);
+    const down = Math.min(bar.y + bar.height, work.y + work.height) - Math.max(bar.y, work.y);
+    // Um painel pequeno quase todo coberto pesa tanto quanto a barra toda sobre uma janela grande.
+    return (Math.max(across, 0) * Math.max(down, 0)) / Math.min(bar.width * bar.height, work.width * work.height);
+  };
+  const now = covered(home);
+  if (now <= TOLERATED) return home;
+  const spots = [home.x, area.left, area.right].flatMap((x) => [home.y, area.top, area.bottom].map((y) => ({ x, y })));
+  const far = (s: Spot) => Math.hypot(s.x - home.x, s.y - home.y);
+  const best = spots.reduce((a, b) => {
+    const gain = covered(a) - covered(b);
+    return gain > 0.02 || (Math.abs(gain) <= 0.02 && far(b) < far(a)) ? b : a;
+  });
+  return covered(best) < now / 2 ? best : home;
+}
+
+/** Onde a pessoa quer a barra. Só muda quando ela arrasta. */
+let home: Spot | null = null;
+let shown: Layout | null = null;
 /** Enquanto a pessoa segura a barra, nada mais a move. */
 let dragging = false;
 let inSettings = false;
+/** A janela em uso durante a tarefa. Depois dela, a barra volta para onde a pessoa a deixou. */
+let work: Frame | null = null;
 let queue: Promise<void> = Promise.resolve();
 
-/** Uma mudança de cada vez: tamanho e posição lidos no meio de outra troca sairiam errados. */
+/** Uma mudança de cada vez: a posição lida no meio de outra troca sairia errada. */
 function enqueue(task: () => Promise<void>): Promise<void> {
   queue = queue.then(task).catch((err) => {
     console.warn('[OpenDive] Não foi possível ajustar a janela:', err);
@@ -38,41 +132,53 @@ function enqueue(task: () => Promise<void>): Promise<void> {
   return queue;
 }
 
-/** O que se usa com o mouse. O resto da barra serve para arrastar. */
+/** O que se usa com o mouse. O resto da barra e das notas serve para arrastar. */
 const NOT_A_HANDLE = 'button, input, textarea, select, a, label, summary, pre, [data-text]';
 
 export function isHandle(target: EventTarget | null): boolean {
   return target instanceof Element && !target.closest(NOT_A_HANDLE);
 }
 
-if (isTauriRuntime()) {
-  document.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || !isHandle(e.target)) return;
-    // Sem isto, o campo perderia o foco a cada arraste.
-    e.preventDefault();
-    void drag();
-  });
-}
+/** A barra parada é toda alça: um toque sem arrastar abre o campo. */
+export const BAR_CLICK = 'opendive:bar-click';
 
-/** Ao soltar, a barra volta para a área livre, em vez de ficar embaixo do Dock ou fora da tela. */
-async function drag(): Promise<void> {
-  dragging = true;
-  try {
-    await getCurrentWindow().startDragging();
-    dragged = (await dragEnded()) || dragged;
-  } catch (err) {
-    // Sem saber se ela se moveu, vale ler a posição de novo.
-    dragged = true;
-    console.warn('[OpenDive] Não foi possível acompanhar o arraste:', err);
-  } finally {
-    dragging = false;
+document.addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !isHandle(e.target)) return;
+  // Sem isto, o campo perderia o foco a cada arraste.
+  e.preventDefault();
+  void drag(e.target as Element);
+});
+
+async function drag(target: Element): Promise<void> {
+  let moved = false;
+  if (isTauriRuntime()) {
+    dragging = true;
+    try {
+      moved = await dragBar();
+      if (moved && !inSettings) await readSpot();
+    } catch (err) {
+      console.warn('[OpenDive] Não foi possível acompanhar o arraste:', err);
+    } finally {
+      dragging = false;
+    }
   }
-  if (lastHeight && !inSettings) await fitBar(lastHeight);
+  if (!moved) target.dispatchEvent(new CustomEvent(BAR_CLICK, { bubbles: true }));
+  // Ao soltar, ela volta para a área livre, em vez de ficar embaixo do Dock ou fora da tela.
+  else await settle(true);
 }
 
-/** Sem tela atual, a barra está fora de todas: quem tirou o monitor externo a deixou lá. */
-async function reachableMonitor(): Promise<Monitor | null> {
-  return (await currentMonitor()) ?? (await primaryMonitor()) ?? (await availableMonitors())[0] ?? null;
+async function readSpot(): Promise<void> {
+  if (!shown) return;
+  const win = getCurrentWindow();
+  home = spotOf((await win.outerPosition()).toLogical(await win.scaleFactor()), shown);
+  // Quem arrastou escolheu o lugar: a barra não sai mais dali por causa desta janela.
+  work = null;
+  const area = await nearestArea(home);
+  if (!area) return;
+  // A posição guardada vale para a próxima abertura, então nunca pode ser fora da tela.
+  const at = layoutAt(home, area);
+  home = spotOf(at, at);
+  localStorage.setItem(PLACE_KEY, JSON.stringify(home));
 }
 
 function areaOf(monitor: Monitor): Area {
@@ -89,140 +195,127 @@ function areaOf(monitor: Monitor): Area {
   return { left: at.x, right: at.x + room.width, top: at.y, bottom: at.y + room.height };
 }
 
-/** Mantém a barra inteira na tela: perto do topo, ela cresce para baixo. */
-export function placeInside(at: Anchor, height: number, area: Area): { x: number; y: number } {
-  const x = Math.min(Math.max(at.x, area.left - FRAME), area.right - BAR_WIDTH + FRAME);
-  const bottom = Math.min(at.bottom, area.bottom + FRAME);
-  return { x, y: Math.max(bottom - height, area.top - FRAME) };
-}
-
-export interface Frame {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-/** Quanto pode ficar coberto sem atrapalhar. Os botões de um painel ficam na beirada dele. */
-const TOLERATED = 0.02;
-
 /**
- * Onde a barra menos cobre a janela em que o OpenDive está trabalhando. Só sai do lugar da pessoa
- * quando isso ajuda de verdade: com uma janela que ocupa a tela toda, fica onde está.
+ * A tela em que a barra está. Não serve perguntar pela tela da janela: a folha é maior que a barra
+ * e pode ter o meio em outra. Sem nenhuma por perto, quem tirou o monitor externo a deixou lá.
  */
-export function stepAside(home: { x: number; y: number }, height: number, area: Area, work: Frame): { x: number; y: number } {
-  const covered = (spot: { x: number; y: number }) => {
-    const [x, y] = [spot.x + FRAME, spot.y + FRAME];
-    const [w, h] = [BAR_WIDTH - FRAME * 2, height - FRAME * 2];
-    const across = Math.min(x + w, work.x + work.width) - Math.max(x, work.x);
-    const down = Math.min(y + h, work.y + work.height) - Math.max(y, work.y);
-    // Um painel pequeno quase todo coberto pesa tanto quanto a barra toda sobre uma janela grande.
-    return (Math.max(across, 0) * Math.max(down, 0)) / Math.min(w * h, work.width * work.height);
-  };
-  const now = covered(home);
-  if (now <= TOLERATED) return home;
-  const left = area.left - FRAME;
-  const right = area.right - BAR_WIDTH + FRAME;
-  const top = area.top - FRAME;
-  const bottom = area.bottom - height + FRAME;
-  const spots = [home.x, left, right].flatMap((x) => [home.y, top, bottom].map((y) => ({ x, y })));
-  const far = (s: { x: number; y: number }) => Math.hypot(s.x - home.x, s.y - home.y);
-  const best = spots.reduce((a, b) => {
-    const gain = covered(a) - covered(b);
-    return gain > 0.02 || (Math.abs(gain) <= 0.02 && far(b) < far(a)) ? b : a;
-  });
-  return covered(best) < now / 2 ? best : home;
+async function nearestArea(spot: Spot): Promise<Area | null> {
+  for (const monitor of await availableMonitors()) {
+    const scale = monitor.scaleFactor;
+    const at = monitor.position.toLogical(scale);
+    const size = monitor.size.toLogical(scale);
+    if (spot.x >= at.x && spot.x < at.x + size.width && spot.y >= at.y && spot.y < at.y + size.height) {
+      return areaOf(monitor);
+    }
+  }
+  const main = (await primaryMonitor()) ?? (await currentMonitor());
+  return main && areaOf(main);
 }
 
-/** A janela em uso durante a tarefa. Depois dela, a barra volta para onde a pessoa a deixou. */
-let work: Frame | null = null;
-let lastHeight = 0;
-
-export function workOn(frame: Frame | null): void {
-  if (JSON.stringify(frame) === JSON.stringify(work)) return;
-  work = frame;
-  if (lastHeight) void fitBar(lastHeight);
-}
-
-function savedAnchor(): Anchor | null {
+function savedSpot(): Spot | null {
   try {
-    const saved = JSON.parse(localStorage.getItem(PLACE_KEY) ?? 'null') as Anchor | null;
-    return saved && Number.isFinite(saved.x) && Number.isFinite(saved.bottom) ? saved : null;
+    const saved = JSON.parse(localStorage.getItem(PLACE_KEY) ?? 'null') as Spot | null;
+    return saved && Number.isFinite(saved.x) && Number.isFinite(saved.y) ? saved : null;
   } catch {
     return null;
   }
 }
 
-/**
- * Lê a posição só depois de um arraste. Ler sempre misturaria a posição antiga com uma troca
- * de tamanho que o sistema ainda não terminou.
- */
-async function currentAnchor(area: Area | null): Promise<Anchor | null> {
-  if (anchor && dragged) {
-    // Quem arrastou escolheu o lugar: ela não sai mais dali nesta janela.
-    work = null;
-    const win = getCurrentWindow();
-    const pos = (await win.outerPosition()).toLogical(await win.scaleFactor());
-    anchor = { x: pos.x, bottom: pos.y + barHeight };
-    // A posição guardada vale para a próxima abertura, então nunca pode ser fora da tela.
-    if (area) {
-      const spot = placeInside(anchor, barHeight, area);
-      anchor = { x: spot.x, bottom: spot.y + barHeight };
-    }
-    localStorage.setItem(PLACE_KEY, JSON.stringify(anchor));
-  }
-  dragged = false;
-  anchor ??= savedAnchor();
-  if (!anchor && area) {
-    anchor = { x: (area.left + area.right - BAR_WIDTH) / 2, bottom: area.bottom };
-  }
-  return anchor;
-}
-
-/**
- * Mede a barra inteira e, enquanto a janela ainda é menor que ela, encolhe só a conversa.
- * Sem isto, o topo da barra ficaria cortado até o sistema aumentar a janela.
- */
-export function holdToWindow(bar: HTMLElement): number {
-  const list = bar.querySelector<HTMLElement>('.chat-list');
-  bar.style.removeProperty('--room');
-  const height = bar.offsetHeight;
-  const excess = height + FRAME * 2 - window.innerHeight;
-  if (list && excess > 0) {
-    const wasAtEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
-    bar.style.setProperty('--room', `${Math.max(list.offsetHeight - excess, 0)}px`);
-    if (wasAtEnd) list.scrollTop = list.scrollHeight;
-  }
-  return height;
-}
-
-/**
- * Ajusta a janela à altura da barra. A base fica parada e a conversa cresce para cima,
- * então o campo de texto não sai do lugar.
- */
-export function fitBar(contentHeight: number): Promise<void> {
-  if (!isTauriRuntime()) return Promise.resolve();
-  lastHeight = contentHeight;
-  if (dragging) return Promise.resolve();
+/** Põe a barra no lugar dela. Chamar de novo sem nada ter mudado não faz diferença na tela. */
+export function settle(glide = false): Promise<void> {
+  const root = document.documentElement;
+  if (!isTauriRuntime()) root.dataset.side = 'down';
+  if (!isTauriRuntime() || dragging || inSettings) return Promise.resolve();
   return enqueue(async () => {
-    const monitor = await reachableMonitor();
-    const area = monitor && areaOf(monitor);
-    const at = await currentAnchor(area);
-    barHeight = Math.ceil(contentHeight) + FRAME * 2;
-    const home = at && area && placeInside(at, barHeight, area);
-    const spot = home && area ? (work ? stepAside(home, barHeight, area, work) : home) : at && { x: at.x, y: at.bottom - barHeight };
-    await placeBar(BAR_WIDTH, barHeight, spot);
+    home ??= savedSpot();
+    const area = await nearestArea(home ?? { x: NaN, y: NaN });
+    if (!area || dragging || inSettings) return;
+    home ??= firstSpot(area);
+    const spot = work ? stepAside(home, area, work) : home;
+    shown = layoutAt(spot, area);
+    root.dataset.side = shown.side;
+    root.style.setProperty('--center', `${shown.center}px`);
+    root.style.setProperty('--room', `${shown.room}px`);
+    await placeBar(SHEET.width, SHEET.height, { x: shown.x, y: shown.y }, glide);
+  }).finally(() => {
+    // Nada aparece antes de a barra ter lugar, mas um erro aqui não pode deixá-la invisível.
+    root.dataset.side ??= 'down';
   });
 }
 
-/** Abre os ajustes no lugar da barra e guarda onde ela estava. */
+export function workOn(frame: Frame | null): void {
+  if (JSON.stringify(frame) === JSON.stringify(work)) return;
+  work = frame;
+  void settle(true);
+}
+
+/** Quadros iguais seguidos até concluir que nada mais se mexe. */
+const QUIET_FRAMES = 6;
+
+function measure(stage: HTMLElement): Block[] {
+  return [...stage.querySelectorAll<HTMLElement>('[data-block]')].flatMap((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    if (width === 0 || height === 0) return [];
+    return [{ x, y, width, height, radius: parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0 }];
+  });
+}
+
+/**
+ * Conta ao sistema o que está desenhado: o vidro fica só atrás disso, e no resto da janela o mouse
+ * passa para o app de trás. Acompanha as animações quadro a quadro e para quando tudo para.
+ */
+export function followBlocks(stage: HTMLElement): () => void {
+  if (!isTauriRuntime() || typeof ResizeObserver === 'undefined') return () => {};
+  let frame = 0;
+  let quiet = 0;
+  let last = '';
+  const look = () => {
+    frame = 0;
+    const blocks = measure(stage);
+    const now = JSON.stringify(blocks);
+    quiet = now === last ? quiet + 1 : 0;
+    if (now !== last) {
+      last = now;
+      void drawBlocks(blocks).then(
+        (glass) => (document.documentElement.dataset.glass = String(glass)),
+        (err) => console.warn('[OpenDive] Não foi possível desenhar o vidro:', err)
+      );
+    }
+    if (quiet < QUIET_FRAMES) frame = requestAnimationFrame(look);
+  };
+  const wake = () => {
+    quiet = 0;
+    frame ||= requestAnimationFrame(look);
+  };
+  const sizes = new ResizeObserver(wake);
+  const watchAll = () => {
+    sizes.disconnect();
+    stage.querySelectorAll('[data-block]').forEach((el) => sizes.observe(el));
+    wake();
+  };
+  const changes = new MutationObserver(watchAll);
+  changes.observe(stage, { childList: true, subtree: true, characterData: true });
+  const place = new MutationObserver(wake);
+  place.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-side'] });
+  stage.addEventListener('scroll', wake, true);
+  watchAll();
+  return () => {
+    cancelAnimationFrame(frame);
+    sizes.disconnect();
+    changes.disconnect();
+    place.disconnect();
+    stage.removeEventListener('scroll', wake, true);
+  };
+}
+
+/** Abre os ajustes no meio da tela. */
 export function openSettingsFrame(): Promise<void> {
   inSettings = true;
   if (!isTauriRuntime()) return Promise.resolve();
   return enqueue(async () => {
-    const monitor = await reachableMonitor();
-    const area = monitor && areaOf(monitor);
-    await currentAnchor(area);
+    const area = await nearestArea(home ?? { x: NaN, y: NaN });
+    // Os ajustes ocupam a janela toda, com fundo próprio.
+    await drawBlocks(null);
     // Sem isto, os ajustes cobririam o painel de permissões do macOS que eles mesmos abrem.
     await getCurrentWindow().setAlwaysOnTop(false);
     await placeBar(
@@ -231,16 +324,17 @@ export function openSettingsFrame(): Promise<void> {
       area && {
         x: (area.left + area.right - SETTINGS_SIZE.width) / 2,
         y: (area.top + area.bottom - SETTINGS_SIZE.height) / 2,
-      }
+      },
+      false
     );
   });
 }
 
-/** Devolve a janela à barra, sem confundir um arraste dos ajustes com um arraste dela. */
+/** Devolve a janela à barra. */
 export function closeSettingsFrame(): void {
   inSettings = false;
-  dragged = false;
   if (isTauriRuntime()) void enqueue(() => getCurrentWindow().setAlwaysOnTop(true));
+  void settle();
 }
 
 export async function hideBar(): Promise<void> {

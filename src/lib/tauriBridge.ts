@@ -10,6 +10,7 @@ import type {
   ScreenContext,
   SessionEvent,
   ModelList,
+  ThemePreference,
 } from '../types/opendive';
 
 export function isTauriRuntime(): boolean {
@@ -228,9 +229,27 @@ export async function reopenApp(): Promise<void> {
   if (isTauriRuntime()) await invoke('reopen_app');
 }
 
-/** Espera o fim do arraste e diz se a barra saiu do lugar. */
-export async function dragEnded(): Promise<boolean> {
-  return isTauriRuntime() ? invoke<boolean>('drag_ended') : false;
+/** Leva a barra com o mouse até a pessoa soltar. Falso quando foi só um toque. */
+export async function dragBar(): Promise<boolean> {
+  return isTauriRuntime() ? invoke<boolean>('drag_bar') : false;
+}
+
+/** Um pedaço desenhado da janela, contado do canto dela. O primeiro é a barra. */
+export interface Block {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius: number;
+}
+
+/** Diz se há vidro do sistema atrás do desenho. */
+export async function drawBlocks(blocks: Block[] | null): Promise<boolean> {
+  return isTauriRuntime() ? invoke<boolean>('draw_blocks', { blocks }) : false;
+}
+
+export async function setLook(look: ThemePreference): Promise<void> {
+  if (isTauriRuntime()) await invoke('set_look', { look });
 }
 
 export async function installApp(): Promise<void> {
@@ -397,10 +416,11 @@ export async function prepareAi(): Promise<void> {
 export async function placeBar(
   width: number,
   height: number,
-  spot: { x: number; y: number } | null
+  spot: { x: number; y: number } | null,
+  glide: boolean
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke('place_bar', { x: spot?.x ?? null, y: spot?.y ?? null, width, height });
+    await invoke('place_bar', { x: spot?.x ?? null, y: spot?.y ?? null, width, height, glide });
   }
 }
 
@@ -569,6 +589,11 @@ export async function subscribeOverlaySync(
     );
   }
   return () => {};
+}
+
+/** O motor trouxe a barra de volta para uma tela. */
+export async function subscribeBarRescued(handler: () => void): Promise<UnlistenFn> {
+  return isTauriRuntime() ? listen('opendive://bar-rescued', () => handler()) : () => {};
 }
 
 export async function subscribeFocusCommandBar(handler: () => void): Promise<UnlistenFn> {

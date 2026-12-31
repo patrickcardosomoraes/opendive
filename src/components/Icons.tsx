@@ -19,9 +19,9 @@ function Icon({ children, size = 18 }: { children: ReactNode; size?: number }) {
 }
 
 /** Marca do OpenDive: o traço de um mergulho, com descida, ponto mais fundo e parada na subida. */
-export function Mark({ size = 30, live = false }: { size?: number; live?: boolean }) {
+export function Mark({ size = 30, live = false, bare = false }: { size?: number; live?: boolean; bare?: boolean }) {
   return (
-    <svg aria-hidden="true" className="mark" data-live={live} width={size} height={size} viewBox="0 0 32 32">
+    <svg aria-hidden="true" className="mark" data-live={live} data-bare={bare} width={size} height={size} viewBox={bare ? '3 4 26 24' : '0 0 32 32'}>
       <rect className="mark-bg" width="32" height="32" rx="9" />
       <path
         className="mark-line"

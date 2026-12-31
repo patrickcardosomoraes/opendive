@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { approvalText } from '../lib/session';
 import type { ApprovalRequest } from '../types/opendive';
 import { IconAlert } from './Icons';
+import { Note } from './Notes';
 
 /** O cartão pode aparecer bem embaixo do cursor: o "sim" só vale depois deste tempo. */
 const ARM_DELAY_MS = 450;
@@ -31,7 +32,7 @@ export function ApprovalCard({ request, requestedBy, onDecision }: ApprovalCardP
   }, []);
 
   return (
-    <section
+    <Note
       className="ask"
       role="alertdialog"
       aria-labelledby="ask-title"
@@ -80,6 +81,6 @@ export function ApprovalCard({ request, requestedBy, onDecision }: ApprovalCardP
           {text.confirm}
         </button>
       </div>
-    </section>
+    </Note>
   );
 }

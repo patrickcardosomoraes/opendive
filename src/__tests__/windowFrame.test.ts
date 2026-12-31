@@ -1,33 +1,66 @@
 import { describe, expect, it } from 'vitest';
-import { isHandle, placeInside, stepAside } from '../lib/windowFrame';
+import { firstSpot, isHandle, layoutAt, SHEET, stepAside, type Area } from '../lib/windowFrame';
 
-const area = { left: 0, top: 25, right: 1440, bottom: 820 };
+/** O MacBook Air dele, com a barra de menus e o Dock na direita. */
+const area: Area = { left: 0, top: 33, right: 1396, bottom: 956 };
+const visible = (spot: { x: number; y: number }, width: number, height: number) => {
+  const at = layoutAt(spot, area);
+  const left = at.x + 24 + Math.max(0, Math.min(at.center - width / 2, 470 - width));
+  const top = at.side === 'down' ? at.y + 24 : at.y + SHEET.height - 24 - height;
+  return { left, top, right: left + width, bottom: top + height };
+};
+const CORNERS = [
+  { x: -50, y: -50 },
+  { x: 3000, y: -50 },
+  { x: -50, y: 3000 },
+  { x: 3000, y: 3000 },
+  { x: 700, y: 480 },
+];
 
 describe('posição da barra', () => {
-  it('cresce para cima com a base parada', () => {
-    expect(placeInside({ x: 400, bottom: 800 }, 200, area)).toEqual({ x: 400, y: 600 });
-    expect(placeInside({ x: 400, bottom: 800 }, 420, area)).toEqual({ x: 400, y: 380 });
+  it('fica inteira na área livre em qualquer canto, parada, aberta ou com notas', () => {
+    for (const spot of CORNERS) {
+      for (const [w, h] of [[206, 40], [470, 76], [316, layoutAt(spot, area).room]]) {
+        const box = visible(spot, w, h);
+        expect(box.left).toBeGreaterThanOrEqual(area.left);
+        expect(box.right).toBeLessThanOrEqual(area.right);
+        expect(box.top).toBeGreaterThanOrEqual(area.top);
+        expect(box.bottom).toBeLessThanOrEqual(area.bottom);
+      }
+    }
   });
 
-  it('perto do topo, cresce para baixo em vez de sair da tela', () => {
-    expect(placeInside({ x: 400, bottom: 200 }, 420, area).y).toBe(1);
+  it('abre as notas para o lado livre', () => {
+    expect(layoutAt({ x: 700, y: 60 }, area).side).toBe('down');
+    expect(layoutAt({ x: 700, y: 900 }, area).side).toBe('up');
+    // Uma nota nunca passa por cima da barra: sobra espaço para ela em qualquer altura.
+    for (let y = 40; y < 950; y += 10) expect(layoutAt({ x: 700, y }, area).room).toBeGreaterThan(400);
   });
 
-  it('volta para dentro quando a tela ficou menor', () => {
-    const spot = placeInside({ x: 2600, bottom: 1400 }, 200, area);
-    expect(spot.x).toBeLessThan(area.right);
-    expect(spot.y + 200).toBeLessThanOrEqual(area.bottom + 24);
+  it('não sai do lugar quando a barra cresce ou uma nota abre', () => {
+    const at = { x: 700, y: 200 };
+    expect(visible(at, 206, 40).top).toBe(visible(at, 470, 76).top);
+    const low = { x: 700, y: 800 };
+    expect(visible(low, 206, 40).bottom).toBe(visible(low, 470, 76).bottom);
+  });
+
+  it('começa sem cobrir o endereço do navegador nem o meio da página', () => {
+    const spot = firstSpot(area);
+    // Abas, endereço e favoritos do Chrome em tela cheia ocupam cerca de 115 px.
+    expect(visible(spot, 206, 40).top).toBeGreaterThan(area.top + 90);
+    expect(visible(spot, 316, 200).left).toBeGreaterThan(area.right * 0.7);
+    expect(layoutAt(spot, area).side).toBe('down');
   });
 
   it('sai da frente do painel em que vai clicar, e só quando ajuda', () => {
     // Caso real de 31/12: a barra cobria os botões do painel de salvar.
-    const home = { x: 80, y: 370 };
     const panel = { x: 262, y: 200, width: 411, height: 240 };
-    const spot = stepAside(home, 420, area, panel);
-    const clear = spot.x + 24 >= 673 || spot.x + 524 <= 262 || spot.y + 24 >= 440 || spot.y + 396 <= 200;
+    const box = visible(stepAside({ x: 450, y: 400 }, area, panel), 340, 200);
+    const clear = box.left >= 673 || box.right <= 262 || box.top >= 440 || box.bottom <= 200;
     expect(clear).toBe(true);
-    expect(stepAside(home, 420, area, { x: 900, y: 100, width: 300, height: 200 })).toEqual(home);
-    expect(stepAside(home, 420, area, { x: 0, y: 25, width: 1440, height: 795 })).toEqual(home);
+    const home = { x: 450, y: 400 };
+    expect(stepAside(home, area, { x: 900, y: 100, width: 300, height: 200 })).toEqual(home);
+    expect(stepAside(home, area, { x: 0, y: 33, width: 1396, height: 923 })).toEqual(home);
   });
 
   it('arrasta por qualquer área que não se usa com o mouse', () => {

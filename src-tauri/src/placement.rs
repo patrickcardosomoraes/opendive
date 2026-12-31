@@ -1,11 +1,14 @@
 //! Keeps the bar where the person can reach it, whatever happens to the screens.
 
-use tauri::{AppHandle, Manager, Monitor, WebviewWindow};
+use crate::sheet::Sheet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, Monitor, WebviewWindow};
 
-/// Transparent margin around the bar, which may stay outside. The same as FRAME in windowFrame.ts.
-const FRAME: f64 = 24.0;
+/// Space between the bar and the edge of the screen when it comes back.
+const EDGE: f64 = 8.0;
 /// With less than this in sight there is nothing to click or drag.
-const IN_SIGHT: (f64, f64) = (FRAME + 120.0, FRAME + 40.0);
+const IN_SIGHT: (f64, f64) = (110.0, 26.0);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
@@ -15,11 +18,11 @@ pub struct Area {
     pub height: f64,
 }
 
-/// Where to put a window that no screen shows. The first screen is the main one.
-pub fn back_in_sight(window: Area, screens: &[Area]) -> Option<(f64, f64)> {
+/// Where to put a bar that no screen shows. The first screen is the main one.
+pub fn back_in_sight(bar: Area, screens: &[Area]) -> Option<(f64, f64)> {
     let shows = |s: &Area| {
-        let width = (window.x + window.width).min(s.x + s.width) - window.x.max(s.x);
-        let height = (window.y + window.height).min(s.y + s.height) - window.y.max(s.y);
+        let width = (bar.x + bar.width).min(s.x + s.width) - bar.x.max(s.x);
+        let height = (bar.y + bar.height).min(s.y + s.height) - bar.y.max(s.y);
         width >= IN_SIGHT.0 && height >= IN_SIGHT.1
     };
     let main = screens.first()?;
@@ -28,11 +31,11 @@ pub fn back_in_sight(window: Area, screens: &[Area]) -> Option<(f64, f64)> {
     }
     let inside = |at: f64, size: f64, start: f64, room: f64| {
         // Taller than the screen: the top wins, with the button that closes it.
-        at.min(start + room + FRAME - size).max(start - FRAME)
+        at.min(start + room - EDGE - size).max(start + EDGE)
     };
     Some((
-        inside(window.x, window.width, main.x, main.width),
-        inside(window.y, window.height, main.y, main.height),
+        inside(bar.x, bar.width, main.x, main.width),
+        inside(bar.y, bar.height, main.y, main.height),
     ))
 }
 
@@ -43,57 +46,134 @@ fn area_of(monitor: &Monitor) -> Area {
     Area { x: at.x, y: at.y, width: size.width, height: size.height }
 }
 
-/// Only on the main thread. Does nothing while a screen shows the bar.
-pub fn keep_in_sight(window: &WebviewWindow) {
+/// Where the window has to go for a screen to show the bar. Nothing when one already does.
+fn way_back(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let sheet = window.state::<Sheet>();
+    if sheet.is_held() {
+        return None;
+    }
     let (Ok(at), Ok(size), Ok(scale)) = (window.outer_position(), window.outer_size(), window.scale_factor()) else {
-        return;
+        return None;
     };
     let main = window.primary_monitor().ok().flatten();
     let others = window.available_monitors().unwrap_or_default();
     let screens: Vec<Area> = main.iter().chain(&others).map(area_of).collect();
     let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
-    let bar = Area { x: at.x, y: at.y, width: size.width, height: size.height };
-    if let Some((x, y)) = back_in_sight(bar, &screens) {
+    let bar = sheet.bar_on_screen(Area { x: at.x, y: at.y, width: size.width, height: size.height });
+    back_in_sight(bar, &screens).map(|(x, y)| (at.x + x - bar.x, at.y + y - bar.y))
+}
+
+/// Only on the main thread. Does nothing while a screen shows the bar.
+fn keep_in_sight(window: &WebviewWindow) {
+    if let Some((x, y)) = way_back(window) {
+        move_to(window, x, y);
+    }
+}
+
+/// Only on the main thread.
+fn move_to(window: &WebviewWindow, x: f64, y: f64) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = window.ns_window() {
+        unsafe { crate::macos::glass::move_to(ns, x, y) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+}
+
+/// Size and place together, only on the main thread. The page already chose a place inside a screen.
+/// Checking it here would be wrong: what is drawn is only known again after the page moves too.
+pub fn place(window: &WebviewWindow, at: Option<(f64, f64)>, size: (f64, f64), glide: bool) {
+    #[cfg(target_os = "macos")]
+    if let (Some((x, y)), Ok(ns)) = (at, window.ns_window()) {
+        unsafe { crate::macos::glass::place(ns, x, y, size.0, size.1, glide) };
+        return;
+    }
+    let _ = glide;
+    let _ = window.set_size(tauri::LogicalSize::new(size.0, size.1));
+    if let Some((x, y)) = at {
         let _ = window.set_position(tauri::LogicalPosition::new(x, y));
     }
 }
 
+/// How far the mouse goes before it counts as a drag and not as a click.
 #[cfg(target_os = "macos")]
-fn holds_the_button() -> Option<bool> {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        // Combined session state, left button.
-        fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+const A_CLICK: f64 = 3.0;
+
+/// Carries the bar with the mouse until the person releases it. False means it was only a click.
+/// The bar is moved here and not by macOS, which does not say when it was released and keeps the
+/// empty top of the window below the menu bar.
+#[cfg(target_os = "macos")]
+pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
+    use crate::macos::glass;
+    let start = window.outer_position()?.to_logical::<f64>(window.scale_factor()?);
+    let Some(from) = glass::mouse() else { return Ok(false) };
+    window.state::<Sheet>().hold(true);
+    let mut moved = false;
+    while glass::holds_the_button() {
+        if let Some(now) = glass::mouse() {
+            let (dx, dy) = (now.0 - from.0, now.1 - from.1);
+            moved = moved || dx.hypot(dy) > A_CLICK;
+            if moved {
+                let held = window.clone();
+                window.run_on_main_thread(move || move_to(&held, start.x + dx, start.y + dy))?;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(8)).await;
     }
-    Some(unsafe { CGEventSourceButtonState(0, 0) })
+    window.state::<Sheet>().hold(false);
+    Ok(moved)
 }
 
-/// Unknown outside of macOS: there a bar that stopped moving counts as released.
+/// In the simulator the system carries the bar, and one that stopped moving counts as released.
 #[cfg(not(target_os = "macos"))]
-fn holds_the_button() -> Option<bool> {
-    None
-}
-
-pub async fn drag_ended(window: &WebviewWindow) -> tauri::Result<bool> {
+pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
     let start = window.outer_position()?;
+    window.state::<Sheet>().hold(true);
+    window.start_dragging()?;
     let mut last = start;
     let mut still = 0;
-    // Nobody holds a button for this long: something else swallowed the release.
-    for _ in 0..1200 {
+    // The new place is only known some time after the release.
+    while still < 30 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let now = window.outer_position()?;
         still = if now == last { still + 1 } else { 0 };
         last = now;
-        // One more look after the release, so the last movement is already in.
-        let released = match holds_the_button() {
-            Some(held) => !held && still >= 1,
-            None => still >= 30,
-        };
-        if released {
-            break;
-        }
     }
+    window.state::<Sheet>().hold(false);
     Ok(last != start)
+}
+
+/// Lets the mouse through wherever nothing is drawn, so the empty part of the window does not exist
+/// for the person. macOS only does this for a whole window, so it follows the mouse.
+#[cfg(target_os = "macos")]
+pub fn watch_mouse(app: AppHandle) {
+    use crate::macos::glass;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let handle = app.clone();
+            let looked = app.run_on_main_thread(move || {
+                let Some(window) = handle.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false)) else {
+                    return;
+                };
+                let sheet = window.state::<Sheet>();
+                // In the middle of a press, a selection may leave the bar and still belongs to it.
+                if sheet.is_held() || (glass::holds_the_button() && !sheet.is_passing()) {
+                    return;
+                }
+                let (Ok(ns), Ok(at), Ok(scale)) = (window.ns_window(), window.outer_position(), window.scale_factor())
+                else {
+                    return;
+                };
+                let at = at.to_logical::<f64>(scale);
+                let takes = glass::mouse().map_or(true, |(x, y)| sheet.takes_mouse_at(x - at.x, y - at.y));
+                unsafe { glass::let_mouse_through(ns, !takes) };
+            });
+            if looked.is_err() {
+                return;
+            }
+        }
+    });
 }
 
 /// Shows the bar and makes sure it is on a screen.
@@ -107,12 +187,20 @@ pub fn show(window: &WebviewWindow) {
 /// macOS does not tell the app that a screen was unplugged, so it looks from time to time.
 pub fn watch(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        // Only twice in a row is it really gone: once can be the middle of a move.
+        let missed = Arc::new(AtomicBool::new(false));
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            let handle = app.clone();
+            let (handle, missed) = (app.clone(), missed.clone());
             let looked = app.run_on_main_thread(move || {
-                if let Some(window) = handle.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false)) {
-                    keep_in_sight(&window);
+                let Some(window) = handle.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false)) else {
+                    return;
+                };
+                let back = way_back(&window);
+                if let (true, Some((x, y))) = (missed.swap(back.is_some(), Ordering::SeqCst), back) {
+                    move_to(&window, x, y);
+                    // The notes may now have to open to the other side, and only the page decides that.
+                    let _ = window.emit("opendive://bar-rescued", ());
                 }
             });
             if looked.is_err() {
@@ -130,7 +218,7 @@ mod tests {
     const EXTERNAL_BELOW: Area = Area { x: 0.0, y: 956.0, width: 1920.0, height: 1080.0 };
 
     fn bar(x: f64, y: f64) -> Area {
-        Area { x, y, width: 548.0, height: 499.0 }
+        Area { x, y, width: 206.0, height: 40.0 }
     }
 
     /// Real case, Dec 31: the bar at (773, 1110) on a screen of 1470 x 956.
@@ -139,7 +227,7 @@ mod tests {
         let lost = bar(773.0, 1110.0);
         assert_eq!(back_in_sight(lost, &[MACBOOK, MACBOOK, EXTERNAL_BELOW]), None);
         let (x, y) = back_in_sight(lost, &[MACBOOK, MACBOOK]).unwrap();
-        assert_eq!((x, y), (773.0, 411.0));
+        assert_eq!((x, y), (773.0, 838.0));
         assert_eq!(back_in_sight(bar(x, y), &[MACBOOK]), None);
     }
 
@@ -147,13 +235,13 @@ mod tests {
     fn comes_back_from_every_side() {
         for lost in [bar(-3000.0, 200.0), bar(5000.0, 200.0), bar(300.0, -900.0), bar(1460.0, 870.0)] {
             let (x, y) = back_in_sight(lost, &[MACBOOK]).unwrap();
-            assert!(x >= -FRAME && x + 548.0 <= 1470.0 + FRAME && y >= 33.0 - FRAME && y + 499.0 <= 886.0 + FRAME);
+            assert!(x >= 0.0 && x + 206.0 <= 1470.0 && y >= 33.0 && y + 40.0 <= 886.0);
         }
     }
 
     #[test]
     fn leaves_alone_a_bar_that_can_be_reached() {
-        assert_eq!(back_in_sight(bar(-300.0, 700.0), &[MACBOOK]), None);
+        assert_eq!(back_in_sight(bar(-60.0, 700.0), &[MACBOOK]), None);
         assert_eq!(back_in_sight(bar(5000.0, 5000.0), &[]), None);
     }
 }

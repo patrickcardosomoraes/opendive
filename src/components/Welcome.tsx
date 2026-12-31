@@ -1,7 +1,8 @@
 import type { AgentMode, PermissionStatus } from '../types/opendive';
 import { permissionItems } from '../lib/permissions';
 import { IconCheck } from './Icons';
-import { MODES } from './Composer';
+import { MODES } from './Bar';
+import { Note } from './Notes';
 
 const IDEAS: { text: string; mode: AgentMode }[] = [
   { text: 'Me mostre onde exportar este arquivo', mode: 'guide' },
@@ -10,6 +11,8 @@ const IDEAS: { text: string; mode: AgentMode }[] = [
 ];
 
 interface WelcomeProps {
+  /** Com o campo aberto e vazio, e nenhuma nota, cabe sugerir por onde começar. */
+  suggest: boolean;
   aiReady: boolean;
   aiName: string;
   permissions: PermissionStatus | null;
@@ -58,7 +61,7 @@ export function Welcome(props: WelcomeProps) {
 
   if (permissions && missing > 0) {
     return (
-      <section className="welcome" aria-labelledby="setup-title">
+      <Note className="setup-note" aria-labelledby="setup-title">
         <h2 id="setup-title">
           {missing === 1 ? 'Falta 1 coisa para começar' : `Faltam ${missing} coisas para começar`}
         </h2>
@@ -83,12 +86,14 @@ export function Welcome(props: WelcomeProps) {
             </li>
           ))}
         </ul>
-      </section>
+      </Note>
     );
   }
 
+  if (!props.suggest) return null;
   return (
-    <ul className="welcome ideas" aria-label="Ideias para começar">
+    <Note className="ideas">
+      <ul aria-label="Ideias para começar">
       {IDEAS.map((idea) => {
         const mode = MODES.find((m) => m.id === idea.mode)!;
         return (
@@ -100,6 +105,7 @@ export function Welcome(props: WelcomeProps) {
           </li>
         );
       })}
-    </ul>
+      </ul>
+    </Note>
   );
 }

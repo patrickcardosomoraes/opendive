@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { Chat } from './components/Chat';
-import { Composer } from './components/Composer';
-import { IconNew, Mark } from './components/Icons';
+import { ApprovalCard } from './components/ApprovalCard';
+import { Bar } from './components/Bar';
+import { Notes } from './components/Notes';
 import { Welcome } from './components/Welcome';
 import { AiSettings } from './components/settings/AiSettings';
 import { GeneralSettings } from './components/settings/GeneralSettings';
@@ -10,14 +10,10 @@ import { PermissionSettings } from './components/settings/PermissionSettings';
 import { SafetySettings } from './components/settings/SafetySettings';
 import { Settings } from './components/settings/Settings';
 import { activeProvider, aiCopy, aiReadiness } from './lib/ai';
-import {
-  conversationReducer,
-  EMPTY_CONVERSATION,
-  isActive,
-  type SessionStatus,
-} from './lib/session';
+import { doingNow, exchangesOf } from './lib/notes';
+import { conversationReducer, EMPTY_CONVERSATION, isActive } from './lib/session';
 import * as bridge from './lib/tauriBridge';
-import { closeSettingsFrame, fitBar, hideBar, holdToWindow, openSettingsFrame, workOn } from './lib/windowFrame';
+import { closeSettingsFrame, followBlocks, hideBar, openSettingsFrame, settle, workOn } from './lib/windowFrame';
 import type {
   AgentMode,
   AppConfig,
@@ -30,12 +26,6 @@ import type {
 
 const THEME_KEY = 'opendive.theme';
 const DOUBLE_ESC_MS = 600;
-
-const HEADLINE: Partial<Record<SessionStatus, string>> = {
-  running: 'Trabalhando',
-  approval: 'Sua vez',
-  question: 'Sua vez',
-};
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -60,7 +50,9 @@ export function App() {
   const [draft, setDraft] = useState({ text: '', id: 0 });
   const [bootError, setBootError] = useState<string | null>(null);
 
-  const barRef = useRef<HTMLDivElement>(null);
+  const [emptyField, setEmptyField] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement>(null);
   const lastEsc = useRef(0);
   const active = isActive(chat.status);
 
@@ -68,6 +60,7 @@ export function App() {
     if (theme === 'system') delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_KEY, theme);
+    void bridge.setLook(theme);
   }, [theme]);
 
   const refreshHistory = useCallback(async () => setHistory(await bridge.getAuditLog(50)), []);
@@ -87,6 +80,8 @@ export function App() {
   useEffect(() => {
     const onFocus = () => {
       void refreshPermissions();
+      // Um monitor pode ter saído ou mudado de tamanho.
+      void settle();
       // A IA já fica aberta enquanto a pessoa escreve.
       void bridge.prepareAi();
     };
@@ -116,6 +111,7 @@ export function App() {
         if (['completed', 'stopped', 'blocked', 'error'].includes(ev.kind)) void refreshHistory();
       })
       .then(keep);
+    void bridge.subscribeBarRescued(() => void settle()).then(keep);
     void bridge
       .subscribeFocusCommandBar(() => {
         if (cancelled) return;
@@ -154,25 +150,16 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [active, chat.status, chat.approval, settings, decide]);
 
-  // A janela acompanha o tamanho do que está na barra.
   useLayoutEffect(() => {
     if (settings) {
       void openSettingsFrame();
       return closeSettingsFrame;
     }
-    const bar = barRef.current;
-    if (!bar) return;
-    const fit = () => void fitBar(holdToWindow(bar));
-    fit();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(fit);
-    observer.observe(bar);
-    window.addEventListener('resize', fit);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', fit);
-    };
+    void settle();
+    if (stageRef.current) return followBlocks(stageRef.current);
   }, [settings, config === null]);
+  // A cada tarefa, a barra confere se ainda está na área livre: o Dock pode ter mudado de lado.
+  useEffect(() => void settle(), [active]);
 
   const saveConfig = async (next: AppConfig) => setConfig(await bridge.saveConfig(next));
   const saveKey = async (id: string, key: string) => setConfig(await bridge.saveApiKey(id, key));
@@ -203,12 +190,10 @@ export function App() {
 
   if (bootError || !config) {
     return (
-      <div className="stage">
-        <div className="bar" ref={barRef}>
-          <p className="booting" role={bootError ? 'alert' : 'status'}>
-            {bootError ? `O OpenDive não conseguiu abrir: ${bootError}` : 'Abrindo o OpenDive'}
-          </p>
-        </div>
+      <div className="stage" ref={stageRef}>
+        <p data-block className="bar booting" role={bootError ? 'alert' : 'status'}>
+          {bootError ? `O OpenDive não conseguiu abrir: ${bootError}` : 'Abrindo o OpenDive'}
+        </p>
       </div>
     );
   }
@@ -221,7 +206,7 @@ export function App() {
 
   if (settings) {
     return (
-      <div className="stage">
+      <div className="stage" data-settings>
         <Settings
           section={settings}
           onSectionChange={setSettings}
@@ -274,72 +259,72 @@ export function App() {
     if (hasMarks) void clearMarks();
     setFocusSignal((n) => n + 1);
   };
+  // Fechada a última nota, volta a aparecer o que ainda falta configurar.
+  const noNotes = !active && exchangesOf(chat).every((e) => chat.closed.includes(e.id));
   const changeMode = (mode: AgentMode) => void saveConfig({ ...config, mode });
 
   return (
-    <div className="stage">
-      <div className="bar" ref={barRef} data-status={chat.status}>
-        <span className="handle" title="Arraste para mover" />
-        <div className="bar-head">
-          <Mark size={22} live={chat.status === 'running'} />
-          <span role="status">{HEADLINE[chat.status] ?? 'OpenDive'}</span>
-          {chat.items.length > 0 && !active && (
-            <button
-              type="button"
-              className="quiet"
-              onClick={startOver}
-              aria-label="Nova conversa"
-              title="Nova conversa"
-            >
-              <IconNew />
-            </button>
-          )}
-        </div>
-        {chat.items.length === 0 ? (
-          <Welcome
-            aiReady={aiReady}
-            aiName={aiName}
-            permissions={permissions}
-            onOpenAi={() => setSettings('ai')}
-            asked={askedPermissions}
-            onOpenPane={openPane}
-            onReopen={reopen}
-            onInstall={install}
-            onPickIdea={(text, mode) => {
-              if (mode !== config.mode) changeMode(mode);
-              setDraft((d) => ({ text, id: d.id + 1 }));
-            }}
-          />
-        ) : (
-          <Chat
-            chat={chat}
-            hasMarks={hasMarks}
-            onDecision={decide}
-            onClearMarks={clearMarks}
-            onFix={setSettings}
-          />
-        )}
-        <Composer
-          mode={config.mode}
-          voiceLanguage={config.voiceLanguage}
-          focusSignal={focusSignal}
-          draft={draft}
-          aiName={aiName}
-          aiReady={aiReady}
-          answering={chat.status === 'question'}
-          working={active}
-          stopShortcut={stopShortcut}
-          onStop={() => void bridge.stopAgent()}
-          onModeChange={changeMode}
-          onSubmit={send}
-          onOpenAi={() => setSettings('ai')}
-          onOpenSettings={() => setSettings('general')}
-          onHide={() => void hideBar()}
+    <div className="stage" ref={stageRef}>
+      <Bar
+        mode={config.mode}
+        voiceLanguage={config.voiceLanguage}
+        focusSignal={focusSignal}
+        draft={draft}
+        aiName={aiName}
+        aiReady={aiReady}
+        answering={chat.status === 'question'}
+        working={active}
+        waiting={chat.status === 'approval'}
+        phase={doingNow(chat)}
+        stopShortcut={stopShortcut}
+        canStartOver={chat.items.length > 0}
+        onStop={() => void bridge.stopAgent()}
+        onModeChange={changeMode}
+        onSubmit={send}
+        onStartOver={startOver}
+        onOpenAi={() => setSettings('ai')}
+        onOpenSettings={() => setSettings('general')}
+        onHide={() => void hideBar()}
+        onEmptyChange={setEmptyField}
+      />
+      {/* Fora da lista de notas, que rola: o pedido de autorização nunca sai da vista. */}
+      {chat.status === 'approval' && chat.approval && (
+        <ApprovalCard
+          key={chat.approval.requestId}
+          request={chat.approval}
+          requestedBy={chat.requestedBy}
+          onDecision={decide}
         />
-        {!bridge.isTauriRuntime() && (
-          <p className="demo">Demonstração no navegador: nada acontece no seu computador.</p>
-        )}
-      </div>
+      )}
+      {noNotes ? (
+        <Welcome
+          suggest={emptyField && chat.items.length === 0}
+          aiReady={aiReady}
+          aiName={aiName}
+          permissions={permissions}
+          onOpenAi={() => setSettings('ai')}
+          asked={askedPermissions}
+          onOpenPane={openPane}
+          onReopen={reopen}
+          onInstall={install}
+          onPickIdea={(text, mode) => {
+            if (mode !== config.mode) changeMode(mode);
+            setDraft((d) => ({ text, id: d.id + 1 }));
+          }}
+        />
+      ) : (
+        <Notes
+          chat={chat}
+          hasMarks={hasMarks}
+          onClose={(id) => dispatch({ kind: 'note_closed', id })}
+          onClearMarks={clearMarks}
+          onFix={setSettings}
+          onRetry={send}
+        />
+      )}
+      {!bridge.isTauriRuntime() && (
+        <p className="demo">Demonstração no navegador: nada acontece no seu computador.</p>
+      )}
     </div>
   );
 }

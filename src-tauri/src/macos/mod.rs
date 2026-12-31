@@ -7,6 +7,8 @@ mod ax;
 #[cfg(target_os = "macos")]
 pub mod native;
 #[cfg(target_os = "macos")]
+pub mod glass;
+#[cfg(target_os = "macos")]
 mod shot;
 
 #[cfg(any(test, not(target_os = "macos")))]
