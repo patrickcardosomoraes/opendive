@@ -143,6 +143,10 @@ pub fn scan_for_prompt_injection(context: &ScreenContext) -> Vec<String> {
         }
     }
 
+    if let Some(page) = &context.page {
+        inspect_strings.push(page.text.as_str());
+    }
+
     for text in inspect_strings {
         for (re, label) in compiled {
             if re.is_match(text) {
@@ -668,6 +672,7 @@ mod tests {
             screen_height: 900,
             scale_factor: 2.0,
             elements,
+            page: None,
             visible_windows: vec![],
             screenshot_base64: None,
             screenshot_mime: None,

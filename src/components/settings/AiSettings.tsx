@@ -186,8 +186,12 @@ function AiRow(props: AiRowProps) {
               onSave={(baseUrl) => props.onChange({ baseUrl })}
             />
           )}
-          <Models provider={provider} programVersion={cli?.version ?? null}
-            outdated={cli?.outdated ?? false} onChange={props.onChange} />
+          <Models
+            provider={provider}
+            programVersion={cli?.version ?? null}
+            outdated={cli?.outdated ?? false}
+            onChange={props.onChange}
+          />
           {cli?.installed && (
             <Command text="Se a IA pedir login, rode no Terminal" command={cli.loginCommand} />
           )}

@@ -81,6 +81,7 @@ pub fn quick_plan(goal: &str) -> Option<ModelPlan> {
                     app_name: browser.map(str::to_string),
                 }],
                 done: true,
+                ..Default::default()
             });
         }
         return None;
@@ -92,6 +93,7 @@ pub fn quick_plan(goal: &str) -> Option<ModelPlan> {
         say: "Pronto, abri.".to_string(),
         actions: vec![AgentAction::OpenApp { app_name: app.to_string() }],
         done: true,
+        ..Default::default()
     })
 }
 

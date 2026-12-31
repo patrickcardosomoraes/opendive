@@ -1,6 +1,6 @@
 use crate::macos::PlatformController;
 use crate::models::{
-    AgentAction, PermissionStatus, Rect, ScreenContext, UiElement, VisibleWindow,
+    AgentAction, PermissionStatus, Rect, ScreenContext, UiElement, VisibleWindow, WebPage,
 };
 use async_trait::async_trait;
 use chrono::Utc;
@@ -14,6 +14,8 @@ pub struct SimulatedMacController {
     screen_access: bool,
     screenshots: Mutex<u32>,
     executed_log: Mutex<Vec<String>>,
+    /// What each look at the page finds, in order. The last one stays.
+    pages: Mutex<std::collections::VecDeque<WebPage>>,
 }
 
 impl SimulatedMacController {
@@ -30,6 +32,7 @@ impl SimulatedMacController {
             background_window: Mutex::new(None),
             screenshots: Mutex::new(0),
             executed_log: Mutex::new(Vec::new()),
+            pages: Mutex::default(),
         }
     }
 
@@ -45,6 +48,20 @@ impl SimulatedMacController {
             app: app.to_string(),
             title: title.to_string(),
         });
+    }
+
+    #[cfg(test)]
+    pub fn set_pages(&self, pages: impl IntoIterator<Item = WebPage>) {
+        *self.pages.lock().unwrap() = pages.into_iter().collect();
+    }
+
+    fn page_now(&self) -> Option<WebPage> {
+        let mut pages = self.pages.lock().unwrap();
+        if pages.len() > 1 {
+            pages.pop_front()
+        } else {
+            pages.front().cloned()
+        }
     }
 
     #[cfg(test)]
@@ -141,6 +158,7 @@ impl PlatformController for SimulatedMacController {
             screen_height: 900,
             scale_factor: 2.0,
             elements,
+            page: self.page_now(),
             visible_windows,
             screenshot_base64: None,
             screenshot_mime: None,

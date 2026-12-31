@@ -205,6 +205,7 @@ impl PlatformController for MacOsController {
             screen_height,
             scale_factor,
             elements: seen.elements,
+            page: seen.page,
             visible_windows: seen.windows,
             screenshot_mime: screenshot.as_ref().map(|_| "image/jpeg".to_string()),
             screenshot_base64: screenshot
@@ -553,6 +554,58 @@ mod tests {
             println!("tarefa: {} ms, {result:?}", start.elapsed().as_millis());
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             println!("na frente: {:?}", MacOsController::new().capture_context(false, 5).await.map(|c| (c.active_app, c.window_title)));
+        }
+    }
+
+    /// Opens two pages in a row in each browser and prints what the model would get after each one.
+    #[tokio::test]
+    #[ignore]
+    async fn reads_pages_in_each_browser() {
+        use crate::agent::AgentRuntime;
+        use crate::models::{AppConfig, ModelPlan};
+        use crate::providers::{ModelPlanner, PlanRequest};
+        use crate::safety::{AuditLogger, KillSwitch};
+
+        struct Script(&'static str, std::sync::Mutex<Option<Instant>>);
+        #[async_trait]
+        impl ModelPlanner for Script {
+            async fn plan_next_action(
+                &self,
+                _config: &AppConfig,
+                request: PlanRequest<'_>,
+                _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+            ) -> Result<(ModelPlan, String), String> {
+                let places = ["Guarulhos", "Curitiba"];
+                let turn = request.step as usize - 1;
+                if turn > 0 {
+                    let text = request.context.page.as_ref().map(|p| p.text.as_str()).unwrap_or_default();
+                    let started = self.1.lock().unwrap().take().unwrap();
+                    println!(
+                        "{} {}: {} ms, certo={}, texto={} letras, controles={}, imagem={}, titulo={:?}, inicio={:?}",
+                        self.0, places[turn - 1], started.elapsed().as_millis(), text.contains(places[turn - 1]),
+                        text.len(), request.context.elements.len(), request.context.screenshot_base64.is_some(),
+                        request.context.window_title, text.chars().take(160).collect::<String>(),
+                    );
+                }
+                *self.1.lock().unwrap() = Some(Instant::now());
+                let actions = places.get(turn).map(|place| AgentAction::OpenUrl {
+                    url: format!("https://pt.wikipedia.org/wiki/{place}"),
+                    app_name: Some(self.0.into()),
+                });
+                Ok((ModelPlan { done: actions.is_none(), actions: actions.into_iter().collect(), ..Default::default() }, "Roteiro".into()))
+            }
+        }
+
+        for browser in ["Safari", "Google Chrome"] {
+            let dir = tempfile::tempdir().unwrap();
+            let runtime = AgentRuntime::new(
+                std::sync::Arc::new(MacOsController::new()),
+                std::sync::Arc::new(Script(browser, Default::default())),
+                AuditLogger::new(dir.path().join("audit.jsonl")),
+                KillSwitch::new(),
+                Default::default(),
+            );
+            println!("{browser}: {:?}", runtime.run_goal(AppConfig::default(), "Leia as páginas".into(), |_| {}).await);
         }
     }
 }

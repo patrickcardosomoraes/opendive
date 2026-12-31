@@ -369,6 +369,14 @@ pub struct VisibleWindow {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebPage {
+    /// What can be read, from the part on screen down.
+    pub text: String,
+    pub loading: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenContext {
@@ -380,6 +388,9 @@ pub struct ScreenContext {
     pub screen_height: u32,
     pub scale_factor: f64,
     pub elements: Vec<UiElement>,
+    /// The page of the tab in front, when the app shows one.
+    #[serde(default)]
+    pub page: Option<WebPage>,
     /// Every window on screen, front to back. A blocked app can be visible without being in front.
     #[serde(default)]
     pub visible_windows: Vec<VisibleWindow>,
@@ -487,12 +498,14 @@ fn default_clicks() -> u32 {
 }
 
 /// One answer from the model: a sentence for the person and what to do now, in order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelPlan {
     pub say: String,
     pub actions: Vec<AgentAction>,
     /// Nothing is left to do after these actions, so there is no need to ask the model again.
     pub done: bool,
+    /// The model gives up: it did not find the answer or could not do it.
+    pub unsure: bool,
 }
 
 /// One line of the conversation, kept while the app is open so the next request has context.

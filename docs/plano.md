@@ -2,6 +2,13 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.3.2
+
+- Depois de abrir uma página, espera a página nova carregar antes de olhar. Antes ele podia ler a aba antiga.
+- Lê o texto da página, e não só os botões, inclusive no Chrome e em outros navegadores da mesma família.
+- Não desiste sem olhar a imagem da tela, e responde com o dado que a pessoa pediu.
+- Sabe o dia de hoje, para contar "segunda-feira" certo.
+
 ## Pronto na 1.3.1
 
 - Quando há várias cópias do programa de uma IA no Mac, o app usa a mais nova, inclusive a que vem no app do ChatGPT ou em um atalho do Terminal. Antes valia a primeira pasta.

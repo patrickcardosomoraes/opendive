@@ -21,6 +21,18 @@ pub type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 const MAX_ACTIONS_PER_ANSWER: usize = 5;
 const MAX_FAILURES: u32 = 2;
 const MAX_ELEMENTS: usize = 60;
+/// The longest wait for a page to load.
+const PAGE_LIMIT: Duration = Duration::from_secs(8);
+/// Opening the address that is already in front changes nothing on screen.
+const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
+/// With less text than this, the page is in pictures or did not let itself be read.
+const THIN_PAGE: usize = 200;
+
+fn is_same_page(now: &ScreenContext, before: &ScreenContext) -> bool {
+    now.active_app == before.active_app
+        // The title can change first, with the text of the old page still there.
+        && if now.page.is_some() { now.page == before.page } else { now.window_title == before.window_title }
+}
 
 /// What the person writes while a task is running.
 #[derive(Clone, Default)]
@@ -236,22 +248,38 @@ impl AgentRuntime {
         if config.safety.action_delay_ms == 0 {
             return;
         }
+        let opens_page = matches!(action, AgentAction::OpenUrl { .. });
         let expected = match action {
             AgentAction::OpenApp { app_name } => Some(app_name.as_str()),
-            AgentAction::OpenUrl { app_name, .. } => Some(app_name.as_deref().unwrap_or_default()),
+            AgentAction::OpenUrl { app_name, .. } => app_name.as_deref(),
             _ => None,
         };
         let brings_new_app = expected.is_some_and(|name| !before.active_app.eq_ignore_ascii_case(name));
         let start = Instant::now();
-        let limit = Duration::from_millis(if expected.is_some() { 2000 } else { 900 });
+        let limit = if opens_page {
+            PAGE_LIMIT
+        } else {
+            Duration::from_millis(if expected.is_some() { 2000 } else { 900 })
+        };
+        let pause = Duration::from_millis(if opens_page { 200 } else { 80 });
         let mut last = None;
-        while start.elapsed() < limit {
-            tokio::time::sleep(Duration::from_millis(80)).await;
+        while start.elapsed() < limit && !self.kill_switch.is_tripped() && !self.steering.is_waiting() {
+            tokio::time::sleep(pause).await;
             let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return };
             if brings_new_app && now.active_app == before.active_app {
                 continue;
             }
-            let shape = (now.active_app, now.window_title, now.elements.len());
+            // The page that was there before looks still too, until the new one takes its place.
+            if opens_page && is_same_page(&now, before) && start.elapsed() < SAME_PAGE_LIMIT {
+                last = None;
+                continue;
+            }
+            let read = now.page.map(|p| (p.loading, p.text.len()));
+            if opens_page && read.is_some_and(|(loading, length)| loading || length == 0) {
+                last = None;
+                continue;
+            }
+            let shape = (now.active_app, now.window_title, now.elements.len(), read);
             if last.as_ref() == Some(&shape) {
                 return;
             }
@@ -286,6 +314,8 @@ impl AgentRuntime {
         let mut step = 0;
         let mut failures = 0;
         let mut wants_picture = config.mode == AgentMode::Guide;
+        let mut opened_page = false;
+        let mut insisted = false;
         let mut plain_request = (config.mode != AgentMode::Guide).then(|| quick_plan(&goal)).flatten();
         let max_turns = config.safety.max_steps_per_task.max(1);
 
@@ -309,6 +339,18 @@ impl AgentRuntime {
                 }
                 Err(err) => return Err(fail(&mut emit, err)),
             };
+            // A page that says little in text is read by its picture, without spending an answer to ask.
+            let is_thin = seen.context.page.as_ref().is_none_or(|p| p.text.len() < THIN_PAGE);
+            if std::mem::take(&mut opened_page) && is_thin && !wants_picture {
+                wants_picture = true;
+                seen = match self.look(&config, true).await {
+                    Ok(Look::Seen(seen)) => seen,
+                    Ok(Look::Blocked { app, reason }) => {
+                        return Ok(self.blocked_by_privacy(&config, &provider_name, &app, reason, &mut emit));
+                    }
+                    Err(err) => return Err(fail(&mut emit, err)),
+                };
+            }
             emit(SessionEvent::Perceived {
                 step: turn,
                 active_app: seen.context.active_app.clone(),
@@ -366,6 +408,7 @@ impl AgentRuntime {
                 history.push(format!("You said: {}", plan.say));
             }
 
+            let had_picture = wants_picture;
             wants_picture = config.mode == AgentMode::Guide;
             let mut interrupted = false;
             let mut last_action = None;
@@ -429,6 +472,13 @@ impl AgentRuntime {
             if interrupted || self.steering.is_waiting() {
                 continue;
             }
+            // Giving up without having seen the screen: once, it gets the picture and another try.
+            if plan.unsure && plan.actions.is_empty() && !had_picture && !insisted && !seen.picture_withheld {
+                insisted = true;
+                wants_picture = true;
+                history.push("You were giving up without looking. The picture is attached now: read it, scroll, or try one other page before you end.".to_string());
+                continue;
+            }
             // Pointing at the screen, or an answer with nothing to do, ends the turn.
             if plan.done || plan.actions.is_empty() || config.mode == AgentMode::Guide {
                 self.audit.record(
@@ -446,6 +496,7 @@ impl AgentRuntime {
             }
             if let Some(action) = last_action {
                 self.settle(&config, action, &seen.context).await;
+                opened_page = matches!(action, AgentAction::OpenUrl { .. });
             }
         }
 
@@ -642,6 +693,7 @@ mod tests {
                 say: "Concluído".into(),
                 actions: vec![],
                 done: true,
+                ..Default::default()
             });
             Ok((plan, "MockLLM".into()))
         }
@@ -677,7 +729,7 @@ mod tests {
         Arc::new(script(
             actions
                 .into_iter()
-                .map(|action| ModelPlan { say: "Teste".into(), actions: vec![action], done: false })
+                .map(|action| ModelPlan { say: "Teste".into(), actions: vec![action], done: false, ..Default::default() })
                 .collect(),
         ))
     }
@@ -878,8 +930,9 @@ mod tests {
                     summary: "Listar Desktop".into(),
                 }],
                 done: false,
+                ..Default::default()
             },
-            ModelPlan { say: "Listei os arquivos".into(), actions: vec![], done: true },
+            ModelPlan { say: "Listei os arquivos".into(), actions: vec![], done: true, ..Default::default() },
         ]));
 
         let mut cfg = AppConfig::default();
@@ -937,6 +990,7 @@ mod tests {
             say: "Abri os dois.".into(),
             actions: vec![open("Notes"), open("Calendar")],
             done: true,
+            ..Default::default()
         }]));
         let end = runtime(sim.clone(), planner.clone(), dir.path())
             .run_goal(quick_config(), "Prepare meu dia".into(), |_| {})
@@ -971,6 +1025,7 @@ mod tests {
             say: "x".into(),
             actions: vec![open("1Password"), AgentAction::TypeText { text: "oi".into(), press_enter: false }],
             done: true,
+            ..Default::default()
         }]));
         let mut blocked = false;
         runtime(sim.clone(), planner, dir.path())
@@ -1036,12 +1091,12 @@ mod tests {
         ) -> Result<(ModelPlan, String), String> {
             self.saw.lock().unwrap().extend(request.history.iter().cloned());
             if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
-                return Ok((ModelPlan { say: "Fim".into(), actions: vec![], done: true }, "Mock".into()));
+                return Ok((ModelPlan { say: "Fim".into(), actions: vec![], done: true, ..Default::default() }, "Mock".into()));
             }
             tokio::time::sleep(Duration::from_millis(LONG_THOUGHT_MS + 60)).await;
             self.sim.set_active_window("WhatsApp", "Conversas");
             let typing = AgentAction::TypeText { text: "nota".into(), press_enter: false };
-            Ok((ModelPlan { say: "Escrevendo".into(), actions: vec![typing], done: true }, "Mock".into()))
+            Ok((ModelPlan { say: "Escrevendo".into(), actions: vec![typing], done: true, ..Default::default() }, "Mock".into()))
         }
     }
 
@@ -1104,5 +1159,82 @@ mod tests {
         assert!(!heard.is_finished());
         steering.say("Agora sim".into());
         heard.await.unwrap();
+    }
+
+    /// Opens a page, then answers with what it sees. Records what each question carried.
+    struct Reader {
+        answers: Vec<ModelPlan>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ModelPlanner for Reader {
+        async fn plan_next_action(
+            &self,
+            _config: &AppConfig,
+            request: PlanRequest<'_>,
+            _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> Result<(ModelPlan, String), String> {
+            let mut seen = self.seen.lock().await;
+            seen.push(request.context.page.as_ref().map(|p| p.text.clone()).unwrap_or_default());
+            Ok((self.answers[seen.len() - 1].clone(), "Mock".into()))
+        }
+    }
+
+    fn page(text: &str, loading: bool) -> crate::models::WebPage {
+        crate::models::WebPage { text: text.into(), loading }
+    }
+
+    async fn read_with(sim: Arc<SimulatedMacController>, answers: Vec<ModelPlan>) -> (Vec<String>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = Arc::new(Reader { answers, seen: Default::default() });
+        let runtime = AgentRuntime::new(
+            sim,
+            reader.clone(),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Default::default(),
+        );
+        let result = runtime.run_goal(AppConfig::default(), "Qual a previsão?".into(), |_| {}).await.unwrap();
+        let seen = reader.seen.lock().await.clone();
+        (seen, result)
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_new_page_before_asking_again() {
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_active_window("Safari", "Notícias");
+        let forecast = format!("Guarulhos seg. 29° {}", "tempestades esparsas ".repeat(12));
+        let old = || page("notícias de ontem", false);
+        sim.set_pages([old(), old(), old(), page("", true), page("Guarulhos", true), page(&forecast, false)]);
+        let open = AgentAction::OpenUrl { url: "https://www.google.com/search?q=tempo".into(), app_name: Some("Safari".into()) };
+        let (seen, result) = read_with(
+            sim.clone(),
+            vec![
+                ModelPlan { say: "Vou ver".into(), actions: vec![open], ..Default::default() },
+                ModelPlan { say: "29°, com tempestades".into(), done: true, ..Default::default() },
+            ],
+        )
+        .await;
+        assert_eq!(seen, ["notícias de ontem".to_string(), forecast]);
+        assert_eq!(result, "29°, com tempestades");
+        assert_eq!(sim.screenshots_taken(), 0);
+    }
+
+    #[tokio::test]
+    async fn looks_at_the_picture_before_giving_up() {
+        let sim = Arc::new(SimulatedMacController::new());
+        let give_up = || ModelPlan { say: "Não encontrei".into(), done: true, unsure: true, ..Default::default() };
+        let (seen, result) = read_with(
+            sim.clone(),
+            vec![give_up(), ModelPlan { say: "29°".into(), done: true, ..Default::default() }],
+        )
+        .await;
+        assert_eq!((seen.len(), result.as_str()), (2, "29°"));
+        assert_eq!(sim.screenshots_taken(), 1);
+
+        // Only once: the second time it is the answer.
+        let (seen, result) = read_with(sim, vec![give_up(), give_up()]).await;
+        assert_eq!((seen.len(), result.as_str()), (2, "Não encontrei"));
     }
 }
