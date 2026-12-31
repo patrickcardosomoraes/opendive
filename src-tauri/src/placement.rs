@@ -129,6 +129,7 @@ pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
     Ok(moved)
 }
 
+/// The keyboard goes to the page: the window alone could have it and still lose what is typed.
 fn take_keyboard(window: &WebviewWindow) {
     let _ = window.set_focus();
     let page: &tauri::Webview = window.as_ref();
@@ -192,9 +193,7 @@ pub fn show(window: &WebviewWindow) {
     let _ = window.show();
     let _ = window.unminimize();
     keep_in_sight(window);
-    let _ = window.set_focus();
-    let page: &tauri::Webview = window.as_ref();
-    let _ = page.set_focus();
+    take_keyboard(window);
 }
 
 /// macOS does not tell the app that a screen was unplugged, so it looks from time to time.
