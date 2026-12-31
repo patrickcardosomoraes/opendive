@@ -5,6 +5,13 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// From version 4.6 on. Older ones refuse the whole request.
+fn accepts_effort(model: &str) -> bool {
+    let mut version = model.split('-').filter_map(|part| part.parse::<u32>().ok()).filter(|n| *n < 100);
+    let version = (version.next().unwrap_or(0), version.next().unwrap_or(0));
+    version >= (4, 6)
+}
+
 pub async fn call_anthropic_api(
     client: &Client,
     profile: &ProviderProfile,
@@ -35,16 +42,21 @@ pub async fn call_anthropic_api(
         "text": user_prompt
     }));
 
-    let payload = json!({
+    let mut payload = json!({
         "model": model,
-        "max_tokens": 1200,
-        "temperature": 0.15,
+        // The model thinks inside this limit too.
+        "max_tokens": 8000,
         "system": system_prompt,
         "messages": [{
             "role": "user",
             "content": content
         }]
     });
+
+    // Choosing the next click needs no long reflection.
+    if accepts_effort(model) {
+        payload["output_config"] = json!({ "effort": "low" });
+    }
 
     let resp = client
         .post(url)
@@ -70,4 +82,19 @@ pub async fn call_anthropic_api(
         .ok_or_else(|| "Claude não respondeu com texto. Tente de novo.".to_string())?;
 
     parse_model_plan(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepts_effort;
+
+    #[test]
+    fn asks_for_low_effort_only_where_it_exists() {
+        for model in ["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-4-8", "claude-sonnet-4-6"] {
+            assert!(accepts_effort(model), "{model}");
+        }
+        for model in ["claude-haiku-4-5", "claude-sonnet-4-5-20250929", "outro"] {
+            assert!(!accepts_effort(model), "{model}");
+        }
+    }
 }

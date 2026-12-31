@@ -193,7 +193,7 @@ pub async fn call_subscription_cli(
 
     let bin_path = resolve_binary(binary_name).ok_or_else(|| {
         format!(
-            "CLI oficial '{}' não encontrado no seu Mac. Instale-o e faça login com sua assinatura na aba Provedores.",
+            "Não encontrei o programa {} neste Mac. Instale e faça o login em Ajustes, IA.",
             binary_name
         )
     })?;
@@ -253,6 +253,9 @@ pub async fn call_subscription_cli(
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
     if !output.status.success() {
+        if super::is_model_refusal(&format!("{stderr}\n{stdout}")) {
+            return Err(super::refusal(&profile.name, 404, Some(model)));
+        }
         return Err(format!(
             "O programa {binary_name} deu erro. Confira se você já fez o login da assinatura. Detalhe: {}",
             if stderr.is_empty() { stdout } else { stderr }.chars().take(300).collect::<String>()

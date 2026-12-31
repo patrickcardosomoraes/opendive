@@ -42,7 +42,7 @@ Só você pode fazer isto. Na barra, clique em **Permitir** em cada item que fal
 
 ## 3. Escolher a IA
 
-Em **Ajustes**, **IA**, escolha Claude ou ChatGPT com a sua assinatura. Se aparecer "Falta instalar", os comandos estão na própria tela.
+Em **Ajustes**, **IA**, escolha Claude ou ChatGPT com a sua assinatura. Se aparecer "Falta instalar", os comandos estão na própria tela. Em **Configurar**, dá para escolher o modelo na lista ou digitar o nome de outro.
 
 ## 4. Testes
 

@@ -44,7 +44,6 @@ pub async fn call_openai_compatible(
 
     let mut payload = json!({
         "model": model,
-        "temperature": 0.15,
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_content }
@@ -53,6 +52,11 @@ pub async fn call_openai_compatible(
 
     if profile.auth_method != AuthMethod::LocalServer {
         payload["response_format"] = json!({ "type": "json_object" });
+    }
+
+    // Choosing the next click needs no long reflection. Other services may not know this field.
+    if profile.kind == ProviderKind::OpenAiApi && !model.starts_with("gpt-4") {
+        payload["reasoning_effort"] = json!("low");
     }
 
     let mut req = client

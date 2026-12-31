@@ -32,7 +32,7 @@ pub async fn call_gemini_api(
         }));
     }
 
-    let payload = json!({
+    let mut payload = json!({
         "system_instruction": {
             "parts": [{ "text": system_prompt }]
         },
@@ -41,10 +41,14 @@ pub async fn call_gemini_api(
             "parts": parts
         }],
         "generationConfig": {
-            "temperature": 0.15,
             "responseMimeType": "application/json"
         }
     });
+
+    // Choosing the next click needs no long reflection. Version 2 has another setting for it.
+    if !model.starts_with("gemini-2") {
+        payload["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": "low" });
+    }
 
     let resp = client
         .post(&url)

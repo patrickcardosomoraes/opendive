@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { aiCopy, aiReadiness } from '../../lib/ai';
-import type { AppConfig, AuthMethod, CliBridgeStatus, ProviderProfile } from '../../types/opendive';
-import { SettingRow, Switch } from './parts';
+import { listModels } from '../../lib/tauriBridge';
+import type { AppConfig, AuthMethod, CliBridgeStatus, ModelList, ProviderProfile } from '../../types/opendive';
+import { ModelPicker } from './ModelPicker';
+import { SettingRow } from './parts';
 
 interface AiSettingsProps {
   config: AppConfig;
@@ -29,7 +31,7 @@ export function AiSettings({ config, clis, onRefreshClis, onSave, onSaveKey }: A
   return (
     <>
       <p className="lead">
-        Escolha quem pensa pelo OpenDive. {inUse && <strong>Em uso agora: {aiCopy(inUse).name}.</strong>}
+        Escolha quem pensa pelo OpenDive. {inUse && <strong>Em uso agora: {aiCopy(inUse).name}, com <span className="nowrap">{inUse.model}</span>.</strong>}
       </p>
       {GROUPS.map((group) => (
         <fieldset key={group.method} className="group">
@@ -72,13 +74,6 @@ export function AiSettings({ config, clis, onRefreshClis, onSave, onSaveKey }: A
               ))}
           </select>
         </SettingRow>
-        <Switch
-          id="smart-routing"
-          title="Usar o modelo rápido"
-          detail="Responde antes e gasta menos da sua cota. Se um passo falhar, o principal assume."
-          checked={config.smartRoutingEnabled}
-          onChange={(v) => onSave({ ...config, smartRoutingEnabled: v })}
-        />
       </div>
     </>
   );
@@ -140,9 +135,6 @@ function AiRow(props: AiRowProps) {
               </button>
             </>
           )}
-          {cli?.installed && (
-            <Command text="Se a IA pedir login, rode no Terminal" command={cli.loginCommand} />
-          )}
           {provider.authMethod === 'api_key' && (
             <form
               className="field"
@@ -183,16 +175,82 @@ function AiRow(props: AiRowProps) {
               onSave={(baseUrl) => props.onChange({ baseUrl })}
             />
           )}
-          <SavedField
-            id={`model-${provider.id}`}
-            label="Modelo"
-            value={provider.model}
-            onSave={(model) => props.onChange({ model })}
-          />
+          <Models provider={provider} installed={cli?.installed ?? true} onChange={props.onChange} />
+          {cli?.installed && (
+            <Command text="Se a IA pedir login, rode no Terminal" command={cli.loginCommand} />
+          )}
         </div>
       )}
     </div>
   );
+}
+
+interface ModelsProps {
+  provider: ProviderProfile;
+  installed: boolean;
+  onChange: (patch: Partial<ProviderProfile>) => void;
+}
+
+function Models({ provider, installed, onChange }: ModelsProps) {
+  const [list, setList] = useState<ModelList | null>(null);
+  const { id, hasApiKey, baseUrl } = provider;
+
+  // Uma chave nova, outro endereço ou o programa recém-instalado mudam a lista.
+  useEffect(() => {
+    let current = true;
+    setList(null);
+    listModels(id)
+      .catch((): ModelList => ({ models: [], live: false, problem: 'Não consegui buscar a lista.' }))
+      .then((found) => current && setList(found));
+    return () => {
+      current = false;
+    };
+  }, [id, hasApiKey, baseUrl, installed]);
+
+  const models = list?.models ?? [];
+  const unknown = list?.live
+    ? [provider.model, provider.fastModel].find((m) => m && !models.some((x) => x.id === m))
+    : undefined;
+
+  return (
+    <>
+      <ModelPicker
+        id={`model-${id}`}
+        label="Modelo principal"
+        detail="Assume os passos difíceis e o que não deu certo de primeira."
+        value={provider.model}
+        models={models}
+        onPick={(model) => model && onChange({ model })}
+      />
+      <ModelPicker
+        id={`fast-model-${id}`}
+        label="Modelo dos passos simples"
+        detail="Faz a maior parte do trabalho, mais rápido e gastando menos."
+        value={provider.fastModel || null}
+        models={models}
+        emptyLabel="Usar o principal em tudo"
+        onPick={(fastModel) => onChange({ fastModel })}
+      />
+      <p className="models-note" role="status">
+        {modelsNote(provider, list, unknown)}
+      </p>
+    </>
+  );
+}
+
+function modelsNote(provider: ProviderProfile, list: ModelList | null, unknown?: string | null): string {
+  if (!list) return 'Buscando os modelos disponíveis…';
+  if (unknown) return `“${unknown}” não está na lista atual. Se a IA recusar, escolha outro.`;
+  if (provider.kind === 'gemini_cli') {
+    return 'O Google trocou este programa pelo Antigravity nas contas pessoais. Se ele não responder, use o Gemini com chave de API.';
+  }
+  if (list.live) {
+    return provider.authMethod === 'subscription_cli'
+      ? 'Lista lida agora do programa instalado. Seu plano pode não ter todos.'
+      : 'Lista lida agora do serviço.';
+  }
+  const known = list.models.length > 0 ? ' Por enquanto, estes são os que eu conheço.' : ' Você pode digitar o nome.';
+  return `${list.problem ?? ''}${known}`.trim();
 }
 
 /** Salva ao sair do campo ou com Enter. Cada gravação consulta as Chaves do macOS, então não pode ser a cada tecla. */

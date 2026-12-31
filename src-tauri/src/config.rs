@@ -33,21 +33,13 @@ impl ConfigStore {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        config.update_models();
 
         for provider in &mut config.providers {
             provider.has_api_key = self
                 .get_api_key(&provider.id)
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false);
-            // The default of older versions, never changed by the person.
-            const OLD_DEFAULT: &str = "gemini-2.5-flash";
-            if provider.id == "gemini-api"
-                && provider.model == OLD_DEFAULT
-                && provider.fast_model.as_deref() == Some(OLD_DEFAULT)
-            {
-                provider.model = "gemini-3.5-flash-lite".to_string();
-                provider.fast_model = Some("gemini-3.5-flash-lite".to_string());
-            }
         }
         config
     }
@@ -203,5 +195,46 @@ mod tests {
         let gem = reloaded.providers.iter().find(|p| p.id == "gemini-api").unwrap();
         assert!(gem.has_api_key);
         assert_eq!(store.get_api_key("gemini-api").as_deref(), Some("test-secret-123"));
+    }
+
+    #[test]
+    fn updates_old_standard_models_once_and_keeps_what_the_person_chose() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().to_path_buf());
+        let mut old = serde_json::to_value(AppConfig::default()).unwrap();
+        old.as_object_mut().unwrap().remove("modelsVersion");
+        for provider in old["providers"].as_array_mut().unwrap() {
+            match provider["id"].as_str().unwrap() {
+                "codex-sub" => {
+                    provider["model"] = "gpt-5.4".into();
+                    provider["fastModel"] = "gpt-5.4-mini".into();
+                }
+                "claude-code-sub" => provider["model"] = "opus".into(),
+                "openai-api" => provider["model"] = "meu-modelo".into(),
+                _ => {}
+            }
+        }
+        fs::write(dir.path().join("config.json"), old.to_string()).unwrap();
+
+        let model = |config: &AppConfig, id: &str| {
+            let p = config.providers.iter().find(|p| p.id == id).unwrap();
+            (p.model.clone(), p.fast_model.clone().unwrap_or_default())
+        };
+        let mut config = store.load();
+        assert_eq!(model(&config, "codex-sub"), ("gpt-6.1-terra".into(), "gpt-6-luna".into()));
+        assert_eq!(model(&config, "claude-code-sub").0, "opus");
+        assert_eq!(model(&config, "openai-api").0, "meu-modelo");
+
+        // Chosen again on purpose: it stays.
+        config.providers.iter_mut().find(|p| p.id == "codex-sub").unwrap().model = "gpt-5.4".into();
+        store.save(&config).unwrap();
+        assert_eq!(model(&store.load(), "codex-sub").0, "gpt-5.4");
+    }
+
+    #[test]
+    fn who_turned_the_fast_model_off_keeps_it_off() {
+        let mut config = AppConfig { models_version: 0, smart_routing_enabled: false, ..AppConfig::default() };
+        config.update_models();
+        assert!(config.providers.iter().all(|p| p.fast_model.is_none()));
     }
 }

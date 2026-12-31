@@ -9,6 +9,7 @@ import type {
   PermissionStatus,
   ScreenContext,
   SessionEvent,
+  ModelList,
 } from '../types/opendive';
 
 export function isTauriRuntime(): boolean {
@@ -41,8 +42,8 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
       name: 'ChatGPT Plus / Pro (Codex CLI)',
       kind: 'codex_cli',
       authMethod: 'subscription_cli',
-      model: 'gpt-5.4',
-      fastModel: 'gpt-5.4-mini',
+      model: 'gpt-6.1-terra',
+      fastModel: 'gpt-6-luna',
       cliBinary: 'codex',
       enabled: true,
       supportsVision: true,
@@ -55,7 +56,7 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
       kind: 'gemini_cli',
       authMethod: 'subscription_cli',
       model: 'gemini-2.5-pro',
-      fastModel: 'gemini-2.5-flash',
+      fastModel: 'gemini-3-flash-preview',
       cliBinary: 'gemini',
       enabled: true,
       supportsVision: true,
@@ -80,8 +81,8 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
       name: 'Anthropic Claude API (BYOK)',
       kind: 'anthropic_api',
       authMethod: 'api_key',
-      model: 'claude-sonnet-4-5-20250929',
-      fastModel: 'claude-haiku-4-5-20251001',
+      model: 'claude-sonnet-5-6',
+      fastModel: 'claude-haiku-5-5',
       baseUrl: 'https://api.anthropic.com/v1/messages',
       enabled: true,
       supportsVision: true,
@@ -93,8 +94,8 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
       name: 'OpenAI API (BYOK)',
       kind: 'open_ai_api',
       authMethod: 'api_key',
-      model: 'gpt-4o',
-      fastModel: 'gpt-4o-mini',
+      model: 'gpt-6.1-terra',
+      fastModel: 'gpt-6-luna',
       baseUrl: 'https://api.openai.com/v1/chat/completions',
       enabled: true,
       supportsVision: true,
@@ -106,8 +107,8 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
       name: 'OpenRouter (Multi-modelo)',
       kind: 'open_router_api',
       authMethod: 'api_key',
-      model: 'anthropic/claude-sonnet-4',
-      fastModel: 'google/gemini-2.5-flash',
+      model: 'anthropic/claude-sonnet-5.6',
+      fastModel: null,
       baseUrl: 'https://openrouter.ai/api/v1/chat/completions',
       enabled: true,
       supportsVision: true,
@@ -225,6 +226,17 @@ export async function openPermissionSettings(permission: string): Promise<void> 
 
 export async function reopenApp(): Promise<void> {
   if (isTauriRuntime()) await invoke('reopen_app');
+}
+
+export async function listModels(providerId: string): Promise<ModelList> {
+  if (isTauriRuntime()) {
+    return invoke<ModelList>('list_models', { providerId });
+  }
+  const names = ['GPT-6.3 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna'];
+  return {
+    models: names.map((name) => ({ id: name.toLowerCase().replace(' ', '-'), name })),
+    live: true,
+  };
 }
 
 export async function detectCliBridges(): Promise<CliBridgeStatus[]> {

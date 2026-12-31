@@ -27,6 +27,18 @@ export interface ProviderProfile {
   hasApiKey: boolean;
 }
 
+export interface ModelOption {
+  id: string;
+  name: string;
+}
+
+export interface ModelList {
+  models: ModelOption[];
+  /** Verdadeiro quando a lista veio agora do programa ou do serviço da pessoa. */
+  live: boolean;
+  problem?: string | null;
+}
+
 export interface SafetyPolicy {
   blockedApps: string[];
   blockedTitleKeywords: string[];
@@ -42,6 +54,7 @@ export interface SafetyPolicy {
 export interface AppConfig {
   activeProviderId: string;
   fallbackProviderId?: string | null;
+  /** De versões antigas. Hoje cada IA diz se tem um modelo para passos simples. */
   smartRoutingEnabled: boolean;
   mode: AgentMode;
   globalShortcut: string;

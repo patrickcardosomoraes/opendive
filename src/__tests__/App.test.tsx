@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -203,16 +203,38 @@ describe('ajustes', () => {
     expect(await screen.findByRole('button', { name: 'Ollama' })).toBeInTheDocument();
   });
 
-  it('salva o modelo uma vez, ao sair do campo', async () => {
+  it('escolhe o modelo na lista e salva uma vez', async () => {
     const user = await open('IA');
     await user.click(screen.getByRole('button', { name: 'Configurar OpenAI, Chave de API da OpenAI' }));
     const save = vi.spyOn(bridge, 'saveConfig');
-    const input = screen.getByDisplayValue('gpt-4o');
-    await user.clear(input);
-    await user.type(input, 'outro-modelo');
+    const main = screen.getByRole('combobox', { name: 'Modelo principal' });
+    await waitFor(() => expect(main).toHaveValue('GPT-6.1 Terra'));
+    await user.click(main);
+    await user.type(main, 'sol');
     expect(save).not.toHaveBeenCalled();
-    await user.tab();
+    await user.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ }));
     expect(save).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(main).toHaveValue('GPT-6.2 Sol'));
+
+    await user.click(screen.getByRole('combobox', { name: 'Modelo dos passos simples' }));
+    await user.click(screen.getByRole('option', { name: 'Usar o principal em tudo' }));
+    const saved = save.mock.lastCall![0].providers.find((p) => p.id === 'openai-api')!;
+    expect(saved).toMatchObject({ model: 'gpt-6.2-sol', fastModel: null });
+  });
+
+  it('aceita um modelo que não está na lista, e Esc desiste', async () => {
+    const user = await open('IA');
+    await user.click(screen.getByRole('button', { name: 'Configurar ChatGPT, Sua assinatura Plus ou Pro' }));
+    const main = screen.getByRole('combobox', { name: 'Modelo principal' });
+    await waitFor(() => expect(main).toHaveValue('GPT-6.1 Terra'));
+    await user.click(main);
+    await user.type(main, 'sol{Escape}');
+    expect(main).toHaveValue('GPT-6.1 Terra');
+
+    await user.click(main);
+    await user.type(main, 'modelo-novo{Enter}');
+    await waitFor(() => expect(main).toHaveValue('modelo-novo'));
+    expect(screen.getByText(/“modelo-novo” não está na lista atual/)).toBeInTheDocument();
   });
 
   it('protege um app novo e desfaz uma remoção', async () => {

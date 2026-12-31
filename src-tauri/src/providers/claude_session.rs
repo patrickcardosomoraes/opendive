@@ -111,6 +111,9 @@ impl ClaudeSession {
         if detail.contains("/login") || detail.to_lowercase().contains("not logged in") {
             return "O Claude pediu login. Rode claude auth login no Terminal e tente de novo.".to_string();
         }
+        if super::is_model_refusal(&detail) {
+            return super::refusal("O Claude", 404, Some(&detail));
+        }
         format!("O Claude não respondeu. Detalhe: {detail}")
     }
 

@@ -121,12 +121,64 @@ impl Default for SafetyPolicy {
 pub struct AppConfig {
     pub active_provider_id: String,
     pub fallback_provider_id: Option<String>,
+    /// Of older versions. Now each AI says if it has a fast model.
+    #[serde(default = "yes")]
     pub smart_routing_enabled: bool,
+    /// Which update of the standard models this file has been through.
+    #[serde(default)]
+    pub models_version: u32,
     pub mode: AgentMode,
     pub global_shortcut: String,
     pub voice_language: String,
     pub providers: Vec<ProviderProfile>,
     pub safety: SafetyPolicy,
+}
+
+fn yes() -> bool {
+    true
+}
+
+const MODELS_VERSION: u32 = 1;
+
+/// Standard models of older versions that stopped answering or were replaced: provider, before, now.
+const REPLACED_MODELS: [(&str, &str, &str); 9] = [
+    ("codex-sub", "gpt-5.4", "gpt-6.1-terra"),
+    ("codex-sub", "gpt-5.4-mini", "gpt-6-luna"),
+    ("gemini-sub", "gemini-2.5-flash", "gemini-3-flash-preview"),
+    ("gemini-api", "gemini-2.5-flash", "gemini-3.5-flash-lite"),
+    ("anthropic-api", "claude-sonnet-4-5-20250929", "claude-sonnet-5-6"),
+    ("anthropic-api", "claude-haiku-4-5-20251001", "claude-haiku-5-5"),
+    ("openai-api", "gpt-4o", "gpt-6.1-terra"),
+    ("openai-api", "gpt-4o-mini", "gpt-6-luna"),
+    ("openrouter-api", "anthropic/claude-sonnet-4", "anthropic/claude-sonnet-5.6"),
+];
+
+impl AppConfig {
+    /// Brings the standard models up to date once. A model the person typed stays, and so does an
+    /// old one chosen again afterwards.
+    pub fn update_models(&mut self) {
+        if self.models_version >= MODELS_VERSION {
+            return;
+        }
+        for profile in &mut self.providers {
+            for (id, before, now) in REPLACED_MODELS {
+                if profile.id != id {
+                    continue;
+                }
+                if profile.model == before {
+                    profile.model = now.to_string();
+                }
+                if profile.fast_model.as_deref() == Some(before) {
+                    profile.fast_model = Some(now.to_string());
+                }
+            }
+            if !self.smart_routing_enabled {
+                profile.fast_model = None;
+            }
+        }
+        self.smart_routing_enabled = true;
+        self.models_version = MODELS_VERSION;
+    }
 }
 
 impl Default for AppConfig {
@@ -135,6 +187,7 @@ impl Default for AppConfig {
             active_provider_id: "claude-code-sub".to_string(),
             fallback_provider_id: Some("gemini-api".to_string()),
             smart_routing_enabled: true,
+            models_version: MODELS_VERSION,
             mode: AgentMode::Copilot,
             global_shortcut: "CommandOrControl+Shift+Space".to_string(),
             voice_language: "pt-BR".to_string(),
@@ -165,8 +218,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "ChatGPT Plus / Pro (Codex CLI)".to_string(),
             kind: ProviderKind::CodexCli,
             auth_method: AuthMethod::SubscriptionCli,
-            model: "gpt-5.4".to_string(),
-            fast_model: Some("gpt-5.4-mini".to_string()),
+            model: "gpt-6.1-terra".to_string(),
+            fast_model: Some("gpt-6-luna".to_string()),
             base_url: None,
             cli_binary: Some("codex".to_string()),
             enabled: true,
@@ -180,7 +233,7 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             kind: ProviderKind::GeminiCli,
             auth_method: AuthMethod::SubscriptionCli,
             model: "gemini-2.5-pro".to_string(),
-            fast_model: Some("gemini-2.5-flash".to_string()),
+            fast_model: Some("gemini-3-flash-preview".to_string()),
             base_url: None,
             cli_binary: Some("gemini".to_string()),
             enabled: true,
@@ -207,8 +260,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "Anthropic Claude API (BYOK)".to_string(),
             kind: ProviderKind::AnthropicApi,
             auth_method: AuthMethod::ApiKey,
-            model: "claude-sonnet-4-5-20250929".to_string(),
-            fast_model: Some("claude-haiku-4-5-20251001".to_string()),
+            model: "claude-sonnet-5-6".to_string(),
+            fast_model: Some("claude-haiku-5-5".to_string()),
             base_url: Some("https://api.anthropic.com/v1/messages".to_string()),
             cli_binary: None,
             enabled: true,
@@ -221,8 +274,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "OpenAI API (BYOK)".to_string(),
             kind: ProviderKind::OpenAiApi,
             auth_method: AuthMethod::ApiKey,
-            model: "gpt-4o".to_string(),
-            fast_model: Some("gpt-4o-mini".to_string()),
+            model: "gpt-6.1-terra".to_string(),
+            fast_model: Some("gpt-6-luna".to_string()),
             base_url: Some("https://api.openai.com/v1/chat/completions".to_string()),
             cli_binary: None,
             enabled: true,
@@ -235,8 +288,8 @@ pub fn default_providers() -> Vec<ProviderProfile> {
             name: "OpenRouter (Multi-modelo)".to_string(),
             kind: ProviderKind::OpenRouterApi,
             auth_method: AuthMethod::ApiKey,
-            model: "anthropic/claude-sonnet-4".to_string(),
-            fast_model: Some("google/gemini-2.5-flash".to_string()),
+            model: "anthropic/claude-sonnet-5.6".to_string(),
+            fast_model: None,
             base_url: Some("https://openrouter.ai/api/v1/chat/completions".to_string()),
             cli_binary: None,
             enabled: true,

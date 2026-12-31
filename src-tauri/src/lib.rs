@@ -15,6 +15,7 @@ use models::{
     AppConfig, AuditEntry, CliBridgeStatus, OverlayAnnotation, PermissionStatus, ScreenContext,
     SessionEvent,
 };
+use providers::catalog::{self, ModelList};
 use providers::cli_bridges::detect_all_cli_bridges;
 use providers::claude_session::ClaudePool;
 use providers::MultiLlmRouter;
@@ -91,6 +92,18 @@ fn reopen_app(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> 
 #[tauri::command]
 async fn detect_cli_bridges() -> Result<Vec<CliBridgeStatus>, String> {
     Ok(detect_all_cli_bridges().await)
+}
+
+#[tauri::command]
+async fn list_models(state: State<'_, AppState>, provider_id: String) -> Result<ModelList, String> {
+    let config = state.config_store.load();
+    let profile = config
+        .providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .ok_or("Provedor desconhecido.")?;
+    let key = state.config_store.get_api_key(&provider_id);
+    Ok(catalog::list(&reqwest::Client::new(), profile, key).await)
 }
 
 #[tauri::command]
@@ -434,6 +447,7 @@ pub fn run() {
             place_bar,
             open_permission_settings,
             detect_cli_bridges,
+            list_models,
             capture_screen_preview,
             get_audit_log,
             clear_audit_log,

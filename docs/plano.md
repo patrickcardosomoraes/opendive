@@ -2,6 +2,13 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.3.0
+
+- Seletor de modelos em Ajustes, IA: a lista vem do programa instalado ou do serviço, tem busca e aceita um nome digitado.
+- Cada IA tem um modelo principal e um para os passos simples, que antes ficava escondido.
+- Modelos padrão atualizados. Quem usava um padrão antigo passa para o novo, e o que a pessoa escolheu fica.
+- Pedidos às APIs no formato que os modelos atuais aceitam.
+
 ## Pronto na 1.2.0
 
 - Conversa contínua: ele diz o que está fazendo, aceita correção no meio e lembra o pedido anterior.
@@ -116,7 +123,7 @@ Existe um atalho que não vamos usar: assinar sem certificado e dizer ao macOS p
 
 ## 4. Melhorias conhecidas
 
-- Atualizar os modelos padrão de cada IA, que são de 2025.
+- Gemini pela conta pessoal: o Google trocou o Gemini CLI pelo Antigravity CLI, que ainda não documenta como receber imagem nem como desligar as ferramentas dele.
 - ChatGPT na mesma velocidade do Claude: usar o `codex app-server`, que também fica aberto entre os passos. Hoje o Codex ainda abre de novo a cada resposta.
 - Testar um modelo só para escolher o próximo botão, como o Jev. O levantamento está em [ferramentas.md](ferramentas.md).
 - Falar sem apertar botão e ouvir a resposta.

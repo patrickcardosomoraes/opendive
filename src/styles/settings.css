@@ -62,6 +62,9 @@
 .settings h1 + .group {
   margin-top: 16px;
 }
+.nowrap {
+  white-space: nowrap;
+}
 .empty {
   padding: 28px 0;
   color: var(--ink-2);
@@ -233,6 +236,62 @@ select {
 .mono {
   font-family: var(--mono);
   font-size: 13px;
+}
+.picker-box {
+  position: relative;
+}
+.picker-box input {
+  width: 100%;
+  padding-right: 28px;
+  background: var(--surface)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%2378899c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E")
+    no-repeat right 11px center;
+  text-overflow: ellipsis;
+}
+.picker-box [role='listbox'] {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 5px);
+  right: 0;
+  left: 0;
+  max-height: 244px;
+  scroll-margin-bottom: 14px;
+  padding: 5px;
+  overflow-y: auto;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--edge),
+    0 10px 24px -6px rgb(4 16 32 / 0.34);
+}
+.picker-box [role='option'] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.picker-box [role='option'] span {
+  overflow-wrap: anywhere;
+}
+.picker-box [role='option'] small {
+  overflow: hidden;
+  font: 12px/1.4 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-box [role='option'][data-marked='true'] {
+  background: var(--surface-3);
+}
+.picker-box [role='option'][aria-selected='true'] span {
+  color: var(--blue-ink);
+  font-weight: 600;
+}
+.models-note {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
 }
 .command {
   display: grid;

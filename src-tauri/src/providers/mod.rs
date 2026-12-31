@@ -2,6 +2,7 @@ pub mod api_anthropic;
 pub mod api_gemini;
 pub mod api_openai;
 pub mod claude_session;
+pub mod catalog;
 pub mod cli_bridges;
 pub mod prompt;
 
@@ -42,6 +43,16 @@ pub(crate) fn refusal(name: &str, status: u16, reason: Option<&str>) -> String {
     }
 }
 
+/// The installed programs only write a sentence when the account cannot use a model.
+pub(crate) fn is_model_refusal(detail: &str) -> bool {
+    detail.lines().map(str::to_lowercase).any(|line| {
+        line.contains("model")
+            && ["not supported", "not found", "not exist", "not have access", "not available", "invalid model"]
+                .iter()
+                .any(|reason| line.contains(reason))
+    })
+}
+
 /// Everything the model needs for one answer.
 pub struct PlanRequest<'a> {
     pub goal: &'a str,
@@ -74,8 +85,7 @@ pub struct MultiLlmRouter {
 
 fn pick_model<'a>(config: &AppConfig, profile: &'a ProviderProfile, needs_main_model: bool) -> &'a str {
     // Pointing at the right place asks for the better eyes of the main model.
-    let fast = config.smart_routing_enabled
-        && !needs_main_model
+    let fast = !needs_main_model
         && config.mode != crate::models::AgentMode::Guide;
     match profile.fast_model.as_deref() {
         Some(model) if fast => model,
@@ -265,7 +275,14 @@ impl ModelPlanner for MultiLlmRouter {
 
 #[cfg(test)]
 mod tests {
-    use super::refusal;
+    use super::{is_model_refusal, refusal};
+
+    #[test]
+    fn knows_a_refused_model_from_a_missing_login() {
+        assert!(is_model_refusal("ERROR: The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account."));
+        assert!(is_model_refusal("There's an issue with the selected model (x). It may not exist or you may not have access to it."));
+        assert!(!is_model_refusal("model: gpt-6-luna\nERROR: 401 Unauthorized"));
+    }
 
     #[test]
     fn refusals_say_what_to_do_and_keep_the_reason() {
