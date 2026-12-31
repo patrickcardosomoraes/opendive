@@ -174,6 +174,15 @@ fn label_of(text: &str, value: &str) -> Option<(String, bool)> {
         return None;
     }
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    // The whole line was copied, or only the end of the value: what counts is still what is before the colon.
+    let named = |l: &&&str| {
+        let (name, rest) = l.split_once(':')?;
+        (l.ends_with(value) && rest.trim() != value && name.chars().any(char::is_alphabetic) && !rest.trim().is_empty())
+            .then(|| (name.trim().to_string(), false))
+    };
+    if let Some(found) = lines.iter().find(|l| l.ends_with(value)).as_ref().and_then(named) {
+        return Some(found);
+    }
     let at = lines.iter().position(|l| l.ends_with(value))?;
     let clean = |t: &str| t.trim().trim_end_matches([':', '-', '–']).trim().to_string();
     let before = clean(lines[at].strip_suffix(value)?);
@@ -291,7 +300,11 @@ pub fn draft(moments: &[Moment], end: &ScreenContext) -> Result<Recipe, String> 
         };
         match act {
             Act::Click { role, title } => {
-                if title.trim().is_empty() {
+                let names = |s: &ScreenContext| s.elements.iter().map(|e| e.title.clone()).collect::<Vec<_>>();
+                let moved = after.window_title != screen.window_title || after.page != screen.page;
+                // A press on a text is usually the start of a selection, not a step.
+                let selects = role == "AXStaticText" && !moved && names(after) == names(screen);
+                if title.trim().is_empty() || selects {
                     continue;
                 }
                 if shown.is_none() {
@@ -304,7 +317,6 @@ pub fn draft(moments: &[Moment], end: &ScreenContext) -> Result<Recipe, String> 
                         }
                     }
                 }
-                let moved = after.window_title != screen.window_title || after.page != screen.page;
                 let mut new = step(&app, Does::Click { role: role.clone(), title: match &shown {
                     Some(item) => title.replace(item.as_str(), ITEM),
                     None => title.clone(),
@@ -628,6 +640,19 @@ mod tests {
         moments.push(Moment { act: Act::Press { keys: vec!["cmd".into(), "[".into()] }, screen: end });
         let again = draft(&moments, &moments[0].screen.clone()).unwrap();
         assert_eq!(again.steps.iter().filter(|s| s.does == Does::Back).count(), 1);
+    }
+
+    #[test]
+    fn selecting_a_text_is_not_a_step_and_the_whole_line_is_fine_too() {
+        let (mut moments, end) = shown();
+        for text in ["Tecidos Aurora", "R$ 1.250,00"] {
+            moments.insert(1, Moment { act: Act::Click { role: "AXStaticText".into(), title: text.into() }, screen: end.clone() });
+        }
+        assert_eq!(draft(&moments, &end).unwrap().steps.len(), 6);
+        for copied in ["Fornecedor: Tecidos Aurora", "Aurora", "Tecidos Aurora"] {
+            assert_eq!(label_of(NOTE, copied), Some(("Fornecedor".into(), false)), "{copied}");
+        }
+        assert_eq!(label_of(NOTE, "10/01/2027"), Some(("Vencimento".into(), true)));
     }
 
     #[test]

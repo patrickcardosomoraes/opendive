@@ -108,10 +108,17 @@ pub fn start(tell: UnboundedSender<(Instant, Act)>) -> Result<Watching, String> 
 fn follow(heard: mpsc::Receiver<(Instant, Raw)>, tell: UnboundedSender<(Instant, Act)>) {
     let mut before = Field::focused();
     let mut writing: Option<(Field, String)> = None;
+    // macOS hides the keys of a password field from everyone, so the field itself is what tells.
+    let in_secret = std::cell::Cell::new(before.as_ref().is_some_and(|f| f.secret));
+    let secret = |at: Instant| {
+        if !in_secret.replace(true) {
+            let _ = tell.send((at, Act::Secret));
+        }
+    };
     let finish = |writing: &mut Option<(Field, String)>, at: Instant| {
         let Some((field, was)) = writing.take() else { return };
         if field.secret {
-            let _ = tell.send((at, Act::Secret));
+            secret(at);
             return;
         }
         let text = added(&was, &field.text);
@@ -129,6 +136,10 @@ fn follow(heard: mpsc::Receiver<(Instant, Raw)>, tell: UnboundedSender<(Instant,
                     field.refresh();
                 } else {
                     before = Field::focused();
+                    match &before {
+                        Some(field) if field.secret => secret(Instant::now()),
+                        _ => in_secret.set(false),
+                    }
                 }
                 continue;
             }
@@ -153,8 +164,13 @@ fn follow(heard: mpsc::Receiver<(Instant, Raw)>, tell: UnboundedSender<(Instant,
                     continue;
                 }
                 finish(&mut writing, at);
-                if let Some(hit) = hit {
-                    let _ = tell.send((at, if hit.secret { Act::Secret } else { Act::Click { role: hit.role, title: hit.title } }));
+                match hit {
+                    Some(hit) if hit.secret => secret(at),
+                    Some(hit) => {
+                        in_secret.set(false);
+                        let _ = tell.send((at, Act::Click { role: hit.role, title: hit.title }));
+                    }
+                    None => {}
                 }
             }
             Raw::Leave { enter } => {

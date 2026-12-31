@@ -76,6 +76,13 @@ case "click":
   mouse(.mouseMoved, n(2), n(3)); pause(0.25)
   mouse(.leftMouseDown, n(2), n(3)); pause(0.06)
   mouse(.leftMouseUp, n(2), n(3))
+case "cmd":
+  // Command com a tecla deste código: 8 é C, 123 é a seta para a esquerda.
+  for down in [true, false] {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)
+    e?.flags = .maskCommand; e?.post(tap: .cghidEventTap); pause(0.04)
+  }
+  CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false)?.post(tap: .cghidEventTap)
 case "drag":
   mouse(.mouseMoved, n(2), n(3)); pause(0.25)
   mouse(.leftMouseDown, n(2), n(3)); pause(0.1)

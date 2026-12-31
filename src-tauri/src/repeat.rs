@@ -255,7 +255,7 @@ impl AgentRuntime {
                 }
                 emit(RepeatEvent::Step { item: item.clone(), index, text: step.told(item) });
                 let outcome = loop {
-                    let halt = match self.one_step(config, recipe, step, item, &mut result, &mut receipt.written).await {
+                    let halt = match self.one_step(config, recipe, step, item, &mut result, &mut receipt.written, &mut deep).await {
                         Ok(()) => break Ok(()),
                         Err(halt) => halt,
                     };
@@ -289,7 +289,6 @@ impl AgentRuntime {
                 };
                 match outcome {
                     Ok(()) => match step.does {
-                        Does::Click { .. } if step.expect.is_some() && result.state != ItemState::Skipped => deep += 1,
                         Does::Back => deep = deep.saturating_sub(1),
                         _ => {}
                     },
@@ -339,6 +338,7 @@ impl AgentRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn one_step(
         &self,
         config: &AppConfig,
@@ -347,6 +347,7 @@ impl AgentRuntime {
         item: &str,
         result: &mut ItemResult,
         written: &mut Vec<Written>,
+        deep: &mut usize,
     ) -> Result<(), Halt> {
         if let Does::Person { why } = &step.does {
             return Err(Halt::Ask { reason: format!("{why} é com você. Quando terminar, toque em Continuar."), person: true });
@@ -355,6 +356,7 @@ impl AgentRuntime {
         if let Some(why) = step.could_change(item).filter(|_| recipe.limits.only_read) {
             return Err(Halt::End(format!("{why}, e esta tarefa é só de leitura.")));
         }
+        let was_unsure = result.done.last().is_some_and(|d| !d.ok && d.text == step.done(item));
         let mut done = |text: String, ok: bool| result.done.push(Done { at: Utc::now(), text, ok });
 
         let mut screen = self.screen(config).await?;
@@ -376,6 +378,12 @@ impl AgentRuntime {
         match &step.does {
             Does::Click { role, title } => {
                 let title = title.replace(ITEM, item);
+                let expect = step.expect.as_ref().map(|e| e.replace(ITEM, item));
+                // The person put the right page there while this was waiting: a second click is not needed.
+                if was_unsure && targets(&screen, role, &title).is_empty() && expect.as_ref().is_some_and(|e| screen.window_title.contains(e) || text_of(&screen).contains(e)) {
+                    done(format!("“{title}” já estava aberta"), true);
+                    return Ok(());
+                }
                 let target = self.find(config, &mut screen, role, &title).await?;
                 let action = AgentAction::Click {
                     x: target.x + target.width / 2.0,
@@ -385,7 +393,6 @@ impl AgentRuntime {
                     target_label: Some(title.clone()),
                 };
                 self.act(config, step, item, &action, &screen).await?;
-                let expect = step.expect.as_ref().map(|e| e.replace(ITEM, item));
                 let changed = |now: &ScreenContext| now.window_title != screen.window_title || now.page != screen.page || now.focus != screen.focus;
                 let (there, now) = self
                     .until(config, SHOW_LIMIT, |now| {
@@ -393,6 +400,10 @@ impl AgentRuntime {
                         is_ready && changed(now) && expect.as_ref().is_none_or(|e| now.window_title.contains(e) || text_of(now).contains(e))
                     })
                     .await?;
+                // Even the wrong page has to be left behind before the next item.
+                if expect.is_some() && (now.window_title != screen.window_title || now.page != screen.page) {
+                    *deep += 1;
+                }
                 if !there {
                     done(step.done(item), false);
                     let shown = if now.window_title.is_empty() { now.active_app } else { now.window_title };
@@ -661,6 +672,13 @@ mod tests {
         assert!(ran.receipt.items[1].fields.is_empty());
         assert!(ran.receipt.stopped.is_some());
         assert_eq!(ran.receipt.items[1..].iter().filter(|i| i.state == ItemState::NotDone).count(), 4);
+
+        // Skipped, it comes back to the list, and the next ones are read.
+        sim.execute_action(&AgentAction::PressHotkey { keys: vec!["cmd".into(), "[".into()] }).await.unwrap();
+        let ran = run(sim.clone(), &recipe, &[Choice::Skip], |_| {}).await;
+        assert_eq!(ran.pauses.len(), 1);
+        assert_eq!(ran.receipt.items[1].state, ItemState::Skipped);
+        assert_eq!(ran.receipt.items[4].fields[1].value, "R$ 742,15");
     }
 
     #[tokio::test]

@@ -102,7 +102,10 @@ pub fn start(
             last_look = Instant::now() - LOOK_AGAIN;
             let Some(screen) = screen.filter(|s| !private && check_app_blocklist(s, &policy).is_none()) else { continue };
             if moments.len() < MOST_MOMENTS {
-                tell(TeachEvent::Act { text: act.told() });
+                // Selecting a text to copy starts with a press on it, which says nothing to the person.
+                if !matches!(&act, Act::Click { role, title } if role == "AXStaticText" || title.trim().is_empty()) {
+                    tell(TeachEvent::Act { text: act.told() });
+                }
                 moments.push(Moment { act, screen });
             }
         }
