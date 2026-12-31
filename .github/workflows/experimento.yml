@@ -22,3 +22,4 @@ jobs:
       - run: pnpm tauri build --debug --no-bundle
       - run: ./scripts/fotos-no-mac/ensinar.sh "$PWD/src-tauri/target/debug/opendive" "$RUNNER_TEMP/fotos"
         timeout-minutes: 6
+        env: { DEBUG_CLIQUE: "1" }

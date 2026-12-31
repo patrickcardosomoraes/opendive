@@ -46,9 +46,16 @@ comeca() {
   mao click "$X" "$Y"; sleep 0.8; aperta "Ensinar uma tarefa para eu repetir"; sleep 1
   aperta "Ensinar uma tarefa"; espera "Faça a tarefa com um item" 5; sleep 1.5
 }
+onde() { echo "  Safari $1: $(safari | grep -v "AXMenu\|AXToolbar" | cut -c1-70 | head -${2:-14} | paste -sd'|' -)"; }
+if [ -n "${DEBUG_CLIQUE:-}" ]; then
+  onde inicio 30
+  read -r x y w h <<< "$(na_pagina "Nota 1043")"; echo "  link em $x $y $w $h"; meio "$x" "$y" "$w" "$h"; sleep 2; onde "depois do clique sem ensinar" 30
+  mao cmd 123; sleep 2; onde "depois de voltar" 30
+fi
 echo "== mostrar uma vez"
 comeca; tem "Faça a tarefa com um item"
 read -r x y w h <<< "$(na_pagina "Nota 1042")"; meio "$x" "$y" "$w" "$h"; sleep 2.5
+[ -n "${DEBUG_CLIQUE:-}" ] && { echo "  link em $x $y $w $h"; onde "ensinando, depois do clique" 30; }
 [ -n "$(na_pagina "Nota fiscal 1042")$(safari | grep "Nota fiscal 1042")" ] && certo "a nota abriu" || errado "a nota não abriu"
 copia "Tecidos Aurora"; copia "R\\$ 1.250,00"
 foto "1-mostrando"
@@ -56,6 +63,7 @@ tem "Clicou em “Nota 1042”"; tem "Copiou “Tecidos Aurora”"; tem "Copiou 
 mao cmd 123; sleep 2; tem "Voltou para a página anterior"
 aperta "Terminar"; espera "Guardar e ensaiar" 6; sleep 0.5; foto "2-receita"
 
+[ -n "${DEBUG_CLIQUE:-}" ] && { onde "no fim" 8; }
 echo "== a receita"
 tem "Nota {item}"; tem "Fornecedor"; tem "Valor total"; tem "1042, 1043, 1044, 1045, 1046" "os outros itens da lista:"
 read -r x y w h <<< "$(mao texts "$PID" | grep -E " AXTextField (Separar valores acima de|sem limite)" | head -1 | cut -d' ' -f1-4)"
@@ -67,6 +75,7 @@ aperta "Guardar e ensaiar"; espera "Repetir para 5 itens?" 8; sleep 0.8; foto "3
 tem "Repetir para 5 itens?"; tem "Nada. Eu só abro e leio."
 [ -n "$(safari | grep "Notas de teste")" ] && certo "o ensaio não saiu da lista" || errado "o ensaio mexeu na página"
 
+[ -n "${DEBUG_CLIQUE:-}" ] && cat "$CASA"/recipes/recipe-*.json
 echo "== repetir"
 inicio=$(date +%s); aperta "Repetir os 5"
 for _ in $(seq 1 90); do [ -n "$(todos "Parei, porque")$(todos "Copiar tabela")" ] && break; sleep 0.33; done; foto "4-pausa"
