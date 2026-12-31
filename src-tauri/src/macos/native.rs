@@ -37,6 +37,9 @@ extern "C" {
 
 const BUNDLE_ID: &str = "dev.opendive.desktop";
 
+/// An app that does not answer must not hold the task.
+const LOOK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct MacOsController {
     /// Permissions already requested since the app opened.
     asked: Mutex<HashSet<String>>,
@@ -186,8 +189,10 @@ impl PlatformController for MacOsController {
         let pixel_w = display.pixels_wide().max(1) as f64;
         let scale_factor = (pixel_w / bounds.size.width.max(1.0)).clamp(1.0, 3.0);
 
-        let seen = tokio::task::spawn_blocking(move || super::ax::inspect(max_elements))
+        let reading = tokio::task::spawn_blocking(move || super::ax::inspect(max_elements));
+        let seen = tokio::time::timeout(LOOK_LIMIT, reading)
             .await
+            .map_err(|_| "O app da frente demorou demais para responder. Tente de novo.".to_string())?
             .map_err(|e| format!("Falha ao ler a tela: {e}"))??;
 
         let screenshot = if include_screenshot {
@@ -588,6 +593,7 @@ mod tests {
                     );
                 }
                 *self.1.lock().unwrap() = Some(Instant::now());
+                println!("{}: rodada {}", self.0, turn + 1);
                 let actions = places.get(turn).map(|place| AgentAction::OpenUrl {
                     url: format!("https://pt.wikipedia.org/wiki/{place}"),
                     app_name: Some(self.0.into()),

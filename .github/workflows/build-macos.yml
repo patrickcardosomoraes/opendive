@@ -51,6 +51,7 @@ jobs:
       # Times on a real Mac, to notice when a change makes the app slow. Never blocks the build.
       - name: Measure on this Mac
         continue-on-error: true
+        timeout-minutes: 5
         run: |
           for app in TextEdit Safari; do
             open -a "$app"; sleep 6

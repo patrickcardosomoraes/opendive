@@ -21,6 +21,7 @@ type AXUIElementRef = CFTypeRef;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCopyAttributeValue(el: AXUIElementRef, name: CFStringRef, out: *mut CFTypeRef) -> i32;
     fn AXUIElementCopyMultipleAttributeValues(
         el: AXUIElementRef,
@@ -248,7 +249,12 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         .unwrap_or_default();
 
     let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
-    unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4) };
+    // On the system-wide object the limit holds for every control, not only for the app itself.
+    let everything = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) });
+    unsafe {
+        AXUIElementSetMessagingTimeout(everything.0.as_CFTypeRef(), 0.4);
+        AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4);
+    }
     if CHROMIUM.iter().any(|id| bundle_id.starts_with(id)) {
         app.turn_on("AXEnhancedUserInterface");
     } else {
