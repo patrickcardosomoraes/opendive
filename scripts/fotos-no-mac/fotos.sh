@@ -16,6 +16,13 @@ errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); m
 # acha TEXTO: x y largura altura do primeiro elemento do OpenDive que tem esse texto
 acha() { mao texts "$PID" | grep -E " AX(StaticText|Heading|Button|TextArea|RadioButton) " | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
 tem() { if [ -n "$(acha "$1")" ]; then certo "${2:-aparece} \"$1\""; else errado "não aparece \"$1\""; fi; }
+# aperta NOME: clica no botão que tem exatamente esse nome
+aperta() {
+  read -r x y w h <<< "$(mao texts "$PID" | grep -E " AXButton $1\$" | head -1 | cut -d' ' -f1-4)"
+  [ -n "${x:-}" ] && mao click $((x + w / 2)) $((y + h / 2)) || errado "não achei o botão \"$1\""
+}
+# segue APP: a barra não pode tirar o outro app da frente
+segue() { [ "$(frente)" = "$1" ] && certo "$2: o $1 continua na frente" || errado "$2: o $1 saiu da frente"; }
 cliques() { mao texts "$(pgrep -x Safari)" | grep -o "Cliques na página: [0-9]*" | head -1 | grep -o "[0-9]*$"; }
 read -r W H <<< "$(mao screen)"
 echo "Tela de $W x $H"
@@ -56,8 +63,9 @@ for look in claro escuro; do
   mao click "$X" "$Y"; sleep 0.8; foto "$look-3-aberta"
   tem "Fazer sozinho" "um toque abre a barra:"
   vidro "$look-3-aberta" "$IDEIA" "$look" -26
-  [ "$(frente)" = OpenDive ] && certo "o teclado passou para o OpenDive" || errado "o teclado ficou em outro app"
+  segue Safari "barra aberta"
   mao type "Quanto é 128x47?"; sleep 0.6; foto "$look-4-escrevendo"
+  tem "Quanto é 128x47?" "o que se digita vai para a barra:"
   mao key 36; sleep 2.5; foto "$look-5-resposta"
   tem "$SOMA"
   mao click "$X" "$Y"; sleep 0.6
@@ -73,6 +81,12 @@ for look in claro escuro; do
   read -r x y w h <<< "$(acha "Agora não")"
   [ -n "${x:-}" ] && { mao click $((x + w / 2)) $((y + h / 2)); sleep 1.5; }
   [ -z "$(acha "Agora não")" ] && certo "o não vale com o mouse" || errado "o cartão continua na tela"
+  segue TextEdit "depois do não"
+  mao click "$X" "$Y"; sleep 0.6
+  mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 3
+  aperta "Clicar"; sleep 3; foto "$look-9-fechado"
+  tem "Fechei" "o sim vale na primeira vez:"
+  segue TextEdit "depois do sim"
   fecha
   killall -9 TextEdit 2>/dev/null; sleep 0.5
 done
@@ -95,7 +109,49 @@ for fundo in escuro cor; do
     fecha
   done
 done
-rm -f "$OUT/mao"
+
+echo "== com o Organizador Visual ligado"
+aparencia false
+defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 2
+abre "" palco
+mao click "$X" "$Y"; sleep 0.8
+mao type "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive."; sleep 0.3; mao key 36
+for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Escrevi")" ] && break; done
+foto "palco-1-escreveu"; tem "Escrevi" "escreveu (volta $t):"
+mao click "$X" "$Y"; sleep 0.8; segue TextEdit "barra aberta"
+mao type "Feche o documento sem salvar"; sleep 0.3; mao key 36
+for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Agora não")" ] && break; done
+foto "palco-2-autorizacao"; echo "  cartão na volta $t"
+aperta "Clicar"; sleep 3; foto "palco-3-fechou"
+tem "Fechei" "o sim vale na primeira vez:"
+# Do canto de baixo até o alto, com a barra embaixo da janela.
+read -r bx by bw bh <<< "$(acha "Pergunte ou peça")"
+mao drag $((bx + 30)) $((by + 11)) $((W / 2)) $((H - 60)); sleep 1.5
+read -r bx by bw bh <<< "$(acha "Pergunte ou peça")"; echo "  embaixo: ${bx:-?} ${by:-?}"
+mao drag $((bx + 30)) $((by + 11)) $((W / 2)) 90; sleep 1.5; foto "palco-4-alto"
+read -r bx by bw bh <<< "$(acha "Pergunte ou peça")"
+[ "${by:-9999}" -lt 160 ] && certo "a barra sobe até o alto (${bx:-?} ${by:-?})" || errado "a barra parou em ${bx:-?} ${by:-?}"
+fecha
+defaults write com.apple.WindowManager GloballyEnabled -bool false
+
+echo "== tempo de cada passo (ms: olhar, pensar, agir)"
+python3 - <<'PY'
+import json, os
+for line in open(os.path.expanduser("~/Library/Application Support/opendive/audit.jsonl")):
+    e = json.loads(line); t = e.get("timing") or {}
+    print(" ", e["timestamp"][11:23], e["outcome"], t.get("lookMs"), t.get("thinkMs"), t.get("actMs"), e["summary"][:50])
+PY
+
+echo "== tipos de vidro"
+swiftc -O "$HERE/vidro.swift" -o "$OUT/vidro" && for cor in preto branco cor; do
+  "$OUT/vidro" $cor > "$OUT/vidro.txt" & sleep 3; foto "vidro-$cor"
+  grep macOS "$OUT/vidro.txt"
+  grep PONTO "$OUT/vidro.txt" | while read -r _ nome look x y; do
+    echo "  $cor $nome $look: $(mao stats "$OUT/vidro-$cor.png" "$x" "$y" 40 20 "$look")"
+  done
+  wait $!
+done
+rm -f "$OUT/mao" "$OUT/vidro" "$OUT/vidro.txt"
 grep -h "panicked" "$OUT"/*.log && FALHAS=$((FALHAS + 1))
 echo "Falhas: $FALHAS"
 [ "$FALHAS" = 0 ]

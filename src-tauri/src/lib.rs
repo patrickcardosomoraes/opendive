@@ -221,6 +221,7 @@ async fn start_agent_task(
     let steering = state.steering.clone();
     steering.clear();
     let window = app.get_webview_window("main");
+    let typing_window = window.clone();
     let platform = Arc::new(BehindBar::new(
         state.platform.clone(),
         Arc::new(move |on| {
@@ -229,6 +230,11 @@ async fn start_agent_task(
             // On Linux (simulator) this call crashes the event loop while the window is hidden.
             #[cfg(not(target_os = "linux"))]
             let _ = window.set_ignore_cursor_events(on);
+        }),
+        Arc::new(move || {
+            if let Some(window) = &typing_window {
+                placement::give_keyboard(window);
+            }
         }),
     ));
     let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone()));
@@ -332,9 +338,9 @@ fn place_bar(app: AppHandle, x: Option<f64>, y: Option<f64>, width: f64, height:
         .map_err(|e| e.to_string())
 }
 
-/// Answers when the person releases the bar, and whether it moved or was only clicked.
+/// Answers when the person releases the bar, with how far it went. Nothing when it was only a click.
 #[tauri::command]
-async fn drag_bar(window: tauri::WebviewWindow) -> Result<bool, String> {
+async fn drag_bar(window: tauri::WebviewWindow) -> Result<Option<(f64, f64)>, String> {
     placement::drag(&window).await.map_err(|e| e.to_string())
 }
 
@@ -467,6 +473,11 @@ pub fn run() {
         .manage(state)
         .manage(Sheet::default())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(ns) = app.get_webview_window("main").and_then(|w| w.ns_window().ok()) {
+                // SAFETY: setup runs on the main thread, and tao does not observe the window by key.
+                unsafe { macos::panel::float(ns) };
+            }
             placement::watch(app.handle().clone());
             #[cfg(target_os = "macos")]
             placement::watch_mouse(app.handle().clone());

@@ -230,8 +230,8 @@ export async function reopenApp(): Promise<void> {
 }
 
 /** Leva a barra com o mouse até a pessoa soltar. Falso quando foi só um toque. */
-export async function dragBar(): Promise<boolean> {
-  return isTauriRuntime() ? invoke<boolean>('drag_bar') : false;
+export async function dragBar(): Promise<[number, number] | null> {
+  return isTauriRuntime() ? invoke<[number, number] | null>('drag_bar') : null;
 }
 
 /** Um pedaço desenhado da janela, contado do canto dela. O primeiro é a barra. */

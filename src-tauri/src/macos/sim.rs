@@ -259,7 +259,9 @@ impl PlatformController for SimulatedMacController {
         if let AgentAction::OpenApp { app_name } = action {
             let already = std::mem::replace(&mut *self.active_app.lock().unwrap(), app_name.clone()) == *app_name;
             if !already {
-                *self.window_title.lock().unwrap() = format!("{app_name} — Janela Principal");
+                let document = app_name == "TextEdit" && self.typed.lock().unwrap().is_some();
+                *self.window_title.lock().unwrap() =
+                    if document { "Sem Título".to_string() } else { format!("{app_name} — Janela Principal") };
             }
         }
 

@@ -7,7 +7,7 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSAnimatablePropertyContainer, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
     NSWindowOrderingMode,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -63,14 +63,25 @@ pub unsafe fn lay(window: *mut c_void, panes: &[Pane]) -> bool {
 }
 
 /// Size and place at once: in two steps, the content would be seen in the wrong place in between.
+/// To another place it goes by fading in there. Sliding, the glass comes late and leaves a gray trail.
 ///
 /// # Safety
 /// `window` is a live NSWindow.
-pub unsafe fn place(window: *mut c_void, x: f64, y: f64, width: f64, height: f64, glide: bool) {
+pub unsafe fn place(window: *mut c_void, x: f64, y: f64, width: f64, height: f64, fade: bool) {
     let Some((window, _)) = window_at(window) else { return };
     let from_bottom = CGDisplay::main().bounds().size.height - y - height;
     let frame = NSRect::new(NSPoint::new(x, from_bottom), NSSize::new(width, height));
-    window.setFrame_display_animate(frame, true, glide);
+    let from = window.frame().origin;
+    let far = (from.x - x).hypot(from.y - from_bottom) > 2.0;
+    if fade && far {
+        window.setAlphaValue(0.0);
+    }
+    window.setFrame_display(frame, true);
+    if fade && far {
+        window.animator().setAlphaValue(1.0);
+    } else if window.alphaValue() < 1.0 {
+        window.setAlphaValue(1.0);
+    }
 }
 
 /// Moves without the limits of the system, which keeps the top of a window below the menu bar.

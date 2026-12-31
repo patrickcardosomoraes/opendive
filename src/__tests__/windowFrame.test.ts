@@ -61,6 +61,11 @@ describe('posição da barra', () => {
     const home = { x: 450, y: 400 };
     expect(stepAside(home, area, { x: 900, y: 100, width: 300, height: 200 })).toEqual(home);
     expect(stepAside(home, area, { x: 0, y: 33, width: 1396, height: 923 })).toEqual(home);
+    // Uma janela de navegador ocupa quase tudo: sair só trocaria o que fica coberto.
+    expect(stepAside(home, area, { x: 60, y: 60, width: 1100, height: 780 })).toEqual(home);
+    // Já fora do caminho, não vai e volta a cada janela nova.
+    const aside = stepAside(home, area, panel);
+    expect(stepAside(home, area, { ...panel, x: panel.x + 5 }, aside)).toEqual(aside);
   });
 
   it('arrasta por qualquer área que não se usa com o mouse', () => {

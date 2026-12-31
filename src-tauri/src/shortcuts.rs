@@ -175,9 +175,17 @@ fn close_unsaved(goal: &str, conversation: &[Turn]) -> Option<Shortcut> {
         r"(?:\s+(?:que\s+está\s+)?abert[oa])?\s+)?(?:(?:n|d)?o\s+(editor\s+de\s+texto|textedit)\s+)?sem\s+salvar[.!]?$"
     ))
     .captures(goal.trim())?;
-    // Without the name of the app, it is the one from the request just before.
-    let before = conversation.iter().rev().find(|t| t.from_user).map(|t| t.text.to_lowercase()).unwrap_or_default();
-    if found.get(1).is_none() && !before.contains("editor de texto") && !before.contains("textedit") {
+    // Without the name of the app, it is the last one that the person asked to open or write in.
+    // Questions in between do not change that, and the yes that comes later names the document.
+    let last_app = conversation
+        .iter()
+        .rev()
+        .filter(|t| t.from_user)
+        .take(6)
+        .map(|t| t.text.trim().to_lowercase())
+        .find(|text| ["abr", "escrev", "feche"].iter().any(|verb| text.starts_with(verb)))
+        .unwrap_or_default();
+    if found.get(1).is_none() && !last_app.contains("editor de texto") && !last_app.contains("textedit") {
         return None;
     }
     Some(Shortcut {
@@ -227,6 +235,12 @@ impl Proof {
 
 pub fn discards(label: &str) -> bool {
     DISCARD.contains(&label.trim().replace('\u{2019}', "'").to_lowercase().as_str())
+}
+
+/// The keys that answer the same panel in the same way.
+pub fn presses_discard(keys: &[String]) -> bool {
+    let has = |names: &[&str]| keys.iter().any(|k| names.contains(&k.to_lowercase().as_str()));
+    has(&["cmd", "command"]) && has(&["backspace", "delete", "d"])
 }
 
 /// The click that closes without saving, when the panel is open.
@@ -314,6 +328,11 @@ mod tests {
         assert!(shortcut("Feche esse documento de teste no Editor de Texto sem salvar", &[]).is_some());
         assert!(shortcut("Feche sem salvar", &said("Abra o Editor de Texto e escreva: Oi")).is_some());
         assert!(shortcut("Feche sem salvar", &said("Abra o Pages")).is_none());
+        let mut talk = said("Abra o Editor de Texto e escreva: Oi");
+        talk.extend(said("Qual a previsão do tempo para Campinas?"));
+        assert!(shortcut("Feche o documento sem salvar", &talk).is_some());
+        talk.extend(said("Abra o Pages"));
+        assert!(shortcut("Feche o documento sem salvar", &talk).is_none());
         assert!(shortcut("Feche sem salvar", &[]).is_none());
         assert!(shortcut("Feche o documento contrato no Editor de Texto sem salvar", &[]).is_none());
     }

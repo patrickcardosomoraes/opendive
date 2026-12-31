@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { setComposing } from '../lib/tauriBridge';
 import { createVoiceController } from '../lib/voice';
 import { BAR_CLICK } from '../lib/windowFrame';
@@ -142,7 +142,8 @@ export function Bar(props: BarProps) {
     setText(draft.text);
     openField();
   }, [draft]);
-  useEffect(() => {
+  // Antes de a barra aparecer: um toque logo na abertura também conta.
+  useLayoutEffect(() => {
     const form = formRef.current;
     form?.addEventListener(BAR_CLICK, openField);
     return () => form?.removeEventListener(BAR_CLICK, openField);

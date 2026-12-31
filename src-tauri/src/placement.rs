@@ -82,13 +82,13 @@ fn move_to(window: &WebviewWindow, x: f64, y: f64) {
 
 /// Size and place together, only on the main thread. The page already chose a place inside a screen.
 /// Checking it here would be wrong: what is drawn is only known again after the page moves too.
-pub fn place(window: &WebviewWindow, at: Option<(f64, f64)>, size: (f64, f64), glide: bool) {
+pub fn place(window: &WebviewWindow, at: Option<(f64, f64)>, size: (f64, f64), fade: bool) {
     #[cfg(target_os = "macos")]
     if let (Some((x, y)), Ok(ns)) = (at, window.ns_window()) {
-        unsafe { crate::macos::glass::place(ns, x, y, size.0, size.1, glide) };
+        unsafe { crate::macos::glass::place(ns, x, y, size.0, size.1, fade) };
         return;
     }
-    let _ = glide;
+    let _ = fade;
     let _ = window.set_size(tauri::LogicalSize::new(size.0, size.1));
     if let Some((x, y)) = at {
         let _ = window.set_position(tauri::LogicalPosition::new(x, y));
@@ -99,21 +99,21 @@ pub fn place(window: &WebviewWindow, at: Option<(f64, f64)>, size: (f64, f64), g
 #[cfg(target_os = "macos")]
 const A_CLICK: f64 = 3.0;
 
-/// Carries the bar with the mouse until the person releases it. False means it was only a click.
-/// The bar is moved here and not by macOS, which does not say when it was released and keeps the
-/// empty top of the window below the menu bar.
+/// Carries the bar with the mouse until the person releases it, and says how far it went. `None`
+/// means it was only a click. The bar is moved here and not by macOS, which does not say when it
+/// was released.
 #[cfg(target_os = "macos")]
-pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
+pub async fn drag(window: &WebviewWindow) -> tauri::Result<Option<(f64, f64)>> {
     use crate::macos::glass;
     let start = window.outer_position()?.to_logical::<f64>(window.scale_factor()?);
-    let Some(from) = glass::mouse() else { return Ok(false) };
+    let Some(from) = glass::mouse() else { return Ok(None) };
     window.state::<Sheet>().hold(true);
-    let mut moved = false;
+    let mut went = None;
     while glass::holds_the_button() {
         if let Some(now) = glass::mouse() {
             let (dx, dy) = (now.0 - from.0, now.1 - from.1);
-            moved = moved || dx.hypot(dy) > A_CLICK;
-            if moved {
+            if went.is_some() || dx.hypot(dy) > A_CLICK {
+                went = Some((dx, dy));
                 let held = window.clone();
                 window.run_on_main_thread(move || move_to(&held, start.x + dx, start.y + dy))?;
             }
@@ -121,24 +121,49 @@ pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
         tokio::time::sleep(std::time::Duration::from_millis(8)).await;
     }
     window.state::<Sheet>().hold(false);
-    if !moved {
+    if went.is_none() {
         // The page took the press for itself, so macOS may leave the keyboard with the other app, and
         // what the person types next would land there.
         take_keyboard(window);
     }
-    Ok(moved)
+    Ok(went)
 }
 
 /// The keyboard goes to the page: the window alone could have it and still lose what is typed.
 fn take_keyboard(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let bar = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = bar.ns_window() {
+                unsafe { crate::macos::panel::take_keyboard(ns) };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
     let _ = window.set_focus();
     let page: &tauri::Webview = window.as_ref();
     let _ = page.set_focus();
 }
 
+/// What is typed next goes to the app in front, and not to the bar.
+pub fn give_keyboard(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let bar = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = bar.ns_window() {
+                unsafe { crate::macos::panel::give_keyboard(ns) };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 /// In the simulator the system carries the bar, and one that stopped moving counts as released.
 #[cfg(not(target_os = "macos"))]
-pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
+pub async fn drag(window: &WebviewWindow) -> tauri::Result<Option<(f64, f64)>> {
     let start = window.outer_position()?;
     window.state::<Sheet>().hold(true);
     window.start_dragging()?;
@@ -152,7 +177,9 @@ pub async fn drag(window: &WebviewWindow) -> tauri::Result<bool> {
         last = now;
     }
     window.state::<Sheet>().hold(false);
-    Ok(last != start)
+    let scale = window.scale_factor()?;
+    let went = (f64::from(last.x - start.x) / scale, f64::from(last.y - start.y) / scale);
+    Ok((last != start).then_some(went))
 }
 
 /// Lets the mouse through wherever nothing is drawn, so the empty part of the window does not exist

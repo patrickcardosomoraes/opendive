@@ -1,5 +1,6 @@
 //! The bar stays in front of everything, so a click meant for the app below could land on the bar
 //! itself, even on its own buttons. While a click or a scroll happens, the bar lets it through.
+//! The keyboard may also be with the bar, and goes to the app in front before anything is typed.
 
 use crate::macos::PlatformController;
 use crate::models::{AgentAction, PermissionStatus, ScreenContext};
@@ -8,15 +9,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 type PassClicks = Arc<dyn Fn(bool) + Send + Sync>;
+type GiveKeyboard = Arc<dyn Fn() + Send + Sync>;
 
 pub struct BehindBar {
     mac: Arc<dyn PlatformController>,
     pass_clicks: PassClicks,
+    give_keyboard: GiveKeyboard,
 }
 
 impl BehindBar {
-    pub fn new(mac: Arc<dyn PlatformController>, pass_clicks: PassClicks) -> Self {
-        Self { mac, pass_clicks }
+    pub fn new(mac: Arc<dyn PlatformController>, pass_clicks: PassClicks, give_keyboard: GiveKeyboard) -> Self {
+        Self { mac, pass_clicks, give_keyboard }
     }
 }
 
@@ -47,6 +50,11 @@ impl PlatformController for BehindBar {
         self.mac.capture_context(picture, max).await
     }
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
+        // A click needs it too: without the keyboard, a window may take the first one only for itself.
+        if matches!(action, AgentAction::TypeText { .. } | AgentAction::PressHotkey { .. } | AgentAction::Click { .. }) {
+            (self.give_keyboard)();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
         if !matches!(action, AgentAction::Click { .. } | AgentAction::Scroll { .. }) {
             return self.mac.execute_action(action).await;
         }
@@ -70,19 +78,26 @@ mod tests {
     async fn the_bar_lets_clicks_through_only_while_they_happen() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let log = calls.clone();
+        let given = Arc::new(Mutex::new(0));
+        let gives = given.clone();
         let mac = BehindBar::new(
             Arc::new(SimulatedMacController::new()),
             Arc::new(move |on| log.lock().unwrap().push(on)),
+            Arc::new(move || *gives.lock().unwrap() += 1),
         );
         let click = AgentAction::Click { x: 1.0, y: 1.0, button: "left".into(), clicks: 1, target_label: None };
         mac.execute_action(&click).await.unwrap();
         assert_eq!(*calls.lock().unwrap(), [true, false]);
 
         // Interrupted halfway, the bar must not stay unclickable.
-        let _ = tokio::time::timeout(Duration::from_millis(5), mac.execute_action(&click)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(100), mac.execute_action(&click)).await;
         assert_eq!(*calls.lock().unwrap(), [true, false, true, false]);
 
         mac.execute_action(&AgentAction::OpenApp { app_name: "Notes".into() }).await.unwrap();
         assert_eq!(calls.lock().unwrap().len(), 4);
+
+        let before = *given.lock().unwrap();
+        mac.execute_action(&AgentAction::PressHotkey { keys: vec!["cmd".into(), "n".into()] }).await.unwrap();
+        assert_eq!(*given.lock().unwrap(), before + 1, "what is typed never lands on the bar");
     }
 }

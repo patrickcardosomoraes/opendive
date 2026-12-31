@@ -9,7 +9,7 @@ use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
-use crate::shortcuts::{discard_button, discards, object_on_screen, question_on_screen, shortcut, Proof};
+use crate::shortcuts::{discard_button, discards, object_on_screen, presses_discard, question_on_screen, shortcut, Proof};
 use crate::truth::{asks_about_the_past, before_acting, checked_answer, claims_an_act, closing, is_about_the_window, is_question};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -944,7 +944,11 @@ impl AgentRuntime {
                 let request_id = Uuid::new_v4().to_string();
                 let in_front = touches_front_app(action);
                 // What was not saved is gone for good. Elsewhere, "Apagar" sends to the Trash.
-                let throws_away = matches!(action, AgentAction::Click { target_label: Some(label), .. } if discards(label));
+                let throws_away = match action {
+                    AgentAction::Click { target_label: Some(label), .. } => discards(label),
+                    AgentAction::PressHotkey { keys } => presses_discard(keys),
+                    _ => false,
+                };
                 let asked_on_screen = in_front.then(|| question_on_screen(context)).flatten();
                 let (tx, rx) = oneshot::channel();
                 self.pending_approvals.lock().await.insert(request_id.clone(), tx);
@@ -985,13 +989,28 @@ impl AgentRuntime {
                 timing.think_ms = 0;
                 // Meanwhile the screen may have changed, and their yes was for what was there.
                 if touches_front_app(action) {
-                    let now = match self.look(config, false).await {
+                    let mut now = match self.look(config, false).await {
                         Ok(Look::Seen(now)) => now.context,
                         Ok(Look::Blocked { app, reason }) => {
                             return Step::End(Ok(self.blocked_by_privacy(config, provider, &app, reason, emit)));
                         }
                         Err(err) => return Step::End(Err(fail(emit, err))),
                     };
+                    // Answering can bring another app forward. Their yes was for the app that was there, so
+                    // it comes back once. What is checked below stays the same.
+                    if now.active_app != context.active_app {
+                        let back = AgentAction::OpenApp { app_name: context.active_app.clone() };
+                        if self.platform.execute_action(&back).await.is_ok() {
+                            self.settle(config, &back, &now).await;
+                            match self.look(config, false).await {
+                                Ok(Look::Seen(again)) => now = again.context,
+                                Ok(Look::Blocked { app, reason }) => {
+                                    return Step::End(Ok(self.blocked_by_privacy(config, provider, &app, reason, emit)));
+                                }
+                                Err(err) => return Step::End(Err(fail(emit, err))),
+                            }
+                        }
+                    }
                     if let Some(change) = changed_since(action, context, &now) {
                         record("not_done", Some(reason), None);
                         history.push(format!("Not done, {change}: {summary}"));
@@ -2030,6 +2049,23 @@ mod tests {
         let (saw, ran) = run_with_a_yes(unsaved_document().await, |sim, _| sim.set_active_window("TextEdit", "Contrato")).await;
         assert!(ran.is_empty(), "{ran:?}");
         assert!(saw[1].iter().any(|h| h.contains("another document")), "{saw:?}");
+    }
+
+    /// Real case, Dec 31, 18:31: pressing the yes brought OpenDive to the front, Stage Manager put the
+    /// document away, and nothing was clicked.
+    #[tokio::test]
+    async fn a_yes_that_brought_another_app_to_the_front_still_counts() {
+        let (_, ran) = run_with_a_yes(unsaved_document().await, |sim, _| sim.set_active_window("Notes", "Compras")).await;
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert!(ran[0].contains("TextEdit") && ran[1].contains("Apagar"), "{ran:?}");
+    }
+
+    /// Real case, Dec 31: the card for ⌘⌫ on the same panel did not say that there is no way back.
+    #[test]
+    fn the_keys_that_throw_away_are_as_serious_as_the_button() {
+        let keys = |all: &[&str]| all.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        assert!(presses_discard(&keys(&["cmd", "backspace"])) && presses_discard(&keys(&["command", "Delete"])));
+        assert!(!presses_discard(&keys(&["cmd", "s"])) && !presses_discard(&keys(&["backspace"])));
     }
 
     #[tokio::test]

@@ -103,7 +103,7 @@ jobs:
       # Never blocks the build.
       - name: Use the app on this Mac
         continue-on-error: true
-        timeout-minutes: 6
+        timeout-minutes: 9
         run: ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
       - name: Upload the pictures
