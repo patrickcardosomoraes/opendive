@@ -33,6 +33,9 @@ const FELT_LIMIT: Duration = Duration::from_millis(1500);
 const NO_PAGE_LIMIT: Duration = Duration::from_secs(5);
 /// With less text than this, the page is in pictures or did not let itself be read.
 const THIN_PAGE: usize = 200;
+/// A page that is still loading but already says this much, and stopped changing, can be read.
+const FULL_PAGE: usize = 1500;
+const STILL_LOOKS: u32 = 4;
 
 const NOT_DONE: &str = "Ainda não fiz isso: nada foi aberto nem mudado no seu Mac. Quer que eu tente de novo?";
 const NOT_SEEN: &str = "Pedi a página ao navegador, mas ela ainda não apareceu na tela.";
@@ -325,6 +328,7 @@ impl AgentRuntime {
         };
         let pause = Duration::from_millis(if opens_page { 200 } else { 80 });
         let mut last = None;
+        let mut same = 0;
         while start.elapsed() < limit && !self.kill_switch.is_tripped() && !self.steering.is_waiting() {
             tokio::time::sleep(pause).await;
             let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return };
@@ -342,13 +346,20 @@ impl AgentRuntime {
                 continue;
             }
             let read = now.page.map(|p| (p.loading, p.text.len()));
-            if opens_page && read.is_some_and(|(loading, length)| loading || length == 0) {
+            // Ads and counters can keep a page "loading" long after its text is there.
+            let busy = opens_page && read.is_some_and(|(loading, length)| loading || length == 0);
+            if busy && read.is_some_and(|(_, length)| length < FULL_PAGE) {
                 last = None;
                 continue;
             }
             let shape = (now.active_app, now.window_title, now.elements.len(), read);
             if last.as_ref() == Some(&shape) {
-                return;
+                same += 1;
+                if same >= if busy { STILL_LOOKS } else { 1 } {
+                    return;
+                }
+            } else {
+                same = 0;
             }
             last = Some(shape);
         }
@@ -445,6 +456,8 @@ impl AgentRuntime {
         let mut wants_picture = config.mode == AgentMode::Guide;
         let mut opened_page = false;
         let mut insisted = false;
+        // Asked for a picture that it already had. Twice in a row, it is going in circles.
+        let mut asked_again = false;
         let mut asked_format_again = false;
         let mut doubted = false;
         let mut acts: Vec<AgentAction> = Vec::new();
@@ -468,6 +481,12 @@ impl AgentRuntime {
                 return Err(fail(&mut emit, reason.to_string()));
             }
 
+            // A question about a page that has just opened goes with its text and its picture together.
+            // Measured on a Mac: with the text alone the AI often asked for the picture, and that
+            // second answer cost more than everything else.
+            if opened_page && asks {
+                wants_picture = true;
+            }
             let first_look = if turn == 1 && (plain_request.is_some() || stands_alone) {
                 self.glance(&config, plain_request.as_ref().is_some_and(|p| p.done)).await
             } else {
@@ -599,6 +618,11 @@ impl AgentRuntime {
                 if matches!(action, AgentAction::Look) {
                     if seen.picture_withheld {
                         history.push("The picture is not available: a protected app is visible. Use the controls or ask the person.".to_string());
+                    } else if had_picture && asked_again {
+                        return Err(fail(&mut emit, "Olhei a tela mais de uma vez e não consegui seguir. Tente pedir de outro jeito.".to_string()));
+                    } else if had_picture {
+                        asked_again = true;
+                        history.push("You asked to look, but the picture was already with you and this is a new one of the same screen. Answer from it, or do something else.".to_string());
                     }
                     wants_picture = true;
                     interrupted = true;
@@ -637,6 +661,7 @@ impl AgentRuntime {
                     }
                 }
                 step += 1;
+                asked_again = false;
                 let timing = StepTiming { look_ms: seen.look_ms, think_ms, act_ms: 0 };
                 let outcome = self
                     .run_action(&config, &used_provider, &plan.say, action, step, &seen, timing, &mut history, &mut failures, &mut emit)
@@ -662,11 +687,16 @@ impl AgentRuntime {
             if interrupted || self.steering.is_waiting() {
                 continue;
             }
-            // Giving up without having seen the screen: once, it gets the picture and another try.
-            if plan.unsure && plan.actions.is_empty() && !had_picture && !insisted && !seen.picture_withheld {
+            // Giving up without having seen the screen, or on the first page: once, another try.
+            let one_page_only = asks && matches!(acts.as_slice(), [AgentAction::OpenUrl { .. }]);
+            if plan.unsure && plan.actions.is_empty() && !insisted && (one_page_only || !had_picture && !seen.picture_withheld) {
                 insisted = true;
                 wants_picture = true;
-                history.push("You were giving up without looking. The picture is attached now: read it, scroll, or try one other page before you end.".to_string());
+                history.push(if had_picture {
+                    "You were giving up on the first page. Read it again with the picture, scroll down, or open one other page before you end."
+                } else {
+                    "You were giving up without looking. The picture is attached now: read it, scroll, or try one other page before you end."
+                }.to_string());
                 continue;
             }
             let opened = matches!(last_action, Some(AgentAction::OpenUrl { .. }));
@@ -1447,7 +1477,29 @@ mod tests {
         .await;
         assert_eq!(seen, ["notícias de ontem".to_string(), forecast]);
         assert_eq!(result, "29°, com tempestades");
-        assert_eq!(sim.screenshots_taken(), 0);
+        // The text and the picture go in the same question.
+        assert_eq!(sim.screenshots_taken(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_never_stops_loading_is_read_when_its_text_is_there() {
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_active_window("Safari", "tempo - Pesquisa Google");
+        let forecast = "Guarulhos seg. 29° tempestades ".repeat(60);
+        let loading = || page(&forecast, true);
+        sim.set_pages([page("antes", false), page("antes", false), loading(), loading()]);
+        let open = AgentAction::OpenUrl { url: "https://www.google.com/search?q=tempo".into(), app_name: Some("Safari".into()) };
+        let start = Instant::now();
+        let (seen, _) = read_with(
+            sim,
+            vec![
+                ModelPlan { say: "Vou ver".into(), actions: vec![open], ..Default::default() },
+                ModelPlan { say: "29°".into(), done: true, ..Default::default() },
+            ],
+        )
+        .await;
+        assert_eq!(seen[1], forecast);
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
     }
 
     #[tokio::test]
@@ -1582,6 +1634,16 @@ mod tests {
     async fn numbers_that_are_not_on_the_page_are_not_highlighted() {
         let wrong = r#"{"say":"Faz calor.","actions":[],"done":true,"answer":{"headline":"25 a 40 °C","source":"Google Clima"}}"#;
         assert_eq!(run_raw("Qual a previsão do tempo pra Campinas no domingo", &[wrong]).await.answer, None);
+    }
+
+    #[tokio::test]
+    async fn asking_for_the_same_picture_again_does_not_go_on_forever() {
+        let look = r#"{"say":"Vou olhar.","actions":[{"type":"look"}]}"#;
+        let ran = run_raw("Qual a previsão do tempo pra Campinas no domingo", &[look, GOOD]).await;
+        assert!(ran.told[1].0.contains("already with you"));
+        assert!(ran.end.is_ok());
+        let ran = run_raw("Qual a previsão do tempo pra Campinas no domingo", &[look, look]).await;
+        assert!(ran.end.unwrap_err().contains("mais de uma vez"));
     }
 
     fn click(label: &str, x: f64, y: f64) -> AgentAction {

@@ -2,9 +2,14 @@ use crate::models::{CliBridgeStatus, ModelPlan, ProviderKind, ProviderProfile, S
 use crate::providers::programs;
 use crate::providers::prompt::parse_model_plan;
 use base64::Engine;
+use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+
+const CALL_LIMIT: Duration = Duration::from_secs(75);
 
 pub async fn detect_all_cli_bridges() -> Vec<CliBridgeStatus> {
     let specs = [
@@ -77,10 +82,15 @@ pub fn build_cli_args(kind: ProviderKind, model: &str, full_prompt: &str) -> Vec
             "--sandbox".to_string(),
             "read-only".to_string(),
             "--ephemeral".to_string(),
+            // One line per event: the answer is used when it is written, without waiting for the
+            // program to close.
+            "--json".to_string(),
             "--ignore-user-config".to_string(),
             // Choosing the next click needs no long reflection.
             "-c".to_string(),
             "model_reasoning_effort=\"low\"".to_string(),
+            "-c".to_string(),
+            "web_search=\"disabled\"".to_string(),
             full_prompt.to_string(),
         ],
         ProviderKind::GeminiCli => vec![
@@ -176,6 +186,7 @@ pub async fn call_subscription_cli(
             args.insert(1, "--image".to_string());
             args.insert(2, img_path.to_string_lossy().to_string());
         }
+        args.splice(1..1, programs::unneeded_tools(&bin_path).await);
     }
 
     let mut cmd = programs::command(&bin_path);
@@ -183,13 +194,23 @@ pub async fn call_subscription_cli(
         .current_dir(&call_dir.0)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    let too_slow = |_| format!("O programa {binary_name} demorou demais para responder. Tente de novo.");
 
-    let output_res = tokio::time::timeout(Duration::from_secs(75), cmd.output()).await;
+    if profile.kind == ProviderKind::CodexCli {
+        let answer = tokio::time::timeout(CALL_LIMIT, codex_answer(cmd)).await;
+        drop(call_dir);
+        return match answer.map_err(too_slow)? {
+            Ok(text) => parse_model_plan(&text),
+            Err(output) => Err(failure(profile, binary_name, &output)),
+        };
+    }
+
+    let output_res = tokio::time::timeout(CALL_LIMIT, cmd.output()).await;
 
     drop(call_dir);
 
     let output = output_res
-        .map_err(|_| format!("O programa {binary_name} demorou demais para responder. Tente de novo."))?
+        .map_err(too_slow)?
         .map_err(|e| format!("Não consegui abrir o programa {binary_name}: {e}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -200,6 +221,54 @@ pub async fn call_subscription_cli(
     }
 
     parse_model_plan(&stdout)
+}
+
+/// Reads the events of `codex exec --json` until the answer is complete. The program then takes up
+/// to half a second to close, and nobody has to wait for that.
+async fn codex_answer(mut cmd: Command) -> Result<String, String> {
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(String::new());
+    };
+    let errors = tokio::spawn(async move {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text).await;
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let mut lines = BufReader::new(stdout).lines();
+    let mut answer = None;
+    let mut said = String::new();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let event: Value = serde_json::from_str(&line).unwrap_or_default();
+        match event["type"].as_str() {
+            Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                answer = event["item"]["text"].as_str().map(str::to_string);
+            }
+            Some("turn.completed") if answer.is_some() => {
+                // It closes by itself, out of the way.
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+                });
+                return Ok(answer.unwrap_or_default());
+            }
+            Some("error") => said.push_str(event["message"].as_str().unwrap_or(&line)),
+            Some("turn.failed") => said.push_str(event["error"]["message"].as_str().unwrap_or(&line)),
+            Some(_) => {}
+            None => said.push_str(&line),
+        }
+        if !said.is_empty() && !said.ends_with('\n') {
+            said.push('\n');
+        }
+    }
+    let ended_well = child.wait().await.is_ok_and(|status| status.success());
+    match answer {
+        Some(text) if ended_well => Ok(text),
+        _ => Err(format!("{said}{}", errors.await.unwrap_or_default())),
+    }
 }
 
 /// Says what to do, and keeps the program's own words for who wants the detail.
@@ -271,5 +340,35 @@ mod tests {
         assert!(say("The 'x' model is not supported").contains("Troque o modelo"));
         assert!(say("Error loading configuration: missing field `command` in `mcp_servers.x`").contains("configurações"));
         assert!(say("algo estranho").contains("Tente de novo"));
+    }
+
+    fn program(script: &str) -> Command {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]).kill_on_drop(true);
+        cmd
+    }
+
+    #[tokio::test]
+    async fn uses_the_answer_without_waiting_for_the_program_to_close() {
+        let script = r#"echo '{"type":"thread.started"}'
+echo '{"type":"error","message":"Reconnecting... 1/5"}'
+echo '{"type":"item.completed","item":{"type":"reasoning","text":"x"}}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"say\":\"Oi\"}"}}'
+echo '{"type":"turn.completed","usage":{}}'
+sleep 3"#;
+        let start = std::time::Instant::now();
+        assert_eq!(codex_answer(program(script)).await.unwrap(), r#"{"say":"Oi"}"#);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn an_error_event_reaches_the_person_with_its_cause() {
+        let limit = r#"echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}'; exit 1"#;
+        assert!(codex_answer(program(limit)).await.unwrap_err().contains("usage limit"));
+        let refused = "echo \"error: unexpected argument '--json' found\" >&2; exit 2";
+        assert!(codex_answer(program(refused)).await.unwrap_err().contains("unexpected argument"));
+        // Half an answer and a crash is not an answer.
+        let cut = r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"a"}}'; exit 1"#;
+        assert!(codex_answer(program(cut)).await.is_err());
     }
 }

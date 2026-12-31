@@ -125,8 +125,17 @@ pub async fn prepare(pool: &ClaudePool, config: &AppConfig) {
     let profile = config
         .providers
         .iter()
-        .find(|p| p.id == config.active_provider_id && p.kind == ProviderKind::ClaudeCodeCli);
+        .find(|p| p.id == config.active_provider_id);
     let Some(profile) = profile else { return };
+    if profile.kind == ProviderKind::CodexCli {
+        // Finding the newest copy and what it can do takes a moment the first time.
+        if let Ok(bin) = programs::usable(profile.cli_binary.as_deref().unwrap_or("codex")).await {
+            programs::unneeded_tools(&bin).await;
+        }
+    }
+    if profile.kind != ProviderKind::ClaudeCodeCli {
+        return;
+    }
     if let Ok(bin) = programs::usable(profile.cli_binary.as_deref().unwrap_or("claude")).await {
         let system = prompt::build_system_prompt(config.mode, config.safety.prefer_hybrid_tools);
         pool.prepare(&bin, pick_model(config, profile, false), &system);

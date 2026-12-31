@@ -2,7 +2,7 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
-## Em andamento, para a próxima versão
+## Pronto na 1.5.0
 
 Veio do teste da 1.4.0 no Mac, em 31/12/2026.
 
@@ -12,7 +12,13 @@ Veio do teste da 1.4.0 no Mac, em 31/12/2026.
 - Depois de um sim, a tela é conferida de novo antes da ação.
 - A barra sai da frente da janela ou do painel em uso, quando há espaço, e volta no fim.
 - Toda tarefa termina com uma frase do resultado.
-- Falta: responder mais rápido, com uma consulta à IA em vez de duas e o Codex aberto entre os passos.
+- Pergunta sobre uma página que acabou de abrir vai para a IA com o texto e a imagem juntos. No teste do Mac, ela lia o texto, pedia a imagem e era consultada de novo.
+- A resposta do ChatGPT vale assim que fica pronta, sem esperar o programa fechar, o que levava de 0,3 a 0,6 s.
+- Página que nunca termina de carregar é lida quando o texto para de mudar.
+- Pelo programa do ChatGPT, a IA não roda mais comandos nem abre arquivos: aqui ela só responde. Antes ela podia ler o disco, sem escrever.
+- Se a IA pedir a mesma imagem duas vezes seguidas, a tarefa para e avisa.
+- Medido na nuvem, com o programa do ChatGPT de verdade e uma IA simulada que leva 4 s por resposta e pede a imagem quando não recebe: a previsão do tempo caiu de 12,7 s para 7,4 s. Falta medir no Mac, com a assinatura.
+- O Codex aberto entre os passos ficou para depois: abrir o programa pesou uns 0,2 s, e o modo que fica aberto não tem opção para ignorar as configurações pessoais.
 
 ## Pronto na 1.4.0
 

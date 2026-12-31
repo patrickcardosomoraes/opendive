@@ -83,6 +83,15 @@ fn live_question(goal: &str, today: chrono::NaiveDate) -> Option<ModelPlan> {
         .unwrap()
     });
     let terms = live.captures(goal)?.get(1)?.as_str().trim_end_matches(['?', '!', '.', ' ']);
+    // Said out loud, "para" comes as "pra".
+    let terms = &terms
+        .split(' ')
+        .map(|word| match word.to_lowercase().as_str() {
+            "pra" | "pro" => "para",
+            _ => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let lower = format!(" {} ", terms.to_lowercase());
     let two_things = [" e ", " depois ", " que vem ", " meu ", " minha ", " se "].iter().any(|w| lower.contains(w));
     if two_things || terms.contains([',', ';', ':', '?']) || lower.contains("próxim") || terms.chars().count() > 80 {
@@ -181,7 +190,7 @@ mod tests {
     fn opens_the_search_of_a_live_question_with_the_full_date() {
         let thursday = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         for (goal, search) in [
-            ("Qual a previsão do tempo pra Campinas no domingo", "previsão do tempo pra Campinas domingo 3 de janeiro de 2027"),
+            ("Qual a previsão do tempo pra Campinas no domingo", "previsão do tempo para Campinas domingo 3 de janeiro de 2027"),
             ("previsão do tempo em Guarulhos na segunda-feira?", "previsão do tempo em Guarulhos segunda 4 de janeiro de 2027"),
             ("Vai chover amanhã em Santos?", "Vai chover sexta 1 de janeiro de 2027 em Santos"),
             ("quanto está o dólar", "quanto está o dólar"),

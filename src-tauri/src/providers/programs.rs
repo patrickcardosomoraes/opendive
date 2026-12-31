@@ -232,6 +232,53 @@ pub async fn usable(binary: &str) -> Result<PathBuf, String> {
     Ok(program.path)
 }
 
+/// What Codex offers its AI and has no use here: running commands, opening files, calling other
+/// tools. Here it only answers, about pages that anyone can have written.
+const UNNEEDED: [&str; 13] = [
+    "shell_tool",
+    "unified_exec",
+    "apps",
+    "image_generation",
+    "browser_use",
+    "computer_use",
+    "view_image",
+    "goals",
+    "plugins",
+    "tool_suggest",
+    "sleep_tool",
+    "hooks",
+    "multi_agent",
+];
+
+/// The options that take those tools away. Each version has its own list and refuses a name it does
+/// not know, so the program is asked first, once per copy.
+pub async fn unneeded_tools(codex: &Path) -> Vec<String> {
+    static KNOWN: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(options) = known.lock().unwrap().get(codex) {
+        return options.clone();
+    }
+    let mut ask = command(codex);
+    ask.args(["features", "list"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let list = match tokio::time::timeout(Duration::from_secs(5), ask.output()).await {
+        Ok(Ok(answer)) if answer.status.success() => String::from_utf8_lossy(&answer.stdout).into_owned(),
+        // Asked again next time. The call goes on with the read-only sandbox alone.
+        _ => return Vec::new(),
+    };
+    let options = tools_off(&list);
+    known.lock().unwrap().insert(codex.to_path_buf(), options.clone());
+    options
+}
+
+fn tools_off(list: &str) -> Vec<String> {
+    let names: Vec<&str> = list.lines().filter_map(|line| line.split_whitespace().next()).collect();
+    UNNEEDED
+        .iter()
+        .filter(|name| names.contains(name))
+        .flat_map(|name| ["--disable".to_string(), name.to_string()])
+        .collect()
+}
+
 pub fn too_old(binary: &str, version: Option<Version>) -> String {
     let version = version.map(|(a, b, c)| format!(" ({a}.{b}.{c})")).unwrap_or_default();
     format!("O programa {binary} deste Mac está desatualizado{version}. O comando para atualizar está em Ajustes, IA.")
@@ -248,6 +295,13 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\necho 'codex-cli {version}'\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn turns_off_only_the_tools_this_copy_knows() {
+        let list = "apps    stable   true\nshell_tool   stable  true\nshell_tool_x  stable true\n";
+        assert_eq!(tools_off(list), ["--disable", "shell_tool", "--disable", "apps"]);
+        assert!(tools_off("").is_empty());
     }
 
     #[test]
