@@ -37,6 +37,7 @@ export function aiReadiness(provider: ProviderProfile, clis: CliBridgeStatus[]):
   }
   if (provider.authMethod === 'subscription_cli') {
     const cli = clis.find((c) => c.providerId === provider.id);
+    if (cli?.installed && cli.outdated) return { ready: false, label: 'Falta atualizar' };
     // Instalado não garante login: o app só descobre isso na primeira tarefa.
     return cli?.installed
       ? { ready: true, label: 'Instalado' }

@@ -380,7 +380,8 @@ export type FixTarget = 'ai' | 'permissions' | 'safety';
 
 /** Tela que resolve o problema descrito na mensagem do motor, quando existe uma. */
 export function fixTargetFor(status: 'blocked' | 'error', message: string): FixTarget | null {
-  const text = message.toLowerCase();
+  // O detalhe é do programa, e as palavras dele não dizem qual tela resolve.
+  const text = message.split(' Detalhe: ')[0].toLowerCase();
   if (status === 'blocked') return text.includes('privacidade') ? 'safety' : null;
   if (text.includes('acessibilidade') || text.includes('gravação de tela')) return 'permissions';
   if (/chave de api|login|em ajustes|ia local|abrir o programa/.test(text)) return 'ai';

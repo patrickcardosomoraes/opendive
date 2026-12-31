@@ -336,6 +336,9 @@ pub struct CliBridgeStatus {
     pub binary: String,
     pub installed: bool,
     pub version: Option<String>,
+    /// The newest copy on this Mac is too old for the current models.
+    pub outdated: bool,
+    pub update_command: Option<String>,
     pub login_command: String,
     pub install_hint: String,
 }

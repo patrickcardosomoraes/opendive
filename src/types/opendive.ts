@@ -80,6 +80,9 @@ export interface CliBridgeStatus {
   binary: string;
   installed: boolean;
   version?: string | null;
+  /** A cópia mais nova deste Mac não serve para os modelos atuais. */
+  outdated?: boolean;
+  updateCommand?: string | null;
   loginCommand: string;
   installHint: string;
 }

@@ -237,6 +237,24 @@ describe('ajustes', () => {
     expect(screen.getByText(/“modelo-novo” não está na lista atual/)).toBeInTheDocument();
   });
 
+  it('pede a atualização quando o programa da IA é antigo', async () => {
+    const all = await bridge.detectCliBridges();
+    const find = vi.spyOn(bridge, 'detectCliBridges').mockResolvedValue(
+      all.map((c) =>
+        c.providerId === 'codex-sub'
+          ? { ...c, version: '0.36.0', outdated: true, updateCommand: 'brew upgrade --cask codex' }
+          : c
+      )
+    );
+    const user = await open('IA');
+    expect(screen.getByText('Falta atualizar')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Configurar ChatGPT, Sua assinatura Plus ou Pro' }));
+    expect(screen.getByText('brew upgrade --cask codex')).toBeInTheDocument();
+    find.mockResolvedValue(all);
+    await user.click(screen.getByRole('button', { name: 'Já atualizei, procurar de novo' }));
+    await waitFor(() => expect(screen.queryByText('Falta atualizar')).not.toBeInTheDocument());
+  });
+
   it('protege um app novo e desfaz uma remoção', async () => {
     const user = await open('Proteção');
     await user.type(screen.getByLabelText('Aplicativos'), 'Banco Inter{Enter}');

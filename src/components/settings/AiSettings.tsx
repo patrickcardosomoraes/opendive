@@ -135,6 +135,17 @@ function AiRow(props: AiRowProps) {
               </button>
             </>
           )}
+          {cli?.installed && cli.outdated && (
+            <>
+              <Command
+                text={`Atualize pelo Terminal${cli.version ? `. A versão deste Mac é a ${cli.version}` : ''}`}
+                command={cli.updateCommand ?? cli.installHint}
+              />
+              <button type="button" className="btn btn-small" onClick={() => void props.onRefreshClis()}>
+                Já atualizei, procurar de novo
+              </button>
+            </>
+          )}
           {provider.authMethod === 'api_key' && (
             <form
               className="field"
@@ -175,7 +186,8 @@ function AiRow(props: AiRowProps) {
               onSave={(baseUrl) => props.onChange({ baseUrl })}
             />
           )}
-          <Models provider={provider} installed={cli?.installed ?? true} onChange={props.onChange} />
+          <Models provider={provider} programVersion={cli?.version ?? null}
+            outdated={cli?.outdated ?? false} onChange={props.onChange} />
           {cli?.installed && (
             <Command text="Se a IA pedir login, rode no Terminal" command={cli.loginCommand} />
           )}
@@ -187,11 +199,13 @@ function AiRow(props: AiRowProps) {
 
 interface ModelsProps {
   provider: ProviderProfile;
-  installed: boolean;
+  /** Muda quando a pessoa instala ou atualiza o programa. */
+  programVersion: string | null;
+  outdated: boolean;
   onChange: (patch: Partial<ProviderProfile>) => void;
 }
 
-function Models({ provider, installed, onChange }: ModelsProps) {
+function Models({ provider, programVersion, outdated, onChange }: ModelsProps) {
   const [list, setList] = useState<ModelList | null>(null);
   const { id, hasApiKey, baseUrl } = provider;
 
@@ -205,7 +219,7 @@ function Models({ provider, installed, onChange }: ModelsProps) {
     return () => {
       current = false;
     };
-  }, [id, hasApiKey, baseUrl, installed]);
+  }, [id, hasApiKey, baseUrl, programVersion]);
 
   const models = list?.models ?? [];
   const unknown = list?.live
@@ -232,7 +246,7 @@ function Models({ provider, installed, onChange }: ModelsProps) {
         onPick={(fastModel) => onChange({ fastModel })}
       />
       <p className="models-note" role="status">
-        {modelsNote(provider, list, unknown)}
+        {outdated ? 'Depois da atualização, a lista atual aparece aqui.' : modelsNote(provider, list, unknown)}
       </p>
     </>
   );

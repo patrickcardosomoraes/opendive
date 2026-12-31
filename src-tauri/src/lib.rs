@@ -267,7 +267,7 @@ async fn start_agent_task(
             goal = late.join("\n");
         }
         // The next request usually comes right after this one.
-        providers::prepare(&claude, &config);
+        providers::prepare(&claude, &config).await;
     });
 
     Ok(())
@@ -303,7 +303,7 @@ async fn new_conversation(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn prepare_ai(state: State<'_, AppState>) -> Result<(), String> {
     if !*state.is_running.lock().await {
-        providers::prepare(&state.claude, &state.config_store.load());
+        providers::prepare(&state.claude, &state.config_store.load()).await;
     }
     Ok(())
 }

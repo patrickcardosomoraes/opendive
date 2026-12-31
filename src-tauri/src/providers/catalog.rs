@@ -2,7 +2,8 @@
 //! in Settings does not grow old. Asking uses no quota: no question is sent to any model.
 
 use super::claude_session::session_args;
-use super::cli_bridges::{resolve_binary, CallDir};
+use super::cli_bridges::CallDir;
+use super::programs;
 use crate::models::{ProviderKind, ProviderProfile};
 use reqwest::Client;
 use serde::Serialize;
@@ -10,7 +11,6 @@ use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 const PROGRAM_LIMIT: Duration = Duration::from_secs(20);
 const WEB_LIMIT: Duration = Duration::from_secs(12);
@@ -113,10 +113,11 @@ async fn ask_program(
     lines: Vec<Value>,
     read: fn(&Value) -> Option<Vec<ModelOption>>,
 ) -> Result<Vec<ModelOption>, String> {
-    let bin = resolve_binary(binary).ok_or_else(|| format!("O programa {binary} não está instalado."))?;
+    // The list of an old copy has only models that no longer answer.
+    let bin = programs::usable(binary).await?;
     let failed = || format!("O programa {binary} não informou os modelos. Talvez precise de atualização.");
     let dir = CallDir::create()?;
-    let mut child = Command::new(bin)
+    let mut child = programs::command(&bin)
         .args(args)
         .current_dir(dir.path())
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")

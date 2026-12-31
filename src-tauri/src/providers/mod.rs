@@ -4,6 +4,7 @@ pub mod api_openai;
 pub mod claude_session;
 pub mod catalog;
 pub mod cli_bridges;
+pub mod programs;
 pub mod prompt;
 
 use crate::config::ConfigStore;
@@ -37,9 +38,14 @@ pub(crate) fn refusal(name: &str, status: u16, reason: Option<&str>) -> String {
         500..=599 => format!("{name} está com problemas agora. Tente de novo em alguns minutos."),
         _ => format!("{name} recusou o pedido."),
     };
-    match reason.map(str::trim).filter(|r| !r.is_empty()) {
-        Some(r) => format!("{what} Detalhe: {}", r.chars().take(200).collect::<String>()),
-        None => what,
+    with_detail(&what, reason)
+}
+
+/// The screen folds what comes after "Detalhe:".
+pub(crate) fn with_detail(what: &str, detail: Option<&str>) -> String {
+    match detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => format!("{what} Detalhe: {}", d.chars().take(600).collect::<String>()),
+        None => what.to_string(),
     }
 }
 
@@ -94,13 +100,13 @@ fn pick_model<'a>(config: &AppConfig, profile: &'a ProviderProfile, needs_main_m
 }
 
 /// Opens the chosen AI ahead of time, while the person is still typing.
-pub fn prepare(pool: &ClaudePool, config: &AppConfig) {
+pub async fn prepare(pool: &ClaudePool, config: &AppConfig) {
     let profile = config
         .providers
         .iter()
         .find(|p| p.id == config.active_provider_id && p.kind == ProviderKind::ClaudeCodeCli);
     let Some(profile) = profile else { return };
-    if let Some(bin) = cli_bridges::resolve_binary(profile.cli_binary.as_deref().unwrap_or("claude")) {
+    if let Ok(bin) = programs::usable(profile.cli_binary.as_deref().unwrap_or("claude")).await {
         let system = prompt::build_system_prompt(config.mode, config.safety.prefer_hybrid_tools);
         pool.prepare(&bin, pick_model(config, profile, false), &system);
     }
@@ -125,8 +131,7 @@ impl MultiLlmRouter {
         context: &ScreenContext,
         on_say: &UnboundedSender<String>,
     ) -> Result<ModelPlan, String> {
-        let bin = cli_bridges::resolve_binary(profile.cli_binary.as_deref().unwrap_or("claude"))
-            .ok_or("Não encontrei o programa claude neste Mac. Instale e faça o login em Ajustes, IA.")?;
+        let bin = programs::usable(profile.cli_binary.as_deref().unwrap_or("claude")).await?;
         // Out of the map while it works: an interrupted answer must not be read by the next question.
         let open = self.sessions.lock().await.remove(model);
         let mut session = match open {

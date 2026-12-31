@@ -2,6 +2,12 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.3.1
+
+- Quando há várias cópias do programa de uma IA no Mac, o app usa a mais nova, inclusive a que vem no app do ChatGPT ou em um atalho do Terminal. Antes valia a primeira pasta.
+- Uma cópia antiga demais para os modelos atuais pede a atualização, com o comando certo em Ajustes, IA.
+- O erro aparece em uma frase, com a causa certa, e o texto técnico fica recolhido.
+
 ## Pronto na 1.3.0
 
 - Seletor de modelos em Ajustes, IA: a lista vem do programa instalado ou do serviço, tem busca e aceita um nome digitado.

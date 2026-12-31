@@ -28,6 +28,12 @@ const FIX_LABEL: Record<FixTarget, string> = {
 
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
+/** O motor escreve o que o programa disse depois de "Detalhe:". */
+function splitDetail(text: string): [string, string | null] {
+  const at = text.indexOf(' Detalhe: ');
+  return at < 0 ? [text, null] : [text.slice(0, at), text.slice(at + ' Detalhe: '.length)];
+}
+
 type Block =
   /** Uma frase do OpenDive com os passos que ela explica. */
   { kind: 'turn'; id: string; say: string | null; steps: StepItem[] } | Exclude<ChatItem, StepItem | { kind: 'say' }>;
@@ -140,9 +146,18 @@ export function Chat({ chat, hasMarks, onDecision, onClearMarks, onFix }: ChatPr
               );
             case 'problem': {
               const fix = fixTargetFor(block.status, block.text);
+              const [text, detail] = splitDetail(block.text);
               return (
                 <div key={block.id} className="problem" role="alert">
-                  <p data-text>{block.text}</p>
+                  <div>
+                    <p data-text>{text}</p>
+                    {detail && (
+                      <details>
+                        <summary>Ver detalhe técnico</summary>
+                        <pre data-text>{detail}</pre>
+                      </details>
+                    )}
+                  </div>
                   {fix && (
                     <button type="button" className="btn btn-small" onClick={() => onFix(fix)}>
                       {FIX_LABEL[fix]}

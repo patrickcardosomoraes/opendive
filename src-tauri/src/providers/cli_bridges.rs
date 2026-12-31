@@ -1,44 +1,10 @@
 use crate::models::{CliBridgeStatus, ModelPlan, ProviderKind, ProviderProfile, ScreenContext};
+use crate::providers::programs;
 use crate::providers::prompt::parse_model_plan;
 use base64::Engine;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::process::Command;
-
-/// Extra search paths for macOS GUI bundles where shell PATH may not include Homebrew or npm globals.
-fn candidate_bin_paths(binary: &str) -> Vec<PathBuf> {
-    let mut candidates = vec![PathBuf::from(binary)];
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
-    let dirs_to_check = [
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        home.join(".local/bin"),
-        home.join(".npm-global/bin"),
-        home.join(".volta/bin"),
-        home.join(".bun/bin"),
-    ];
-    for d in dirs_to_check {
-        candidates.push(d.join(binary));
-    }
-    candidates
-}
-
-pub fn resolve_binary(binary: &str) -> Option<PathBuf> {
-    // Check explicit macOS paths first
-    for path in candidate_bin_paths(binary).into_iter().skip(1) {
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    // Check PATH via `which`
-    std::process::Command::new("which")
-        .arg(binary)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-}
 
 pub async fn detect_all_cli_bridges() -> Vec<CliBridgeStatus> {
     let specs = [
@@ -67,37 +33,19 @@ pub async fn detect_all_cli_bridges() -> Vec<CliBridgeStatus> {
 
     let mut results = Vec::new();
     for (provider_id, kind, binary, login_command, install_hint) in specs {
-        let resolved = resolve_binary(binary);
-        let (installed, version) = match resolved {
-            Some(bin_path) => {
-                let ver = tokio::time::timeout(
-                    Duration::from_secs(4),
-                    Command::new(&bin_path).arg("--version").output(),
-                )
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .filter(|o| o.status.success())
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string()
-                })
-                .filter(|s| !s.is_empty());
-                (true, ver)
-            }
-            None => (false, None),
-        };
-
+        // Looks again every time: this is what "procurar de novo" asks for.
+        let program = programs::search(binary).await;
         results.push(CliBridgeStatus {
             provider_id: provider_id.to_string(),
             kind,
             binary: binary.to_string(),
-            installed,
-            version,
+            installed: program.is_some(),
+            version: program
+                .as_ref()
+                .and_then(|p| p.version)
+                .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}")),
+            outdated: program.as_ref().is_some_and(|p| p.is_too_old(binary)),
+            update_command: program.map(|p| p.update_command(binary)),
             login_command: login_command.to_string(),
             install_hint: install_hint.to_string(),
         });
@@ -191,12 +139,7 @@ pub async fn call_subscription_cli(
         _ => return Err("Provedor não é um CLI de assinatura.".to_string()),
     });
 
-    let bin_path = resolve_binary(binary_name).ok_or_else(|| {
-        format!(
-            "Não encontrei o programa {} neste Mac. Instale e faça o login em Ajustes, IA.",
-            binary_name
-        )
-    })?;
+    let bin_path = programs::usable(binary_name).await?;
 
     // If we have a screenshot, write a short-lived temp file so multimodal CLIs can inspect it if needed
     let call_dir = CallDir::create()?;
@@ -235,7 +178,7 @@ pub async fn call_subscription_cli(
         }
     }
 
-    let mut cmd = Command::new(&bin_path);
+    let mut cmd = programs::command(&bin_path);
     cmd.args(&args)
         .current_dir(&call_dir.0)
         .stdin(std::process::Stdio::null())
@@ -253,16 +196,38 @@ pub async fn call_subscription_cli(
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
     if !output.status.success() {
-        if super::is_model_refusal(&format!("{stderr}\n{stdout}")) {
-            return Err(super::refusal(&profile.name, 404, Some(model)));
-        }
-        return Err(format!(
-            "O programa {binary_name} deu erro. Confira se você já fez o login da assinatura. Detalhe: {}",
-            if stderr.is_empty() { stdout } else { stderr }.chars().take(300).collect::<String>()
-        ));
+        return Err(failure(profile, binary_name, &format!("{stderr}\n{stdout}")));
     }
 
     parse_model_plan(&stdout)
+}
+
+/// Says what to do, and keeps the program's own words for who wants the detail.
+fn failure(profile: &ProviderProfile, binary: &str, output: &str) -> String {
+    let text = output.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    let what = if has(&["unexpected argument", "newer version of", "upgrade to the latest"]) {
+        programs::too_old(binary, None)
+    } else if has(&["error loading config", "failed to deserialize"]) {
+        format!("O programa {binary} não abriu por causa de um erro nas configurações dele neste Mac.")
+    } else if super::is_model_refusal(output) {
+        return super::refusal(ai_name(profile), 404, Some(output));
+    } else if has(&["not logged in", "401", "unauthorized", "codex login"]) {
+        format!("{} pediu login. O comando para entrar está em Ajustes, IA.", ai_name(profile))
+    } else if has(&["usage limit", "rate limit", "quota", "429"]) {
+        return super::refusal(ai_name(profile), 429, Some(output));
+    } else {
+        format!("{} não conseguiu responder. Tente de novo.", ai_name(profile))
+    };
+    super::with_detail(&what, Some(output))
+}
+
+fn ai_name(profile: &ProviderProfile) -> &'static str {
+    match profile.kind {
+        ProviderKind::CodexCli => "ChatGPT",
+        ProviderKind::GeminiCli => "Gemini",
+        _ => "Claude",
+    }
 }
 
 #[cfg(test)]
@@ -291,5 +256,20 @@ mod tests {
         let gemini_args = build_cli_args(ProviderKind::GeminiCli, "gemini-2.5-pro", "hello");
         assert_eq!(gemini_args[0], "-m");
         assert!(gemini_args.contains(&"-p".to_string()));
+    }
+
+    #[test]
+    fn a_failed_call_says_the_cause_and_not_always_the_login() {
+        let profile = crate::models::default_providers().into_iter().find(|p| p.id == "codex-sub").unwrap();
+        let say = |output: &str| failure(&profile, "codex", output);
+        let old = say("error: unexpected argument '--ephemeral' found");
+        assert!(old.starts_with("O programa codex deste Mac está desatualizado"), "{old}");
+        assert!(!old.contains("login"));
+        assert!(say("The 'x' model requires a newer version of Codex.").contains("desatualizado"));
+        assert!(say("Error: Not logged in. Run `codex login`").contains("pediu login"));
+        assert!(say("You've hit your usage limit.").contains("cota"));
+        assert!(say("The 'x' model is not supported").contains("Troque o modelo"));
+        assert!(say("Error loading configuration: missing field `command` in `mcp_servers.x`").contains("configurações"));
+        assert!(say("algo estranho").contains("Tente de novo"));
     }
 }

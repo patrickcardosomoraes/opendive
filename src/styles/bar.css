@@ -170,8 +170,28 @@
   padding-left: 11px;
   border-left: 3px solid var(--red-ink);
 }
-.problem p {
+.problem > div {
   flex: 1;
+  min-width: 0;
+}
+.problem .btn {
+  flex-shrink: 0;
+}
+.problem summary {
+  width: fit-content;
+  margin-top: 3px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.problem pre {
+  max-height: 120px;
+  margin-top: 5px;
+  overflow: auto;
+  color: var(--ink-2);
+  font: 12px/1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .chat-clear {
   align-self: flex-start;

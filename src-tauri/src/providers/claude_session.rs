@@ -5,6 +5,7 @@
 //! answer arrives while it is being written.
 
 use super::cli_bridges::CallDir;
+use super::programs;
 use super::prompt::partial_say;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -12,7 +13,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Silence for this long means the call is lost.
@@ -64,7 +65,7 @@ pub fn session_args(model: &str, system_prompt: &str) -> Vec<String> {
 impl ClaudeSession {
     fn start(bin: &Path, model: &str, system_prompt: &str) -> Result<Self, String> {
         let dir = CallDir::create()?;
-        let mut child = Command::new(bin)
+        let mut child = programs::command(bin)
             .args(session_args(model, system_prompt))
             .current_dir(dir.path())
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -111,10 +112,13 @@ impl ClaudeSession {
         if detail.contains("/login") || detail.to_lowercase().contains("not logged in") {
             return "O Claude pediu login. Rode claude auth login no Terminal e tente de novo.".to_string();
         }
+        if detail.contains("unknown option") {
+            return super::with_detail(&programs::too_old("claude", None), Some(&detail));
+        }
         if super::is_model_refusal(&detail) {
             return super::refusal("O Claude", 404, Some(&detail));
         }
-        format!("O Claude não respondeu. Detalhe: {detail}")
+        super::with_detail("O Claude não respondeu. Tente de novo.", Some(&detail))
     }
 
     /// Sends one message and returns the whole answer. `on_say` gets the sentence for the person

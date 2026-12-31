@@ -36,7 +36,7 @@ function enqueue(task: () => Promise<void>): Promise<void> {
 }
 
 /** O que se usa com o mouse. O resto da barra serve para arrastar. */
-const NOT_A_HANDLE = 'button, input, textarea, select, a, label, pre, [data-text]';
+const NOT_A_HANDLE = 'button, input, textarea, select, a, label, summary, pre, [data-text]';
 
 export function isHandle(target: EventTarget | null): boolean {
   return target instanceof Element && !target.closest(NOT_A_HANDLE);
