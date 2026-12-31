@@ -48,8 +48,14 @@ comeca() {
 }
 echo "== mostrar uma vez"
 comeca; tem "Faça a tarefa com um item"
-read -r x y w h <<< "$(na_pagina "Nota 1042")"; meio "$x" "$y" "$w" "$h"; sleep 2.5
-[ -n "$(na_pagina "Nota fiscal 1042")$(safari | grep "Nota fiscal 1042")" ] && certo "a nota abriu" || errado "a nota não abriu"
+read -r x y w h <<< "$(na_pagina "Nota 1042")"; echo "  janelas do Safari: $(osascript -e 'tell application "Safari" to get {name, bounds} of windows' 2>&1 | cut -c1-200)"
+meio "$x" "$y" "$w" "$h"
+for t in $(seq 1 24); do sleep 0.33; [ -n "$(safari | grep "Nota fiscal 1042")" ] && break; done
+if [ -n "$(safari | grep "Nota fiscal 1042")" ]; then certo "a nota abriu (volta $t)"; else
+  errado "a nota não abriu com um clique em $x $y $w $h"; foto "0-nao-abriu"
+  echo "  agora ela está em: $(na_pagina "Nota 1042")"
+fi
+sleep 0.8
 copia "Tecidos Aurora"; copia "R\\$ 1.250,00"
 foto "1-mostrando"
 tem "Clicou em “Nota 1042”"; tem "Copiou “Tecidos Aurora”"; tem "Copiou “R\$ 1.250,00”"
