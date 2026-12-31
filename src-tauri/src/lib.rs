@@ -337,6 +337,13 @@ fn place_bar(app: AppHandle, x: Option<f64>, y: Option<f64>, width: f64, height:
     .map_err(|e| e.to_string())
 }
 
+/// macOS moves the bar by itself and never tells the page that the button was released. Answers when
+/// the drag is over, and whether the bar really moved.
+#[tauri::command]
+async fn drag_ended(window: tauri::WebviewWindow) -> Result<bool, String> {
+    placement::drag_ended(&window).await.map_err(|e| e.to_string())
+}
+
 fn sync_overlay_window(
     app: &AppHandle,
     annotations: &[OverlayAnnotation],
@@ -461,6 +468,7 @@ pub fn run() {
             new_conversation,
             prepare_ai,
             place_bar,
+            drag_ended,
             open_permission_settings,
             detect_cli_bridges,
             list_models,

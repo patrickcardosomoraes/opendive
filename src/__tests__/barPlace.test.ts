@@ -14,7 +14,11 @@ const external = monitor(0, 956, 1920, 1080);
 const screens = { current: null as ReturnType<typeof monitor> | null, position: { x: 0, y: 0 } };
 const placeBar = vi.fn<(w: number, h: number, spot: { x: number; y: number } | null) => Promise<void>>(async () => {});
 
-vi.mock('../lib/tauriBridge', () => ({ isTauriRuntime: () => true, placeBar }));
+/** Fica pendente enquanto a pessoa segura a barra. */
+let release: (moved: boolean) => void = () => {};
+const dragEnded = () => new Promise<boolean>((done) => (release = done));
+
+vi.mock('../lib/tauriBridge', () => ({ isTauriRuntime: () => true, placeBar, dragEnded: () => dragEnded() }));
 vi.mock('@tauri-apps/api/window', () => ({
   currentMonitor: async () => screens.current,
   primaryMonitor: async () => macbook,
@@ -30,6 +34,16 @@ async function open() {
   vi.resetModules();
   return import('../lib/windowFrame');
 }
+const ignored = () => {};
+async function dragTo(position: { x: number; y: number }) {
+  placeBar.mockClear();
+  release = ignored;
+  document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+  await vi.waitFor(() => expect(release).not.toBe(ignored));
+  screens.position = position;
+  release(true);
+  await vi.waitFor(() => expect(placeBar).toHaveBeenCalled());
+}
 const lastSpot = () => placeBar.mock.lastCall![2]!;
 const isOnMacbook = () => {
   const [width, height, spot] = placeBar.mock.lastCall!;
@@ -40,6 +54,7 @@ describe('a barra nunca some', () => {
   beforeEach(() => {
     localStorage.clear();
     placeBar.mockClear();
+    release = ignored;
   });
 
   it('volta para a tela principal quando a posição guardada está fora de todas', async () => {
@@ -75,13 +90,29 @@ describe('a barra nunca some', () => {
     expect(visibleRight()).toBeLessThanOrEqual(1396);
   });
 
+  it('volta para a área livre quando é solta em cima do Dock', async () => {
+    // Caso real de 31/12: ela ficou parte embaixo do Dock e parte fora da tela, com Enviar escondido.
+    screens.current = { ...macbook, workArea: { position: at({ x: 0, y: 33 }), size: at({ width: 1396, height: 923 }) } };
+    const { fitBar } = await open();
+    await fitBar(300);
+    placeBar.mockClear();
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    await vi.waitFor(() => expect(release).not.toBe(ignored));
+    screens.position = { x: 1180, y: 500 };
+    // Enquanto ela segura, nem uma resposta nova tira a barra da mão.
+    await fitBar(420);
+    expect(placeBar).not.toHaveBeenCalled();
+    release(true);
+    await vi.waitFor(() => expect(placeBar).toHaveBeenCalled());
+    expect(lastSpot().x + 548 - 24).toBeLessThanOrEqual(1396);
+    expect(lastSpot().y + 420 + 48).toBeLessThanOrEqual(956 + 24);
+  });
+
   it('não guarda uma posição fora da tela depois de um arraste', async () => {
     screens.current = macbook;
     const { fitBar } = await open();
     await fitBar(200);
-    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-    screens.position = { x: 1400, y: 2000 };
-    await fitBar(200);
+    await dragTo({ x: 1400, y: 2000 });
     const saved = JSON.parse(localStorage.getItem('opendive.place')!);
     expect(saved.bottom).toBeLessThanOrEqual(886 + 24);
     expect(saved.x + 548).toBeLessThanOrEqual(1470 + 24);

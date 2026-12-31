@@ -317,7 +317,8 @@ export function actionPhrase(action: AgentAction, done: boolean): string {
 export function waitingPhrase(state: Conversation): string {
   if (state.lastAction?.type === 'open_url' && state.items.at(-1)?.kind === 'step') return 'Lendo a página';
   if (state.activeApp === '') return 'Pensando';
-  return state.activeApp ? `Olhando o ${state.activeApp}` : 'Olhando a tela';
+  // "?" é o app com o teclado, mas sem janela à vista.
+  return state.activeApp && state.activeApp !== '?' ? `Olhando o ${state.activeApp}` : 'Olhando a tela';
 }
 
 export interface ApprovalText {

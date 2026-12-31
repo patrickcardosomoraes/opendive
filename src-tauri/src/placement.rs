@@ -58,6 +58,44 @@ pub fn keep_in_sight(window: &WebviewWindow) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn holds_the_button() -> Option<bool> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        // Combined session state, left button.
+        fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+    }
+    Some(unsafe { CGEventSourceButtonState(0, 0) })
+}
+
+/// Unknown outside of macOS: there a bar that stopped moving counts as released.
+#[cfg(not(target_os = "macos"))]
+fn holds_the_button() -> Option<bool> {
+    None
+}
+
+pub async fn drag_ended(window: &WebviewWindow) -> tauri::Result<bool> {
+    let start = window.outer_position()?;
+    let mut last = start;
+    let mut still = 0;
+    // Nobody holds a button for this long: something else swallowed the release.
+    for _ in 0..1200 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let now = window.outer_position()?;
+        still = if now == last { still + 1 } else { 0 };
+        last = now;
+        // One more look after the release, so the last movement is already in.
+        let released = match holds_the_button() {
+            Some(held) => !held && still >= 1,
+            None => still >= 30,
+        };
+        if released {
+            break;
+        }
+    }
+    Ok(last != start)
+}
+
 /// Shows the bar and makes sure it is on a screen.
 pub fn show(window: &WebviewWindow) {
     let _ = window.show();

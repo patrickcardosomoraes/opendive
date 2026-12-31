@@ -260,7 +260,14 @@ impl PlatformController for MacOsController {
                 Ok(format!("Scroll ({delta_x}, {delta_y}) em ({x:.0}, {y:.0})"))
             }
             AgentAction::OpenApp { app_name } => {
-                if open_with(&["-a", app_name]).await {
+                let name = crate::quick::app_file_name(app_name).unwrap_or(app_name);
+                let mut opened = open_with(&["-a", name]).await;
+                if !opened {
+                    if let Some(path) = app_shown_as(app_name) {
+                        opened = open_with(&[path.to_string_lossy().as_ref()]).await;
+                    }
+                }
+                if opened {
                     Ok(format!("Aplicativo '{app_name}' aberto/focado."))
                 } else {
                     Err(format!("Não foi possível abrir o aplicativo '{app_name}'."))
@@ -338,6 +345,48 @@ impl PlatformController for MacOsController {
             AgentAction::Done { summary } => Ok(summary.clone()),
         }
     }
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFURLLocalizedNameKey: CFStringRef;
+    fn CFURLCopyResourcePropertyForKey(
+        url: core_foundation::url::CFURLRef,
+        key: CFStringRef,
+        value: *mut core_foundation::base::CFTypeRef,
+        error: *mut core_foundation::base::CFTypeRef,
+    ) -> u8;
+}
+
+/// The app that the Finder shows with this name, in the language of the Mac.
+fn app_shown_as(name: &str) -> Option<std::path::PathBuf> {
+    let wanted = name.trim().to_lowercase();
+    let shown = |path: &std::path::Path| -> Option<String> {
+        let url = core_foundation::url::CFURL::from_path(path, true)?;
+        let mut value: core_foundation::base::CFTypeRef = std::ptr::null();
+        let found = unsafe {
+            CFURLCopyResourcePropertyForKey(url.as_concrete_TypeRef(), kCFURLLocalizedNameKey, &mut value, std::ptr::null_mut())
+        };
+        if found == 0 || value.is_null() {
+            return None;
+        }
+        Some(unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string())
+    };
+    let mine = dirs::home_dir().unwrap_or_default().join("Applications");
+    ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .chain([mine])
+        .filter_map(|folder| fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "app"))
+        .find(|path| {
+            shown(path).is_some_and(|label| {
+                let label = label.to_lowercase();
+                label.strip_suffix(".app").unwrap_or(&label) == wanted
+            })
+        })
 }
 
 /// Main screen, no sound, no cursor. The full-size file only lives in a private temporary folder.
@@ -682,5 +731,11 @@ mod tests {
             })
             .await;
         println!("fim: {result:?}");
+    }
+
+    #[test]
+    fn finds_an_app_by_the_name_the_mac_shows() {
+        assert!(app_shown_as("textedit").is_some_and(|path| path.ends_with("TextEdit.app")));
+        assert_eq!(app_shown_as("Um app que não existe"), None);
     }
 }

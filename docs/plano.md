@@ -2,6 +2,15 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Em andamento, para a 1.5.2
+
+Veio do teste da 1.5.1 no Mac, em 31/12/2026.
+
+- Solta em cima do Dock ou fora da tela, a barra volta para a área livre. Antes, o macOS não avisava o fim do arraste, e ela só voltava quando mudasse de altura.
+- Enquanto a pessoa segura a barra, nenhuma resposta nova a tira da mão. Um clique sem arrastar não conta mais como mudança de lugar.
+- "Editor de Texto", "Ajustes do Sistema" e outros nomes em português abrem na primeira tentativa. Um nome fora da lista é procurado entre os nomes que o Finder mostra.
+- Ele só diz "Olhando o …" quando esse app tem a janela da frente. Um app com o teclado e sem janela à vista vira "Olhando a tela".
+
 ## Pronto na 1.5.1
 
 Veio do teste da 1.5.0 no Mac, em 31/12/2026.

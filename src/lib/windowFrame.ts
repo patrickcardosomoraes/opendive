@@ -1,5 +1,5 @@
 import { availableMonitors, currentMonitor, getCurrentWindow, primaryMonitor, type Monitor } from '@tauri-apps/api/window';
-import { isTauriRuntime, placeBar } from './tauriBridge';
+import { dragEnded, isTauriRuntime, placeBar } from './tauriBridge';
 
 /** Margem transparente em volta da barra, onde a sombra é desenhada. Igual a --frame no CSS. */
 const FRAME = 24;
@@ -25,6 +25,9 @@ interface Area {
 let anchor: Anchor | null = null;
 let barHeight = 0;
 let dragged = false;
+/** Enquanto a pessoa segura a barra, nada mais a move. */
+let dragging = false;
+let inSettings = false;
 let queue: Promise<void> = Promise.resolve();
 
 /** Uma mudança de cada vez: tamanho e posição lidos no meio de outra troca sairiam errados. */
@@ -47,9 +50,24 @@ if (isTauriRuntime()) {
     if (e.button !== 0 || !isHandle(e.target)) return;
     // Sem isto, o campo perderia o foco a cada arraste.
     e.preventDefault();
-    dragged = true;
-    void getCurrentWindow().startDragging();
+    void drag();
   });
+}
+
+/** Ao soltar, a barra volta para a área livre, em vez de ficar embaixo do Dock ou fora da tela. */
+async function drag(): Promise<void> {
+  dragging = true;
+  try {
+    await getCurrentWindow().startDragging();
+    dragged = (await dragEnded()) || dragged;
+  } catch (err) {
+    // Sem saber se ela se moveu, vale ler a posição de novo.
+    dragged = true;
+    console.warn('[OpenDive] Não foi possível acompanhar o arraste:', err);
+  } finally {
+    dragging = false;
+  }
+  if (lastHeight && !inSettings) await fitBar(lastHeight);
 }
 
 /** Sem tela atual, a barra está fora de todas: quem tirou o monitor externo a deixou lá. */
@@ -184,12 +202,13 @@ export function holdToWindow(bar: HTMLElement): number {
  */
 export function fitBar(contentHeight: number): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
+  lastHeight = contentHeight;
+  if (dragging) return Promise.resolve();
   return enqueue(async () => {
     const monitor = await reachableMonitor();
     const area = monitor && areaOf(monitor);
     const at = await currentAnchor(area);
     barHeight = Math.ceil(contentHeight) + FRAME * 2;
-    lastHeight = contentHeight;
     const home = at && area && placeInside(at, barHeight, area);
     const spot = home && area ? (work ? stepAside(home, barHeight, area, work) : home) : at && { x: at.x, y: at.bottom - barHeight };
     await placeBar(BAR_WIDTH, barHeight, spot);
@@ -198,6 +217,7 @@ export function fitBar(contentHeight: number): Promise<void> {
 
 /** Abre os ajustes no lugar da barra e guarda onde ela estava. */
 export function openSettingsFrame(): Promise<void> {
+  inSettings = true;
   if (!isTauriRuntime()) return Promise.resolve();
   return enqueue(async () => {
     const monitor = await reachableMonitor();
@@ -218,6 +238,7 @@ export function openSettingsFrame(): Promise<void> {
 
 /** Devolve a janela à barra, sem confundir um arraste dos ajustes com um arraste dela. */
 export function closeSettingsFrame(): void {
+  inSettings = false;
   dragged = false;
   if (isTauriRuntime()) void enqueue(() => getCurrentWindow().setAlwaysOnTop(true));
 }

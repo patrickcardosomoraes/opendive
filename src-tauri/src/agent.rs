@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::providers::prompt::unreadable_answer;
 use crate::providers::{ModelPlanner, PlanRequest};
-use crate::quick::{follow_up, quick_plan};
+use crate::quick::{app_file_name, follow_up, quick_plan};
 use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
@@ -20,6 +20,15 @@ use uuid::Uuid;
 pub type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
 /// More than this in one answer is the model guessing about screens it has not seen.
+/// What to tell the person that is being looked at. The app with the keyboard can have no window in
+/// sight, and naming it would sound like looking at the wrong place: "?" is just the screen.
+fn name_on_screen(context: &ScreenContext) -> String {
+    match context.visible_windows.first() {
+        Some(top) if !top.app.eq_ignore_ascii_case(&context.active_app) => "?".to_string(),
+        _ => context.active_app.clone(),
+    }
+}
+
 const MAX_ACTIONS_PER_ANSWER: usize = 5;
 const MAX_FAILURES: u32 = 2;
 const MAX_ELEMENTS: usize = 60;
@@ -319,7 +328,11 @@ impl AgentRuntime {
             AgentAction::OpenUrl { app_name, .. } => app_name.as_deref(),
             _ => None,
         };
-        let brings_new_app = expected.is_some_and(|name| !before.active_app.eq_ignore_ascii_case(name));
+        let same_app = |a: &str, b: &str| {
+            let file = |name: &str| app_file_name(name).unwrap_or(name).to_lowercase();
+            file(a) == file(b)
+        };
+        let brings_new_app = expected.is_some_and(|name| !same_app(&before.active_app, name));
         let start = Instant::now();
         let limit = if opens_page {
             PAGE_LIMIT
@@ -520,7 +533,7 @@ impl AgentRuntime {
             let glanced = turn == 1 && seen.context.elements.is_empty() && seen.context.page.is_none();
             emit(SessionEvent::Perceived {
                 step: turn,
-                active_app: if glanced { String::new() } else { seen.context.active_app.clone() },
+                active_app: if glanced { String::new() } else { name_on_screen(&seen.context) },
                 window_title: seen.context.window_title.clone(),
                 elements_count: seen.context.elements.len(),
                 injection_warnings: seen.warnings.clone(),
@@ -1762,6 +1775,15 @@ mod tests {
         let told = planner.told.lock().await;
         assert_eq!(told.len(), 1);
         assert!(told[0].0.contains("previsão do tempo em Guarulhos segunda"));
+    }
+
+    #[test]
+    fn names_only_an_app_that_can_be_seen() {
+        let window = |app: &str| crate::models::VisibleWindow { app: app.into(), title: String::new() };
+        let context = |windows| ScreenContext { active_app: "Claude Duet".into(), visible_windows: windows, ..Default::default() };
+        // Real case, Dec 31: it had the keyboard, and Chrome was the window in sight.
+        assert_eq!(name_on_screen(&context(vec![window("Google Chrome"), window("Claude Duet")])), "?");
+        assert_eq!(name_on_screen(&context(vec![window("Claude Duet"), window("Google Chrome")])), "Claude Duet");
     }
 
     #[tokio::test]

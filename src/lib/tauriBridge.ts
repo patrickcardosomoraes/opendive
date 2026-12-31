@@ -228,6 +228,11 @@ export async function reopenApp(): Promise<void> {
   if (isTauriRuntime()) await invoke('reopen_app');
 }
 
+/** Espera o fim do arraste e diz se a barra saiu do lugar. */
+export async function dragEnded(): Promise<boolean> {
+  return isTauriRuntime() ? invoke<boolean>('drag_ended') : false;
+}
+
 export async function installApp(): Promise<void> {
   if (isTauriRuntime()) await invoke('install_app');
 }

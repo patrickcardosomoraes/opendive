@@ -15,24 +15,63 @@ const BROWSERS: [(&str, &str); 7] = [
     ("edge", "Microsoft Edge"),
     ("brave", "Brave Browser"),
 ];
-const APPS: [(&str, &str); 13] = [
+const APPS: [(&str, &str); 44] = [
+    ("ajustes", "System Settings"),
+    ("ajustes do sistema", "System Settings"),
+    ("ajustes do mac", "System Settings"),
+    ("preferências do sistema", "System Settings"),
+    ("atalhos", "Shortcuts"),
+    ("bolsa", "Stocks"),
+    ("bolsas", "Stocks"),
+    ("buscar", "FindMy"),
     ("calculadora", "Calculator"),
-    ("notas", "Notes"),
     ("calendário", "Calendar"),
     ("calendario", "Calendar"),
-    ("lembretes", "Reminders"),
-    ("fotos", "Photos"),
-    ("música", "Music"),
-    ("musica", "Music"),
-    ("mapas", "Maps"),
+    ("captura de tela", "Screenshot"),
+    ("casa", "Home"),
+    ("catálogo de fontes", "Font Book"),
+    ("contatos", "Contacts"),
+    ("dicionário", "Dictionary"),
     ("editor de texto", "TextEdit"),
     ("textedit", "TextEdit"),
     ("finder", "Finder"),
+    ("fotos", "Photos"),
+    ("gravador", "VoiceMemos"),
+    ("gravador de voz", "VoiceMemos"),
+    ("lembretes", "Reminders"),
+    ("livros", "Books"),
+    ("lupa", "Magnifier"),
+    ("mail", "Mail"),
+    ("mapas", "Maps"),
+    ("mensagens", "Messages"),
+    ("monitor de atividade", "Activity Monitor"),
+    ("música", "Music"),
+    ("musica", "Music"),
+    ("notas", "Notes"),
+    ("notas autoadesivas", "Stickies"),
+    ("pré-visualização", "Preview"),
+    ("pré-visualizar", "Preview"),
+    ("pre-visualizacao", "Preview"),
+    ("visualização", "Preview"),
+    ("podcasts", "Podcasts"),
+    ("relógio", "Clock"),
+    ("relogio", "Clock"),
     ("spotify", "Spotify"),
+    ("terminal", "Terminal"),
+    ("tempo", "Weather"),
+    ("xadrez", "Chess"),
 ];
 
 fn known(list: &[(&str, &'static str)], name: &str) -> Option<&'static str> {
     list.iter().find(|(said, _)| *said == name).map(|(_, real)| *real)
+}
+
+/// The name of the file of an app that people know by another name. macOS shows "Editor de Texto"
+/// and only opens "TextEdit".
+pub fn app_file_name(said: &str) -> Option<&'static str> {
+    let said = said.trim().to_lowercase();
+    let said = said.strip_suffix(".app").unwrap_or(&said);
+    known(&APPS, said).or_else(|| known(&BROWSERS, said))
 }
 
 pub fn search_url(terms: &str) -> String {
@@ -258,6 +297,10 @@ mod tests {
             AgentAction::OpenApp { app_name } if app_name == "Calculator"
         ));
         assert!(quick_plan("pesquise curtina blackout no Google").is_some());
+        // Real case, Dec 31: "Editor de Texto" failed first, and opened only as "TextEdit".
+        assert_eq!(app_file_name("Editor de Texto"), Some("TextEdit"));
+        assert_eq!(app_file_name("Ajustes do Sistema"), Some("System Settings"));
+        assert_eq!(app_file_name("Figma"), None);
     }
 
     #[test]
