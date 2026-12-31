@@ -113,6 +113,10 @@ impl PlatformController for MacOsController {
         }
     }
 
+    fn watch_person(&self, tell: super::Acts) -> Result<super::Watching, String> {
+        super::watch::start(tell)
+    }
+
     fn can_see_screen(&self) -> bool {
         unsafe { CGPreflightScreenCaptureAccess() }
     }

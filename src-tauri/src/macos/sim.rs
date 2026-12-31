@@ -24,7 +24,7 @@ pub struct SimulatedMacController {
     /// What each look at the page finds, in order. The last one stays.
     pages: Mutex<std::collections::VecDeque<WebPage>>,
     /// Made up invoices in a page of the Safari, to teach and repeat a task that only reads.
-    notes: Mutex<Option<TestNotes>>,
+    notes: std::sync::Arc<Mutex<Option<TestNotes>>>,
 }
 
 /// Number, supplier and total. One has no total, and one is much bigger than the others.
@@ -74,7 +74,7 @@ impl TestNotes {
                     _ => number,
                 });
             }
-            AgentAction::PressHotkey { keys } if keys.last().is_some_and(|k| k == "[") => self.open = None,
+            AgentAction::PressHotkey { keys } if keys.last().is_some_and(|k| k == "[" || k == "left") => self.open = None,
             _ => {}
         }
     }
@@ -83,6 +83,9 @@ impl TestNotes {
 impl SimulatedMacController {
     pub fn new() -> Self {
         // Lets the screens for a missing permission be seen and tested without a Mac.
+        if std::env::var_os("OPENDIVE_SIM_NOTES").is_some() {
+            return Self::with_notes();
+        }
         Self::with_screen_access(std::env::var_os("OPENDIVE_SIM_NO_SCREEN").is_none())
     }
 
@@ -97,7 +100,7 @@ impl SimulatedMacController {
             #[cfg(test)]
             ignores_clicks: Default::default(),
             executed_log: Mutex::new(Vec::new()),
-            notes: Mutex::new(None),
+            notes: Default::default(),
             typed: Mutex::new(None),
             panel: Default::default(),
             // A page to read, to see the screens of an answer without a Mac.
@@ -244,6 +247,36 @@ impl PlatformController for SimulatedMacController {
             .unwrap()
             .push(format!("open_permission_pane:{permission}"));
         Ok(())
+    }
+
+    /// Someone opening the first invoice and copying two values, to see the screens without a Mac.
+    fn watch_person(&self, tell: super::Acts) -> Result<super::Watching, String> {
+        use crate::recipe::Act;
+        if self.notes.lock().unwrap().is_none() {
+            return Err("O simulador só ensina com as notas de teste.".to_string());
+        }
+        let notes = self.notes.clone();
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = over.clone();
+        std::thread::spawn(move || {
+            let acts = [
+                Act::Click { role: "AXLink".into(), title: "Nota 1042".into() },
+                Act::Copied { text: "Tecidos Aurora".into() },
+                Act::Copied { text: "R$ 1.250,00".into() },
+            ];
+            for act in acts {
+                std::thread::sleep(std::time::Duration::from_millis(1400));
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let opens = matches!(act, Act::Click { .. });
+                let _ = tell.send((std::time::Instant::now(), act));
+                if let Some(notes) = notes.lock().unwrap().as_mut().filter(|_| opens) {
+                    notes.open = Some("1042".into());
+                }
+            }
+        });
+        Ok(super::Watching::until_dropped(move || over.store(true, std::sync::atomic::Ordering::SeqCst)))
     }
 
     fn can_see_screen(&self) -> bool {

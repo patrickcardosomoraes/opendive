@@ -2,14 +2,14 @@
 //! before and after, and stops to ask as soon as the screen is not the expected one.
 
 use super::*;
-use crate::recipe::{amount, read, safe_to_keep, same, text_of, Does, Reading, Recipe, Step as RecipeStep, ITEM};
+use crate::recipe::{amount, other_way_back, read, safe_to_keep, same, text_of, Does, Reading, Recipe, Step as RecipeStep, ITEM};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// A rehearsal is a picture of the screen of now. Later, it says nothing.
 const REHEARSAL_LASTS: Duration = Duration::from_secs(600);
 /// A list can be longer than what the usual look brings.
-const WIDE_LOOK: usize = 220;
+pub const WIDE_LOOK: usize = 220;
 const SHOW_LIMIT: Duration = Duration::from_secs(8);
 const MOST_SCROLLS: usize = 8;
 
@@ -430,11 +430,14 @@ impl AgentRuntime {
             Does::Back => {
                 let action = step.action(item).expect("going back is an action");
                 self.act(config, step, item, &action, &screen).await?;
-                let (there, _) = self
-                    .until(config, SHOW_LIMIT, |now| {
-                        (now.window_title != screen.window_title || now.page != screen.page) && now.page.as_ref().is_none_or(|p| !p.loading)
-                    })
-                    .await?;
+                let is_back = |now: &ScreenContext| {
+                    (now.window_title != screen.window_title || now.page != screen.page) && now.page.as_ref().is_none_or(|p| !p.loading)
+                };
+                let (mut there, _) = self.until(config, Duration::from_secs(3), is_back).await?;
+                if !there {
+                    self.act(config, step, item, &other_way_back(), &screen).await?;
+                    there = self.until(config, SHOW_LIMIT, is_back).await?.0;
+                }
                 if !there {
                     return Err(ask("Pedi para voltar, mas a página continua a mesma"));
                 }
@@ -632,7 +635,7 @@ mod tests {
         assert_eq!((proof.line.as_str(), proof.place.as_str()), ("Valor total: R$ 318,40", "Nota fiscal 1043"));
         // Only opens, reads and comes back.
         assert_eq!(acts.len(), 10);
-        assert!(acts.iter().all(|a| a.starts_with("Clique em \"Nota ") || a == "Atalho cmd + ["), "{acts:?}");
+        assert!(acts.iter().all(|a| a.starts_with("Clique em \"Nota ") || a == "Atalho cmd + left"), "{acts:?}");
     }
 
     #[tokio::test]

@@ -31,6 +31,8 @@ extern "C" {
         options: u32,
         out: *mut CFArrayRef,
     ) -> i32;
+    fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, out: *mut CFTypeRef) -> i32;
+    fn AXUIElementGetPid(el: AXUIElementRef, out: *mut i32) -> i32;
     fn AXUIElementSetAttributeValue(el: AXUIElementRef, name: CFStringRef, value: CFTypeRef) -> i32;
     fn AXUIElementPerformAction(el: AXUIElementRef, name: CFStringRef) -> i32;
     fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, seconds: f32) -> i32;
@@ -273,6 +275,94 @@ pub fn press_at(x: f64, y: f64) -> Option<bool> {
     println!("  AXPress: {status}");
     // Busy with what it opened, the app may not answer in time. What changes on screen tells the rest.
     (status == 0 || status == CANNOT_COMPLETE).then_some(true)
+}
+
+/// What the person clicked on, by the same name that a later look gives to it.
+pub struct Hit {
+    pub role: String,
+    pub title: String,
+    /// A password field.
+    pub secret: bool,
+    /// It is this app's own window.
+    pub own: bool,
+}
+
+pub fn named_at(x: f64, y: f64) -> Option<Hit> {
+    let everything = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) });
+    unsafe { AXUIElementSetMessagingTimeout(everything.0.as_CFTypeRef(), 0.4) };
+    let mut out: CFTypeRef = std::ptr::null();
+    let status = unsafe { AXUIElementCopyElementAtPosition(everything.0.as_CFTypeRef(), x as f32, y as f32, &mut out) };
+    if status != 0 || out.is_null() {
+        return None;
+    }
+    let mut element = Element(unsafe { CFType::wrap_under_create_rule(out) });
+    let mut pid = 0;
+    unsafe { AXUIElementGetPid(element.0.as_CFTypeRef(), &mut pid) };
+    let own = pid == std::process::id() as i32;
+    let reader = Reader::new();
+    let mut words = None;
+    // The point usually falls on the text or the picture inside of a link or a button.
+    for _ in 0..8 {
+        if own {
+            break;
+        }
+        if text(element.attribute("AXSubrole").as_ref()) == "AXSecureTextField" {
+            return Some(Hit { role: "AXTextField".into(), title: String::new(), secret: true, own });
+        }
+        if let Some(control) = reader.read(&element).and_then(|n| n.control(1)) {
+            let hit = Hit { role: control.role, title: control.title, secret: false, own };
+            if hit.role != "AXStaticText" {
+                return Some(hit);
+            }
+            words.get_or_insert(hit);
+        }
+        match element.attribute("AXParent").and_then(|p| Element::from_type(&p)) {
+            Some(parent) => element = parent,
+            None => break,
+        }
+    }
+    words.or(Some(Hit { role: String::new(), title: String::new(), secret: false, own }))
+}
+
+/// The field that has the keyboard, with its text. A password field never gives its own.
+pub struct Field {
+    element: Element,
+    pub secret: bool,
+    pub text: String,
+}
+
+impl Field {
+    pub fn focused() -> Option<Self> {
+        let pid = NSWorkspace::sharedWorkspace().frontmostApplication()?.processIdentifier();
+        if pid <= 0 || pid == std::process::id() as i32 {
+            return None;
+        }
+        let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
+        unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4) };
+        let element = app.attribute("AXFocusedUIElement").and_then(|e| Element::from_type(&e))?;
+        let role = text(element.attribute("AXRole").as_ref());
+        if !["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(&role.as_str()) {
+            return None;
+        }
+        let secret = text(element.attribute("AXSubrole").as_ref()) == "AXSecureTextField";
+        let mut field = Self { element, secret, text: String::new() };
+        field.refresh();
+        Some(field)
+    }
+
+    /// Keeps the last text when the field is already gone.
+    pub fn refresh(&mut self) {
+        if self.secret {
+            return;
+        }
+        if let Some(now) = self.element.attribute("AXValue").and_then(|v| v.downcast::<CFString>()) {
+            self.text = now.to_string();
+        }
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.element.0 == other.element.0
+    }
 }
 
 /// The smallest button under a point, outside of web pages.

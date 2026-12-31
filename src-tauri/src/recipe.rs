@@ -379,13 +379,19 @@ fn goes_back(keys: &[String]) -> bool {
     matches!(keys, [cmd, key] if cmd == "cmd" && (key == "[" || key == "left"))
 }
 
+/// The other way back, for when the keyboard is in a field. The place of this key changes with the
+/// language of the keyboard, so it comes second.
+pub fn other_way_back() -> AgentAction {
+    AgentAction::PressHotkey { keys: vec!["cmd".into(), "[".into()] }
+}
+
 /// Words on a button that only opens or shows something.
 const ONLY_SHOWS: [&str; 16] = [
     "abrir", "ver", "mostrar", "exibir", "detalhes", "visualizar", "próxim", "anterior", "voltar", "expandir",
     "open", "view", "show", "details", "next", "previous",
 ];
-const ONLY_OPENS: [&str; 7] =
-    ["AXLink", "AXRow", "AXCell", "AXStaticText", "AXTabButton", "AXDisclosureTriangle", "AXImage"];
+const ONLY_OPENS: [&str; 6] =
+    ["AXLink", "AXStaticText", "AXTabButton", "AXTextField", "AXTextArea", "AXSearchField"];
 
 impl Step {
     pub fn action(&self, item: &str) -> Option<AgentAction> {
@@ -398,7 +404,7 @@ impl Step {
                 clicks: 1,
                 target_label: Some(title.replace(ITEM, item)),
             },
-            Does::Back => AgentAction::PressHotkey { keys: vec!["cmd".into(), "[".into()] },
+            Does::Back => AgentAction::PressHotkey { keys: vec!["cmd".into(), "left".into()] },
             Does::Write { text } => AgentAction::TypeText { text: text.replace(ITEM, item), press_enter: false },
             Does::Press { keys } => AgentAction::PressHotkey { keys: keys.clone() },
             Does::Read { .. } | Does::Person { .. } => return None,

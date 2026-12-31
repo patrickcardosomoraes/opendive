@@ -86,6 +86,13 @@ export const IconNew = () => (
     <path d="M12 5v14M5 12h14" />
   </Icon>
 );
+/** Um passo mostrado e a volta que ele dá. */
+export const IconTeach = () => (
+  <Icon>
+    <path d="M4.5 12a7.5 7.5 0 0 1 13-5.1L19.500 9M19.500 4.500V9H15" />
+    <path d="M19.500 12a7.5 7.5 0 0 1-13 5.100L4.500 15M4.500 19.500V15H9" />
+  </Icon>
+);
 export const IconStop = () => (
   <Icon>
     <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />

@@ -1,0 +1,223 @@
+/* Ensinar uma vez e repetir: as mesmas notas, com listas que se leem de cima a baixo. */
+
+.teach {
+  --w: 348px;
+}
+.teach.wide {
+  --w: 400px;
+}
+.teach .note-title {
+  max-width: calc(100% - 24px);
+}
+.teach .steps {
+  margin-top: 9px;
+}
+
+.recipes {
+  margin: 8px -8px 0;
+}
+.recipes li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px;
+  border-radius: 10px;
+}
+.recipes li:hover {
+  background: var(--fill);
+}
+.recipe {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 8px;
+  text-align: left;
+}
+.recipe :is(b, span) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recipe b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.recipe span {
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.teach :is(input:not([type='checkbox']), textarea) {
+  min-width: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--fill);
+  user-select: text;
+}
+.teach input.recipe-name {
+  width: calc(100% - 22px);
+  margin-left: -6px;
+  padding: 2px 6px;
+  background: none;
+  font-size: 14.5px;
+  font-weight: 620;
+}
+.teach input.recipe-name:is(:hover, :focus) {
+  background: var(--fill);
+}
+
+.recipe-steps {
+  margin-top: 8px;
+  counter-reset: step;
+}
+.recipe-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 13px;
+  counter-increment: step;
+}
+.recipe-steps li::before {
+  content: counter(step);
+  width: 14px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.recipe-steps label {
+  flex-shrink: 0;
+}
+.recipe-steps input {
+  flex: 1;
+  height: 24px;
+  padding: 0 8px;
+  font-weight: 560;
+}
+.recipe-steps .tool {
+  width: 24px;
+  height: 24px;
+  margin-left: auto;
+}
+
+.recipe-row {
+  margin-top: 10px;
+}
+.recipe-row label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.recipe-row small {
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.recipe-row textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 8px;
+  resize: none;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.recipe-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.recipe-limits label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.recipe-limits input:not([type='checkbox']) {
+  width: 44px;
+  height: 24px;
+  padding: 0 7px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.recipe-limits input[inputmode='decimal'] {
+  width: 84px;
+}
+
+.plan-part {
+  margin-top: 9px;
+  font-size: 13px;
+}
+.plan-part h3 {
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 520;
+}
+.plan-part li {
+  overflow-wrap: anywhere;
+}
+.plan-part[data-risk='true'] :is(h3, li) {
+  color: light-dark(#a51b0b, #ff9282);
+  font-weight: 600;
+}
+
+.results {
+  margin-top: 4px;
+}
+.results > li {
+  display: flex;
+  gap: 9px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+.results > li + li {
+  border-top: 1px solid var(--hair);
+}
+.results > li > div {
+  flex: 1;
+  min-width: 0;
+}
+.result-mark {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 19px;
+  color: var(--ink-2);
+}
+[data-state='ok'] > .result-mark {
+  color: var(--blue-ink);
+}
+[data-state='apart'] > .result-mark {
+  color: light-dark(#8a5a00, #ffcb1f);
+}
+.result-line {
+  display: flex;
+  gap: 12px;
+}
+.result-line b {
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+/* O último valor costuma ser o preço: alinhado à direita, dá para comparar de olho. */
+.result-line span:last-child:not(:only-child, :nth-child(2)) {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.result-note {
+  color: light-dark(#6f4700, #ffd75a);
+  font-size: 12.5px;
+}
+[data-state='skipped'] .result-note,
+[data-state='not_done'] .result-note {
+  color: var(--ink-2);
+}
+.proofs {
+  margin-top: 3px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.proofs time {
+  font-variant-numeric: tabular-nums;
+}
