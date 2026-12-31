@@ -1,7 +1,7 @@
 //! Requests so plain that no model is needed: opening an app or searching the web.
 //! They go through the same safety rules as everything else.
 
-use crate::models::{AgentAction, ModelPlan};
+use crate::models::{AgentAction, ModelPlan, Turn};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -41,6 +41,84 @@ pub fn search_url(terms: &str) -> String {
         .unwrap_or_default()
 }
 
+fn day() -> &'static Regex {
+    static DAY: OnceLock<Regex> = OnceLock::new();
+    DAY.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:(?:n[oa]|para|pra|de)\s+)?(hoje|amanhã|amanha|segunda|terça|terca|quarta|quinta|sexta|sábado|sabado|domingo)(?:-feira| feira)?(?:$|\s)").unwrap()
+    })
+}
+
+/// A question about the weather, taken apart.
+struct Forecast {
+    topic: String,
+    place: Option<String>,
+    day: Option<String>,
+}
+
+/// Place and day in what is left of the sentence. None when there is something else in it.
+fn place_and_day(rest: &str) -> Option<(Option<String>, Option<String>)> {
+    const NOT_A_PLACE: [&str; 12] =
+        ["fim", "final", "semana", "mês", "mes", "ano", "noite", "tarde", "manhã", "manha", "dia", "hora"];
+    static PLACE: OnceLock<Regex> = OnceLock::new();
+    let place = PLACE.get_or_init(|| Regex::new(r"(?i)^(?:em|n[oa]|para|pra|pro|d[eoa])\s+(\p{L}[\p{L}\s'-]*)$").unwrap());
+    let when = day().captures(rest).map(|found| found[1].to_string());
+    let rest = day().replace(rest, " ");
+    let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+    if rest.is_empty() {
+        return Some((None, when));
+    }
+    let name = place.captures(&rest)?.get(1)?.as_str().to_string();
+    let words: Vec<String> = name.to_lowercase().split(' ').map(str::to_string).collect();
+    if words.len() > 5 || words.iter().any(|w| NOT_A_PLACE.contains(&w.as_str()) || w == "e") {
+        return None;
+    }
+    Some((Some(name), when))
+}
+
+/// "E em Guarulhos na segunda?" after "Qual a previsão do tempo pra Campinas no domingo" is the same
+/// question about another place and day. Without this, the AI would be asked only to understand it.
+pub fn follow_up(goal: &str, conversation: &[Turn]) -> Option<String> {
+    static TOPIC: OnceLock<Regex> = OnceLock::new();
+    static NEXT: OnceLock<Regex> = OnceLock::new();
+    let topic = TOPIC.get_or_init(|| {
+        Regex::new(r"(?i)\b(previs[aã]o\s+do\s+tempo|vai\s+chover|vai\s+fazer\s+(?:sol|frio|calor))\b(.*)$").unwrap()
+    });
+    let next = NEXT.get_or_init(|| Regex::new(r"(?i)^(?:mas\s+)?e\s+(?:a\s+(?:previs[aã]o\s+)?(?:de|para|pra)\s+(?:n[oa]\s+)?)?(.+)$").unwrap());
+    let clean = |text: &str| {
+        text.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['?', '!', '.', ' ']).to_string()
+    };
+    let change = |goal: &str, before: &Forecast| -> Option<Forecast> {
+        let said = next.captures(goal)?.get(1)?.as_str().to_string();
+        let (place, when) = place_and_day(&said)?;
+        if place.is_none() && when.is_none() {
+            return None;
+        }
+        Some(Forecast {
+            topic: before.topic.clone(),
+            place: place.or_else(|| before.place.clone()),
+            day: when.or_else(|| before.day.clone()),
+        })
+    };
+    let mut last: Option<Forecast> = None;
+    for turn in conversation.iter().filter(|t| t.from_user) {
+        let said = clean(&turn.text);
+        last = if let Some(found) = topic.captures(&said) {
+            place_and_day(found[2].trim()).map(|(place, day)| Forecast { topic: found[1].to_lowercase(), place, day })
+        } else {
+            last.as_ref().and_then(|before| change(&said, before))
+        };
+    }
+    let now = change(&clean(goal), last.as_ref()?)?;
+    let mut whole = now.topic;
+    if let Some(place) = now.place {
+        whole.push_str(&format!(" em {place}"));
+    }
+    if let Some(day) = now.day {
+        whole.push_str(&format!(" {day}"));
+    }
+    Some(whole)
+}
+
 /// "domingo" and "amanhã" become a full date, so the page that opens is about the right day.
 fn with_dates(terms: &str, today: chrono::NaiveDate) -> String {
     use chrono::Datelike;
@@ -49,11 +127,7 @@ fn with_dates(terms: &str, today: chrono::NaiveDate) -> String {
         "novembro", "dezembro",
     ];
     const DAYS: [&str; 7] = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
-    static DAY: OnceLock<Regex> = OnceLock::new();
-    let day = DAY.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:(?:n[oa]|para|pra|de)\s+)?(hoje|amanhã|amanha|segunda|terça|terca|quarta|quinta|sexta|sábado|sabado|domingo)(?:-feira| feira)?(?:$|\s)").unwrap()
-    });
-    day.replace(terms, |found: &regex::Captures| {
+    day().replace(terms, |found: &regex::Captures| {
         let said = found[1].to_lowercase().replace("terca", "terça").replace("sabado", "sábado");
         let ahead = match said.as_str() {
             "hoje" => 0,
@@ -201,6 +275,36 @@ mod tests {
         }
         for goal in ["Qual a previsão do tempo e o que tenho na agenda", "Qual a previsão de vendas", "previsão do tempo no próximo mês"] {
             assert!(live_question(goal, thursday).is_none(), "{goal}");
+        }
+    }
+
+    #[test]
+    fn a_follow_up_keeps_what_was_not_said_again() {
+        let said = |lines: &[&str]| -> Vec<Turn> {
+            lines.iter().flat_map(|l| [Turn { from_user: true, text: l.to_string() }, Turn { from_user: false, text: "19 a 31 °C".into() }]).collect()
+        };
+        let first = "Qual a previsão do tempo pra Campinas no domingo";
+        for (before, goal, whole) in [
+            (vec![first], "E em Guarulhos na segunda-feira?", "previsão do tempo em Guarulhos segunda"),
+            (vec![first], "e amanhã?", "previsão do tempo em Campinas amanhã"),
+            (vec![first], "E em São José dos Campos?", "previsão do tempo em São José dos Campos domingo"),
+            (vec![first], "e a de amanhã em Guarulhos?", "previsão do tempo em Guarulhos amanhã"),
+            (vec![first, "E em Guarulhos na segunda-feira?"], "e na terça?", "previsão do tempo em Guarulhos terça"),
+            (vec!["Vai chover amanhã em Santos?"], "e no domingo?", "vai chover em Santos domingo"),
+        ] {
+            assert_eq!(follow_up(goal, &said(&before)).as_deref(), Some(whole), "{goal}");
+            assert!(quick_plan(whole).is_some(), "{whole}");
+        }
+        for (before, goal) in [
+            (vec![], "E em Guarulhos na segunda-feira?"),
+            (vec!["Abra o Editor de Texto"], "E em Guarulhos?"),
+            (vec![first, "Abra o Editor de Texto"], "e amanhã?"),
+            (vec![first], "e o dólar?"),
+            (vec![first], "e no fim de semana?"),
+            (vec![first], "e escreva isso no Editor de Texto"),
+            (vec![first], "Feche a janela"),
+        ] {
+            assert_eq!(follow_up(goal, &said(&before)), None, "{goal}");
         }
     }
 

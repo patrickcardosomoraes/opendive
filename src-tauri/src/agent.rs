@@ -4,12 +4,12 @@ use crate::models::{
 };
 use crate::providers::prompt::unreadable_answer;
 use crate::providers::{ModelPlanner, PlanRequest};
-use crate::quick::quick_plan;
+use crate::quick::{follow_up, quick_plan};
 use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
-use crate::truth::{asks_about_the_past, checked_answer, claims_an_act, closing, is_about_the_window, is_question};
+use crate::truth::{asks_about_the_past, before_acting, checked_answer, claims_an_act, closing, is_about_the_window, is_question};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -462,10 +462,15 @@ impl AgentRuntime {
         let mut doubted = false;
         let mut acts: Vec<AgentAction> = Vec::new();
         let mut tried = false;
-        let asks = config.mode != AgentMode::Guide && is_question(&goal);
+        // "E em Guarulhos na segunda?" after a forecast is a whole question.
+        let whole = follow_up(&goal, &self.conversation);
+        if let Some(whole) = &whole {
+            history.push(format!("The request goes on from the one before. In full: {whole}"));
+        }
+        let asks = config.mode != AgentMode::Guide && (whole.is_some() || is_question(&goal));
         // Reading the window in front first is a waste when the request is about something else.
         let stands_alone = config.mode != AgentMode::Guide && asks && !is_about_the_window(&goal);
-        let mut plain_request = (config.mode != AgentMode::Guide).then(|| quick_plan(&goal)).flatten();
+        let mut plain_request = (config.mode != AgentMode::Guide).then(|| quick_plan(whole.as_ref().unwrap_or(&goal))).flatten();
         let max_turns = config.safety.max_steps_per_task.max(1);
 
         for turn in 1..=max_turns {
@@ -537,6 +542,7 @@ impl AgentRuntime {
                     context: &seen.context,
                     needs_main_model: failures > 0 || asked_format_again || doubted || insisted || turn > 6,
                 };
+                let mut shown = false;
                 let answer = {
                     let planning = self.planner.plan_next_action(&config, request, say_tx);
                     tokio::pin!(planning);
@@ -545,7 +551,15 @@ impl AgentRuntime {
                             biased;
                             _ = self.kill_switch.cancelled() => return Ok(stopped(&mut emit, STOPPED)),
                             _ = self.steering.arrived() => break None,
-                            Some(text) = say_rx.recv() => emit(SessionEvent::Saying { turn, text }),
+                            Some(text) = say_rx.recv() => {
+                                // Whether it was done is known only with the whole answer.
+                                if config.mode == AgentMode::Guide || (text.contains(' ') && !claims_an_act(&text)) {
+                                    shown = true;
+                                    emit(SessionEvent::Saying { turn, text });
+                                } else if std::mem::take(&mut shown) {
+                                    emit(SessionEvent::Saying { turn, text: String::new() });
+                                }
+                            }
                             answer = &mut planning => break Some(answer),
                         }
                     }
@@ -605,9 +619,10 @@ impl AgentRuntime {
                 emit(SessionEvent::Completed { summary: NOT_DONE.to_string(), steps: step, answer: None });
                 return Ok(NOT_DONE.to_string());
             }
-            if !plan.say.is_empty() {
-                emit(SessionEvent::Saying { turn, text: plan.say.clone() });
-                history.push(format!("You said: {}", plan.say));
+            let say = if config.mode == AgentMode::Guide { plan.say.clone() } else { before_acting(&plan.say, &plan.actions) };
+            if !say.is_empty() {
+                emit(SessionEvent::Saying { turn, text: say.clone() });
+                history.push(format!("You said: {say}"));
             }
 
             let had_picture = wants_picture;
@@ -664,7 +679,7 @@ impl AgentRuntime {
                 asked_again = false;
                 let timing = StepTiming { look_ms: seen.look_ms, think_ms, act_ms: 0 };
                 let outcome = self
-                    .run_action(&config, &used_provider, &plan.say, action, step, &seen, timing, &mut history, &mut failures, &mut emit)
+                    .run_action(&config, &used_provider, &say, action, step, &seen, timing, &mut history, &mut failures, &mut emit)
                     .await;
                 last_action = Some(action);
                 match outcome {
@@ -718,7 +733,8 @@ impl AgentRuntime {
                 } else if config.mode == AgentMode::Guide && !plan.say.is_empty() {
                     plan.say
                 } else {
-                    closing(&plan.say, &acts)
+                    let result = if plan.result.trim().is_empty() || plan.actions.is_empty() { &plan.say } else { &plan.result };
+                    closing(result, &acts)
                 };
                 let answer = checked_answer(plan.answer, &seen.context);
                 emit(SessionEvent::Completed { summary: summary.clone(), steps: step, answer });
@@ -1696,6 +1712,56 @@ mod tests {
         // It keeps insisting: it stops and says that it could not.
         let (end, ..) = run_plans(sim, "Feche sem salvar", vec![try_it(), try_it(), try_it(), try_it()]).await;
         assert!(end.unwrap_err().contains("Nada mudou na tela"));
+    }
+
+    /// Real case, Dec 31: "Fechei o documento de teste sem salvar." with the approval still open.
+    #[tokio::test]
+    async fn the_result_is_told_only_after_it_happened() {
+        let sim = Arc::new(SimulatedMacController::new());
+        let plan = ModelPlan {
+            say: "Criei a pasta Teste na Mesa.".into(),
+            actions: vec![AgentAction::RunShell { command: "mkdir ~/Desktop/Teste".into(), summary: "Criar a pasta".into() }],
+            done: true,
+            ..Default::default()
+        };
+        let (end, _, events) = run_plans(sim.clone(), "Crie a pasta Teste na Mesa", vec![plan.clone()]).await;
+        let at = |wanted: &dyn Fn(&SessionEvent) -> bool| events.iter().position(wanted).unwrap();
+        let asked = at(&|e| matches!(e, SessionEvent::ApprovalNeeded { .. }));
+        let before: Vec<&str> = events[..asked].iter().filter_map(|e| match e {
+            SessionEvent::Saying { text, .. } => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(before, ["Vou rodar um comando."]);
+        assert!(at(&|e| matches!(e, SessionEvent::Executed { .. })) < at(&|e| matches!(e, SessionEvent::Completed { .. })));
+        assert_eq!(end.unwrap(), "Criei a pasta Teste na Mesa.");
+
+        // The sentence for the end comes in its own field.
+        let plan = ModelPlan { say: "Vou criar a pasta.".into(), result: "A pasta está na Mesa.".into(), ..plan };
+        let (end, ..) = run_plans(sim, "Crie a pasta Teste na Mesa", vec![plan]).await;
+        assert_eq!(end.unwrap(), "A pasta está na Mesa.");
+    }
+
+    /// Real case, Dec 31: 7 to 9 seconds only to understand "E em Guarulhos na segunda-feira?".
+    #[tokio::test]
+    async fn a_follow_up_opens_its_search_before_any_question_to_the_ai() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_active_window("Claude Duet", "Claude Duet");
+        sim.set_pages([page(&format!("{FORECAST}{}", "\noutros resultados".repeat(12)), false)]);
+        let planner = Arc::new(Raw { texts: vec![GOOD], told: Default::default() });
+        let runtime = AgentRuntime::new(sim.clone(), planner.clone(), AuditLogger::new(dir.path().join("a.jsonl")), KillSwitch::new(), Default::default())
+            .in_conversation(
+                vec![
+                    Turn { from_user: true, text: "Qual a previsão do tempo pra Campinas no domingo".into() },
+                    Turn { from_user: false, text: "21 a 31 °C".into() },
+                ],
+                Steering::default(),
+            );
+        runtime.run_goal(quick_config(), "E em Guarulhos na segunda-feira?".into(), |_| {}).await.unwrap();
+        assert!(sim.executed_actions()[0].contains("Guarulhos+segunda"), "{:?}", sim.executed_actions());
+        let told = planner.told.lock().await;
+        assert_eq!(told.len(), 1);
+        assert!(told[0].0.contains("previsão do tempo em Guarulhos segunda"));
     }
 
     #[tokio::test]

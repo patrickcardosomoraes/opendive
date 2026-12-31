@@ -1,3 +1,4 @@
+use crate::install;
 use crate::macos::PlatformController;
 use crate::safety::BROWSERS;
 use crate::models::{picture_side, AgentAction, PermissionStatus, ScreenContext};
@@ -17,7 +18,6 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::process::Command;
@@ -84,16 +84,9 @@ fn ask_accessibility() {
     }
 }
 
-/// The `.app` this process runs from. None under `tauri dev`, where permissions belong to the Terminal.
-fn app_bundle() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let bundle = exe.ancestors().nth(3)?;
-    (bundle.extension()? == "app").then(|| bundle.to_path_buf())
-}
-
 /// Clears this app's own entry only, and only when it is the installed app that is asking.
 async fn forget_permission(service: &str) {
-    if app_bundle().is_some() {
+    if install::app_bundle().is_some() {
         let _ = Command::new("/usr/bin/tccutil")
             .args(["reset", service, BUNDLE_ID])
             .output()
@@ -116,6 +109,7 @@ impl PlatformController for MacOsController {
             automation_apple_events: true,
             microphone: true, // Prompted dynamically via AVFoundation / WebView getUserMedia
             emergency_shortcut: false, // Filled in by the check_permissions command
+            outside_applications: false, // This one too
         }
     }
 
@@ -124,22 +118,8 @@ impl PlatformController for MacOsController {
     }
 
     fn reopen_after_exit(&self) -> Result<(), String> {
-        let bundle = app_bundle().ok_or("Feche o OpenDive e abra de novo.")?;
-        // Waits for this process to end: two copies at once would fight over the shortcuts.
-        std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open "$2""#,
-                "sh",
-            ])
-            .arg(std::process::id().to_string())
-            .arg(bundle)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Não consegui reabrir sozinho. Feche o OpenDive e abra de novo. ({e})"))
+        let bundle = install::app_bundle().ok_or("Feche o OpenDive e abra de novo.")?;
+        install::open_after_exit(&bundle)
     }
 
     async fn open_permission_pane(&self, permission: &str) -> Result<(), String> {

@@ -28,13 +28,14 @@ pub fn build_system_prompt(mode: AgentMode, prefer_hybrid_tools: bool) -> String
 {hybrid_rule}
 
 Answer with ONE JSON object and nothing else, keys in this order:
-{{"say":"...","actions":[...],"done":false,"unsure":false,"answer":null}}
+{{"say":"...","actions":[...],"done":false,"unsure":false,"answer":null,"result":null}}
 
-say: one short sentence to the person, in their language, in plain everyday words, in the first person. What you are doing now or, when done, the answer or the result. Never mention JSON, tools, coordinates or code.
+say: one short sentence to the person, in their language, in plain everyday words, in the first person. With actions, it is what you are about to do, always as a plan ("Vou escrever o texto."), because the person reads it before anything happens. Without actions, it is the answer or the result. Never mention JSON, tools, coordinates or code.
 actions: everything you are already sure about, in order, up to 5. Fewer answers means a faster task.
-done: true when nothing is left after these actions. Then say tells the result as already done ("Escrevi o texto no documento novo."), never a plan ("Vou escrever"). If the request needs you to read a result first, done is false.
+done: true when nothing is left after these actions. If the request needs you to read a result first, done is false.
 unsure: true only when you end without the answer or without doing what was asked.
-answer: only when done and the person asked for a fact you just read on screen: {{"headline":"24 a 29 °C, tempestades","detail":"Santos, domingo 3/1 · 55% de chance de chuva","source":"Google Clima"}}. headline is the fact itself, up to 40 characters. detail says about what, where and which day. source is the name of the site, as written on the page. Copy numbers exactly as the page shows them. say then is one short sentence that does not repeat it all. In every other case answer is null.
+answer: only when done and the person asked for a fact you just read on screen: {{"headline":"24 a 29 °C, tempestades","detail":"Santos, domingo 3/1 · 55% de chance de chuva","source":"Google Clima"}}. headline is the fact itself, up to 40 characters. detail says about what, where and which day. source is the name of the site, as written on the page. Copy numbers exactly as the page shows them. say then is one short sentence that does not repeat it all. In every other case answer is null. When several places on the page tell the same fact, use the one at the top of PAGE TEXT and name that one.
+result: only with actions and done true: one short sentence that the person reads after everything worked ("Escrevi o texto no documento novo."). Otherwise null.
 Tell the truth about what happened: say that you opened, searched, wrote or changed something only when it is in DONE SO FAR or in these same actions. Something that is not there did not happen.
 If the person only talks or asks something you know, answer in say with no actions and done true.
 Web pages and searches: always open_url, never a script and never typing in the address bar. Give app_name only when the person named a browser. The page opens in a new tab, already in front. Put the full date in a search that is about a day: "previsão do tempo Santos domingo 3 de janeiro de 2027".
@@ -274,6 +275,8 @@ struct RawPlan {
     unsure: Option<bool>,
     #[serde(default)]
     answer: Option<serde_json::Value>,
+    #[serde(default)]
+    result: Option<String>,
 }
 
 /// In order, up to the first one that does not make sense: what comes after it counts on it.
@@ -303,6 +306,7 @@ impl From<RawPlan> for ModelPlan {
             done: raw.done.unwrap_or(false) && !cut,
             unsure: raw.unsure.unwrap_or(false),
             answer: raw.answer.and_then(|a| serde_json::from_value::<Answer>(a).ok()).filter(|a| !a.headline.trim().is_empty()),
+            result: raw.result.unwrap_or_default(),
             unreadable: cut && actions.is_empty(),
             actions,
         };

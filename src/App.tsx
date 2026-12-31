@@ -186,6 +186,9 @@ export function App() {
       dispatch({ kind: 'start_failed', message: errorText(err) });
     });
 
+  const install = () =>
+    void bridge.installApp().catch((err) => dispatch({ kind: 'start_failed', message: errorText(err) }));
+
   const send = async (text: string) => {
     dispatch({ kind: 'person_said', text });
     if (hasMarks) await clearMarks();
@@ -301,6 +304,7 @@ export function App() {
             asked={askedPermissions}
             onOpenPane={openPane}
             onReopen={reopen}
+            onInstall={install}
             onPickIdea={(text, mode) => {
               if (mode !== config.mode) changeMode(mode);
               setDraft((d) => ({ text, id: d.id + 1 }));

@@ -172,6 +172,18 @@ describe('barra', () => {
     expect(open).toHaveBeenCalledWith('accessibility');
   });
 
+  it('oferece instalar quando foi aberto de dentro do instalador', async () => {
+    const all = await bridge.checkPermissions();
+    vi.spyOn(bridge, 'checkPermissions').mockResolvedValue({ ...all, outsideApplications: true });
+    const failed = 'Não consegui copiar sozinho. Arraste o OpenDive para a pasta Aplicativos e abra de lá.';
+    const install = vi.spyOn(bridge, 'installApp').mockRejectedValue(failed);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Instalar' }));
+    expect(install).toHaveBeenCalledOnce();
+    expect(await screen.findByText(failed)).toBeInTheDocument();
+  });
+
   it('pede para reabrir depois de liberar a tela', async () => {
     const all = await bridge.checkPermissions();
     vi.spyOn(bridge, 'checkPermissions').mockResolvedValue({ ...all, screenRecording: false });

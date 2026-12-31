@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Frame } from '../lib/windowFrame';
 
 const at = <T extends object>(value: T) => ({ ...value, toLogical: () => value });
 const monitor = (x: number, y: number, width: number, height: number) => ({
@@ -58,6 +59,20 @@ describe('a barra nunca some', () => {
     screens.current = null;
     await fitBar(300);
     expect(isOnMacbook()).toBe(true);
+  });
+
+  it('não para embaixo de um Dock na lateral, nem quando se afasta', async () => {
+    // Caso real de 31/12: Dock à direita, e a barra se afastou para baixo dele.
+    screens.current = { ...macbook, workArea: { position: at({ x: 0, y: 33 }), size: at({ width: 1396, height: 923 }) } };
+    localStorage.setItem('opendive.place', JSON.stringify({ x: 1300, bottom: 900 }));
+    const { fitBar, workOn } = await open();
+    const visibleRight = () => lastSpot().x + 548 - 24;
+    await fitBar(300);
+    expect(visibleRight()).toBeLessThanOrEqual(1396);
+    const window: Frame = { x: 100, y: 200, width: 900, height: 700 };
+    workOn(window);
+    await fitBar(300);
+    expect(visibleRight()).toBeLessThanOrEqual(1396);
   });
 
   it('não guarda uma posição fora da tela depois de um arraste', async () => {

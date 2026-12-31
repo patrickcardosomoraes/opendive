@@ -6,7 +6,7 @@ Leva uns 15 minutos. Tudo aqui é sem risco: nada é enviado, apagado ou comprad
 
 1. Feche o OpenDive se ele estiver aberto.
 2. No PR, abra **Checks**, depois **Build OpenDive**, e baixe **OpenDive-macOS-Universal** no fim da página. É preciso estar logado no GitHub.
-3. Abra o `.dmg` que veio no arquivo baixado e arraste o OpenDive para Aplicativos. Ele substitui a versão antiga; suas configurações continuam.
+3. Abra o `.dmg` que veio no arquivo baixado e arraste o OpenDive para o atalho de Aplicativos ao lado dele. Ele substitui a versão antiga; suas configurações continuam.
 4. Abra o app. O macOS vai avisar que não conhece o desenvolvedor. Vá em **Ajustes do Sistema**, **Privacidade e Segurança**, e clique em **Abrir Mesmo Assim**.
 
 A permissão que você deu a uma versão antiga não vale para a nova, mesmo aparecendo ligada. O botão **Permitir** do OpenDive limpa a antiga e pede de novo.

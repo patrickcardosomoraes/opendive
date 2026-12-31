@@ -81,6 +81,8 @@ export interface PermissionStatus {
   microphone: boolean;
   /** Falso quando outro app já usa o atalho de parar tudo. */
   emergencyShortcut: boolean;
+  /** Aberto de dentro do instalador, que some ao ser ejetado. */
+  outsideApplications?: boolean;
 }
 
 export interface CliBridgeStatus {

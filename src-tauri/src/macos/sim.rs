@@ -96,6 +96,7 @@ impl PlatformController for SimulatedMacController {
             automation_apple_events: true,
             microphone: true,
             emergency_shortcut: false, // Filled in by the check_permissions command
+            outside_applications: false,
         }
     }
 

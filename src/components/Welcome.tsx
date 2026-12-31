@@ -17,13 +17,24 @@ interface WelcomeProps {
   onOpenAi: () => void;
   onOpenPane: (pane: string) => void;
   onReopen: () => void;
+  onInstall: () => void;
   onPickIdea: (text: string, mode: AgentMode) => void;
 }
 
 /** Primeira tela: o que falta para funcionar ou, com tudo certo, por onde começar. */
 export function Welcome(props: WelcomeProps) {
   const { permissions, aiReady, aiName } = props;
+  const install = {
+    key: 'install',
+    done: false,
+    title: 'Instalar em Aplicativos',
+    detail: 'O OpenDive está aberto de dentro do instalador. Instale antes de liberar o resto.',
+    action: 'Instalar',
+    run: props.onInstall,
+    again: undefined,
+  };
   const items = [
+    ...(permissions?.outsideApplications ? [install] : []),
     {
       key: 'ai',
       done: aiReady,

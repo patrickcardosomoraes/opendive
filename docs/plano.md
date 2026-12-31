@@ -2,6 +2,18 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.5.1
+
+Veio do teste da 1.5.0 no Mac, em 31/12/2026.
+
+- Antes de agir, a frase é sempre um plano ("Vou escrever…"). O que foi feito só é contado depois de conferido, também quando a ação espera uma autorização.
+- A barra respeita o Dock nos lados da tela, e não só embaixo.
+- "E em Guarulhos na segunda?", depois de uma previsão do tempo, abre a busca na hora. Antes, a IA era consultada só para entender a pergunta. Numa simulação com uma IA de 4 s, o primeiro passo caiu de 4,2 s para menos de 0,1 s.
+- Outras perguntas curtas que continuam a conversa não leem mais a janela que está na frente.
+- Quando a página traz o mesmo dado de várias fontes, a IA deve usar a do topo e dizer qual é.
+- Aberto de dentro do instalador, o app avisa e oferece copiar para Aplicativos. A versão antiga vai para o Lixo.
+- O instalador mostra o atalho da pasta Aplicativos.
+
 ## Pronto na 1.5.0
 
 Veio do teste da 1.4.0 no Mac, em 31/12/2026.

@@ -62,13 +62,13 @@ function areaOf(monitor: Monitor): Area {
   const pos = monitor.position.toLogical(scale);
   const size = monitor.size.toLogical(scale);
   const work = monitor.workArea;
-  const top = work ? work.position.toLogical(scale).y : pos.y;
-  return {
-    left: pos.x,
-    right: pos.x + size.width,
-    top,
-    bottom: work ? top + work.size.toLogical(scale).height : pos.y + size.height - DOCK_FALLBACK,
-  };
+  if (!work) {
+    return { left: pos.x, right: pos.x + size.width, top: pos.y, bottom: pos.y + size.height - DOCK_FALLBACK };
+  }
+  // Sem a barra de menus e sem o Dock, que também pode ficar em um dos lados.
+  const at = work.position.toLogical(scale);
+  const room = work.size.toLogical(scale);
+  return { left: at.x, right: at.x + room.width, top: at.y, bottom: at.y + room.height };
 }
 
 /** Mantém a barra inteira na tela: perto do topo, ela cresce para baixo. */

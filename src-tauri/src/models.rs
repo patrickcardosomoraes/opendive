@@ -339,6 +339,9 @@ pub struct PermissionStatus {
     /// False when another app already owns the emergency stop shortcut.
     #[serde(default)]
     pub emergency_shortcut: bool,
+    /// Opened from inside the installer, which goes away when it is ejected.
+    #[serde(default)]
+    pub outside_applications: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -541,6 +544,8 @@ pub struct ModelPlan {
     pub unsure: bool,
     /// What the person asked to know, to show apart from the sentence.
     pub answer: Option<Answer>,
+    /// How to tell the person that these actions worked. Shown only after they did.
+    pub result: String,
     /// It asked for something, but nothing that can be done.
     pub unreadable: bool,
 }

@@ -228,6 +228,10 @@ export async function reopenApp(): Promise<void> {
   if (isTauriRuntime()) await invoke('reopen_app');
 }
 
+export async function installApp(): Promise<void> {
+  if (isTauriRuntime()) await invoke('install_app');
+}
+
 export async function listModels(providerId: string): Promise<ModelList> {
   if (isTauriRuntime()) {
     return invoke<ModelList>('list_models', { providerId });

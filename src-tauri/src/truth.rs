@@ -35,6 +35,9 @@ pub fn is_question(goal: &str) -> bool {
         r"(?:qual|quais|quanto|quantos|quantas|quando|quem|onde|por\s+qu[eê]|que\s+(?:horas|dia)|o\s+que|como\s+(?:est[aá]|fica|foi|vai))\b"
     ))
     .is_match(goal)
+        // "E em Guarulhos na segunda?" asks too. "Pode abrir o YouTube?" is a request.
+        || (goal.ends_with('?')
+            && !pattern!(r"(?i)\b(?:pode|poderia|consegue|conseguiria|abr\w*|fech\w*|escrev\w*|clic\w*|mand\w*|envi\w*|cri\w*|apag\w*|faz(?:er)?|faça|toca\w*|salv\w*|dá para|dá pra|can you|could you)\b").is_match(goal))
         || pattern!(r"(?i)\b(?:vai chover|vai fazer (?:sol|frio|calor)|quanto (?:est[aá]|t[aá]|custa|vale|foi))\b").is_match(goal)
         || pattern!(r"(?i)^(?:a\s+)?previs[aã]o do tempo\b").is_match(goal)
 }
@@ -63,17 +66,13 @@ pub fn closing(say: &str, done: &[AgentAction]) -> String {
     if !say.trim().is_empty() && !is_a_plan(say) {
         return say.to_string();
     }
-    let short = |text: &str| {
-        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.chars().count() > 60 { format!("{}…", line.chars().take(59).collect::<String>()) } else { line }
-    };
     let acts: Vec<String> = done
         .iter()
         .filter_map(|action| match action {
-            AgentAction::OpenApp { app_name } => Some(format!("abri o app {}", short(app_name))),
+            AgentAction::OpenApp { app_name } => Some(format!("abri o app {}", one_line(app_name))),
             AgentAction::OpenUrl { .. } => Some("abri a página".to_string()),
-            AgentAction::TypeText { text, .. } => Some(format!("escrevi “{}”", short(text))),
-            AgentAction::Click { target_label: Some(label), .. } => Some(format!("cliquei em “{}”", short(label))),
+            AgentAction::TypeText { text, .. } => Some(format!("escrevi “{}”", one_line(text))),
+            AgentAction::Click { target_label: Some(label), .. } => Some(format!("cliquei em “{}”", one_line(label))),
             _ => None,
         })
         .collect();
@@ -83,6 +82,40 @@ pub fn closing(say: &str, done: &[AgentAction]) -> String {
         [first @ .., last] if first.len() <= 2 => format!("Pronto: {} e {last}.", first.join(", ")),
         [.., last] => format!("Pronto, terminei os passos. Por último, {last}."),
     }
+}
+
+/// What the person reads before the actions run. A sentence that already tells them as done waits
+/// for the end, and a plan made from the actions takes its place.
+pub fn before_acting(say: &str, actions: &[AgentAction]) -> String {
+    if actions.is_empty() || !(say.trim().is_empty() || claims_an_act(say)) {
+        return say.to_string();
+    }
+    let mut plans: Vec<String> = Vec::new();
+    for action in actions {
+        let plan = match action {
+            AgentAction::OpenApp { app_name } => format!("abrir o app {}", one_line(app_name)),
+            AgentAction::OpenUrl { url, .. } if url.contains("/search?") => "pesquisar na internet".to_string(),
+            AgentAction::OpenUrl { .. } => "abrir a página".to_string(),
+            AgentAction::TypeText { text, .. } => format!("escrever “{}”", one_line(text)),
+            AgentAction::Click { target_label: Some(label), .. } => format!("clicar em “{}”", one_line(label)),
+            AgentAction::RunShell { .. } | AgentAction::RunAppleScript { .. } => "rodar um comando".to_string(),
+            _ => continue,
+        };
+        if !plans.contains(&plan) {
+            plans.push(plan);
+        }
+    }
+    match plans.as_slice() {
+        [] => "Vou fazer isso agora.".to_string(),
+        [one] => format!("Vou {one}."),
+        [one, two] => format!("Vou {one} e {two}."),
+        [one, ..] => format!("Vou {one} e seguir com o resto."),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 60 { format!("{}…", line.chars().take(59).collect::<String>()) } else { line }
 }
 
 fn numbers(text: &str) -> Vec<&str> {
@@ -154,7 +187,7 @@ mod tests {
 
     #[test]
     fn tells_a_question_from_a_task() {
-        for goal in ["Qual a previsão do tempo pra Campinas no domingo", "vai chover amanhã em Santos?", "me diz quanto está o dólar", "previsão do tempo em Guarulhos na segunda"] {
+        for goal in ["Qual a previsão do tempo pra Campinas no domingo", "vai chover amanhã em Santos?", "me diz quanto está o dólar", "E em Guarulhos na segunda-feira?", "previsão do tempo em Guarulhos na segunda"] {
             assert!(is_question(goal), "{goal}");
         }
         for goal in ["Abra o Safari e pesquise a previsão do tempo", "Pode abrir o YouTube?", "crie uma nota"] {
@@ -177,6 +210,21 @@ mod tests {
         assert_eq!(closing("", &[new]), "Pronto.");
         assert_eq!(closing("Escrevi o texto no documento novo.", &[]), "Escrevi o texto no documento novo.");
         assert_eq!(closing("Quando quiser, eu continuo.", &[]), "Quando quiser, eu continuo.");
+    }
+
+    /// Real case, Dec 31: "Escrevi" was on screen with only the app open.
+    #[test]
+    fn nothing_is_told_as_done_before_it_runs() {
+        let open = AgentAction::OpenApp { app_name: "TextEdit".into() };
+        let write = AgentAction::TypeText { text: "Teste do OpenDive.".into(), press_enter: false };
+        let click = AgentAction::Click { x: 1.0, y: 1.0, button: "left".into(), clicks: 1, target_label: Some("Apagar".into()) };
+        assert_eq!(
+            before_acting("Escrevi “Teste do OpenDive.” no documento.", &[open, write.clone()]),
+            "Vou abrir o app TextEdit e escrever “Teste do OpenDive.”."
+        );
+        assert_eq!(before_acting("Fechei o documento de teste sem salvar.", &[click]), "Vou clicar em “Apagar”.");
+        assert_eq!(before_acting("Vou escrever o texto.", &[write]), "Vou escrever o texto.");
+        assert_eq!(before_acting("Escrevi o texto.", &[]), "Escrevi o texto.");
     }
 
     fn weather() -> ScreenContext {

@@ -78,7 +78,22 @@ jobs:
           APP_BUNDLE="src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenDive.app"
           codesign --force --deep --sign - --entitlements src-tauri/entitlements.plist --identifier dev.opendive.desktop "$APP_BUNDLE"
           mkdir -p src-tauri/target/universal-apple-darwin/release/bundle/dmg
-          hdiutil create -volname "OpenDive" -srcfolder "$APP_BUNDLE" -ov -format UDZO "src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenDive_${VERSION}_universal.dmg"
+          # Beside the app, the shortcut to the folder where it has to go.
+          DISK="$RUNNER_TEMP/opendive-dmg"
+          mkdir -p "$DISK"
+          ditto "$APP_BUNDLE" "$DISK/OpenDive.app"
+          ln -s /Applications "$DISK/Applications"
+          hdiutil create -volname "OpenDive" -srcfolder "$DISK" -ov -format UDZO "src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenDive_${VERSION}_universal.dmg"
+
+      - name: Check the installer
+        run: |
+          hdiutil attach src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk"
+          test "$(readlink "$RUNNER_TEMP/disk/Applications")" = /Applications
+          codesign --verify --deep --strict "$RUNNER_TEMP/disk/OpenDive.app"
+          # The same copy that the button in the bar makes.
+          ditto "$RUNNER_TEMP/disk/OpenDive.app" "$RUNNER_TEMP/installed/OpenDive.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/installed/OpenDive.app"
+          hdiutil detach "$RUNNER_TEMP/disk"
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

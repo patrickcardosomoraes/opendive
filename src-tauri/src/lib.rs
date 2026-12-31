@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod behind_bar;
 pub mod config;
+pub mod install;
 pub mod macos;
 pub mod models;
 pub mod providers;
@@ -73,6 +74,7 @@ async fn check_permissions(
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let mut status = state.platform.check_permissions().await;
     status.emergency_shortcut = app.global_shortcut().is_registered(STOP_SHORTCUT);
+    status.outside_applications = install::runs_outside_applications();
     Ok(status)
 }
 
@@ -87,6 +89,17 @@ async fn open_permission_settings(
 #[tauri::command]
 fn reopen_app(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
     state.platform.reopen_after_exit()?;
+    app.exit(0);
+    Ok(())
+}
+
+/// Copies the app out of the installer and goes on from there.
+#[tauri::command]
+async fn install_app(app: AppHandle) -> Result<(), String> {
+    let installed = tokio::task::spawn_blocking(install::move_to_applications)
+        .await
+        .map_err(|e| e.to_string())??;
+    install::open_after_exit(&installed)?;
     app.exit(0);
     Ok(())
 }
@@ -442,6 +455,7 @@ pub fn run() {
             save_api_key,
             check_permissions,
             reopen_app,
+            install_app,
             steer_agent,
             set_composing,
             new_conversation,
