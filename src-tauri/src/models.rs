@@ -132,6 +132,17 @@ pub struct AppConfig {
     pub voice_language: String,
     pub providers: Vec<ProviderProfile>,
     pub safety: SafetyPolicy,
+    #[serde(default)]
+    pub jev: JevSettings,
+}
+
+/// The helper that only picks the next button. Off until the person turns it on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct JevSettings {
+    pub enabled: bool,
+    /// Read from the Keychain each time. The key itself never comes to the screen.
+    pub has_api_key: bool,
 }
 
 fn yes() -> bool {
@@ -206,6 +217,7 @@ impl Default for AppConfig {
             voice_language: "pt-BR".to_string(),
             providers: default_providers(),
             safety: SafetyPolicy::default(),
+            jev: JevSettings::default(),
         }
     }
 }

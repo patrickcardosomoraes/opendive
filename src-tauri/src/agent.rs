@@ -3,13 +3,13 @@ use crate::models::{
     AgentAction, AgentMode, AppConfig, ApprovalRequest, ModelPlan, ScreenContext, SessionEvent, StepTiming, Turn,
 };
 use crate::providers::prompt::unreadable_answer;
-use crate::providers::{ModelPlanner, PlanRequest};
+use crate::providers::{jev, ModelPlanner, PlanRequest};
 use crate::quick::{app_file_name, follow_up, quick_plan};
 use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
-use crate::shortcuts::{discard_button, discards, object_on_screen, presses_discard, question_on_screen, shortcut, Proof};
+use crate::shortcuts::{discard_button, discards, is_same_document, object_on_screen, presses_discard, question_on_screen, shortcut, Proof};
 use crate::truth::{asks_about_the_past, before_acting, checked_answer, claims_an_act, closing, is_about_the_window, is_question};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +32,10 @@ fn name_on_screen(context: &ScreenContext) -> String {
 /// More than this in one answer is the model guessing about screens it has not seen.
 const MAX_ACTIONS_PER_ANSWER: usize = 5;
 const MAX_FAILURES: u32 = 2;
+/// Jev never goes further than this without the main AI looking at where the task is.
+const MOST_PICKS: u32 = 3;
+/// Asking it again in a task where it was not sure only adds waiting.
+const MOST_DOUBTS: u32 = 2;
 const MAX_ELEMENTS: usize = 60;
 /// The longest wait for a page to load.
 const PAGE_LIMIT: Duration = Duration::from_secs(8);
@@ -49,6 +53,8 @@ const THIN_PAGE: usize = 200;
 /// A page that is still loading but already says this much, and stopped changing, can be read.
 const FULL_PAGE: usize = 1500;
 const STILL_LOOKS: u32 = 5;
+/// How long a page that already has a lot of text may go on changing before it is read anyway.
+const FULL_PAGE_LIMIT: Duration = Duration::from_millis(1200);
 
 const NOT_DONE: &str = "Ainda não fiz isso: nada foi aberto nem mudado no seu Mac. Quer que eu tente de novo?";
 const NOT_SEEN: &str = "Pedi a página ao navegador, mas ela ainda não apareceu na tela.";
@@ -381,6 +387,7 @@ impl AgentRuntime {
         let pause = Duration::from_millis(if opens_page { 120 } else { 80 });
         let mut last = None;
         let mut same = 0;
+        let mut full_since: Option<Instant> = None;
         while start.elapsed() < limit && !self.kill_switch.is_tripped() && !self.steering.is_waiting() {
             tokio::time::sleep(pause).await;
             let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return };
@@ -405,6 +412,12 @@ impl AgentRuntime {
             if busy && read.is_some_and(|(_, length)| length < FULL_PAGE) {
                 last = None;
                 continue;
+            }
+            // A results page goes on writing for many seconds, with its answer already at the top.
+            if opens_page && read.is_some_and(|(_, length)| length >= FULL_PAGE)
+                && full_since.get_or_insert_with(Instant::now).elapsed() >= FULL_PAGE_LIMIT
+            {
+                return;
             }
             let shape = (now.active_app, now.window_title, now.elements.len(), read);
             if last.as_ref() == Some(&shape) {
@@ -483,13 +496,18 @@ impl AgentRuntime {
     async fn close_unsaved(
         &self,
         config: &AppConfig,
+        named: Option<&str>,
         provider: &str,
         step: &mut u32,
         history: &mut Vec<String>,
         failures: &mut u32,
         emit: &mut (impl FnMut(SessionEvent) + Send),
     ) -> Step {
-        let Some(open) = self.wait_until(config, |now| is_app(now, "textedit") && object_on_screen(now).is_some()).await else { return Step::Unseen };
+        // Another document in front is never closed in its place.
+        let is_it = |now: &ScreenContext| {
+            object_on_screen(now).is_some_and(|front| named.is_none_or(|name| is_same_document(name, &front)))
+        };
+        let Some(open) = self.wait_until(config, |now| is_app(now, "textedit") && is_it(now)).await else { return Step::Unseen };
         let Some(document) = object_on_screen(&open.context) else { return Step::Unseen };
         let say = format!("Vou fechar “{document}” sem salvar.");
         let timing = |seen: &Seen| StepTiming { look_ms: seen.look_ms, ..Default::default() };
@@ -578,6 +596,8 @@ impl AgentRuntime {
         let mut asked_format_again = false;
         let mut doubted = false;
         let mut acts: Vec<AgentAction> = Vec::new();
+        // Jev picks a button between two answers of the main AI, which plans first and has the last word.
+        let (mut picked_in_a_row, mut unsure_picks, mut redirected) = (0, 0, false);
         let mut tried = false;
         // "E em Guarulhos na segunda?" after a forecast is a whole question.
         let whole = follow_up(&goal, &self.conversation);
@@ -602,6 +622,7 @@ impl AgentRuntime {
                 history.push(format!("THE PERSON NOW SAYS, and this comes first: {text}"));
                 plain_request = None;
                 proof = None;
+                redirected = true;
             }
             if !self.platform.can_see_screen() {
                 let reason = "Ainda não consigo ver a tela. Libere a Gravação de Tela para o OpenDive no macOS e reabra o app.";
@@ -656,13 +677,25 @@ impl AgentRuntime {
                 (plan, "Sem IA".to_string())
             } else {
                 let (say_tx, mut say_rx) = tokio::sync::mpsc::unbounded_channel();
+                let needs_main_model = failures > 0 || asked_format_again || doubted || insisted || turn > 6;
+                let may_pick = config.jev.enabled
+                    && does
+                    && !asks
+                    && !redirected
+                    && !needs_main_model
+                    && !wants_picture
+                    && !acts.is_empty()
+                    && seen.warnings.is_empty()
+                    && picked_in_a_row < MOST_PICKS
+                    && unsure_picks < MOST_DOUBTS;
                 let request = PlanRequest {
                     goal: &goal,
                     step: turn,
                     history: &history,
                     conversation: &self.conversation,
                     context: &seen.context,
-                    needs_main_model: failures > 0 || asked_format_again || doubted || insisted || turn > 6,
+                    needs_main_model,
+                    choosing: may_pick.then(|| acts.iter().map(jev::told).collect()),
                 };
                 let mut shown = false;
                 let answer = {
@@ -686,6 +719,11 @@ impl AgentRuntime {
                         }
                     }
                 };
+                if let Some(Ok((_, by))) = &answer {
+                    let picked = by == jev::NAME;
+                    unsure_picks += u32::from(may_pick && !picked);
+                    picked_in_a_row = if picked { picked_in_a_row + 1 } else { 0 };
+                }
                 match answer {
                     None => continue,
                     Some(Ok(answer)) => answer,
@@ -840,8 +878,8 @@ impl AgentRuntime {
             // Done without the AI: the screen has to show it. Otherwise the AI takes over from here.
             if let Some((_, proof)) = proof_wanted {
                 let ended = match &proof {
-                    Proof::CloseUnsaved => {
-                        match self.close_unsaved(&config, &used_provider, &mut step, &mut history, &mut failures, &mut emit).await {
+                    Proof::CloseUnsaved { named } => {
+                        match self.close_unsaved(&config, named.as_deref(), &used_provider, &mut step, &mut history, &mut failures, &mut emit).await {
                             Step::End(result) => return result,
                             _ => None,
                         }
@@ -1702,6 +1740,28 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
     }
 
+    /// A results page that goes on writing: its answer was at the top from the start.
+    #[tokio::test]
+    async fn a_page_that_keeps_growing_does_not_hold_the_answer() {
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_active_window("Safari", "tempo - Pesquisa Google");
+        let forecast = "Guarulhos seg. 29° tempestades ".repeat(60);
+        let growing = (0..400).map(|i| page(&format!("{forecast}{}", "mais ".repeat(i)), false));
+        sim.set_pages([page("antes", false), page("antes", false)].into_iter().chain(growing));
+        let open = AgentAction::OpenUrl { url: "https://tempo.exemplo/guarulhos".into(), app_name: Some("Safari".into()) };
+        let start = Instant::now();
+        let (seen, _) = read_with(
+            sim,
+            vec![
+                ModelPlan { say: "Vou ver".into(), actions: vec![open], ..Default::default() },
+                ModelPlan { say: "29°".into(), done: true, ..Default::default() },
+            ],
+        )
+        .await;
+        assert!(seen[1].starts_with(&forecast));
+        assert!(start.elapsed() < Duration::from_millis(2500), "{:?}", start.elapsed());
+    }
+
     #[tokio::test]
     async fn looks_at_the_picture_before_giving_up() {
         let sim = Arc::new(SimulatedMacController::new());
@@ -1978,7 +2038,12 @@ mod tests {
         assert!(end.unwrap().starts_with("Escrevi num documento novo"));
         assert_eq!(saw.len(), 0);
 
-        let (end, saw, events) = run_plans(sim.clone(), "Feche esse documento no Editor de Texto sem salvar", vec![]).await;
+        // Another document is in front: nothing is closed, and the AI looks.
+        let give_up = ModelPlan { say: "Não achei esse documento.".into(), done: true, unsure: true, ..Default::default() };
+        let (_, saw, events) = run_plans(sim.clone(), "Feche o documento contrato do Editor de Texto sem salvar", vec![give_up.clone(), give_up]).await;
+        assert!(!saw.is_empty() && !events.iter().any(|e| matches!(e, SessionEvent::ApprovalNeeded { .. })));
+
+        let (end, saw, events) = run_plans(sim.clone(), "Feche o documento Sem Título do Editor de Texto sem salvar", vec![]).await;
         assert_eq!((end.unwrap().as_str(), saw.len()), ("Fechei “Sem Título” sem salvar.", 0));
         let asked: Vec<_> = events.iter().filter_map(|e| match e {
             SessionEvent::ApprovalNeeded { request } => Some(request),

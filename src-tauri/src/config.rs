@@ -41,6 +41,9 @@ impl ConfigStore {
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false);
         }
+        config.jev.has_api_key = self.get_api_key(crate::providers::jev::KEY).is_some();
+        // Without a key it cannot be on, also after the key is removed.
+        config.jev.enabled &= config.jev.has_api_key;
         config
     }
 

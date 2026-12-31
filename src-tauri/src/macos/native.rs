@@ -634,7 +634,7 @@ mod tests {
         use crate::providers::MultiLlmRouter;
         use crate::safety::{AuditLogger, KillSwitch};
         let dir = tempfile::tempdir().unwrap();
-        let router = MultiLlmRouter::new(ConfigStore::new(dir.path().to_path_buf()), Default::default());
+        let router = MultiLlmRouter::new(ConfigStore::new(dir.path().to_path_buf()), Default::default(), std::sync::Arc::new(crate::providers::jev::Jev::new(Default::default())));
         let runtime = AgentRuntime::new(
             std::sync::Arc::new(MacOsController::new()),
             std::sync::Arc::new(router),

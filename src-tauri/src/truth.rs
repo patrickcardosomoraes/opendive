@@ -122,11 +122,18 @@ fn numbers(text: &str) -> Vec<&str> {
     pattern!(r"\d+(?:[.,:/]\d+)*").find_iter(text).map(|m| m.as_str()).collect()
 }
 
+/// The title of the page alone. With more than one profile, Chrome ends its window with the name of
+/// the person or of the company: "... - Google Chrome: Loja (loja.com.br)".
+pub fn without_browser(title: &str) -> String {
+    pattern!(r"(?i)\s+[-–—]\s+(?:google chrome|safari|firefox|mozilla firefox|(?:microsoft )?edge|brave|arc)(?:\s*[:–—-]\s.*)?$")
+        .replace(title.trim(), "")
+        .to_string()
+}
+
 /// The site of a page, from its title. "previsão do tempo Santos domingo 3 de… - Pesquisa Google"
 /// is what was asked, and not where the answer came from.
 fn site_name(title: &str) -> String {
-    let browser = pattern!(r"(?i)\s+[-–—]\s+(?:google chrome|safari|firefox|mozilla firefox|microsoft edge|brave|arc)$");
-    let title = browser.replace(title, "");
+    let title = without_browser(title);
     if pattern!(r"(?i)(?:pesquisa google|google search|^google)$").is_match(title.trim()) {
         return "Google".to_string();
     }
@@ -260,6 +267,10 @@ mod tests {
         assert_eq!(shown.source, "Google");
         // Real case, Dec 31: the source of the forecast was the start of the search itself.
         assert_eq!(site_name("previsão do tempo Santos domingo 3 de janeiro - Pesquisa Google - Google Chrome"), "Google");
+        // Real case, Dec 31: the profile of Chrome was told as if it were the site.
+        for profile in [" - Google Chrome: Guaru (guarucasa.com.br)", " - Google Chrome – Trabalho", " - Google Chrome - Ana"] {
+            assert_eq!(site_name(&format!("previsão do tempo Guarulhos domingo - Pesquisa Google{profile}")), "Google");
+        }
         assert_eq!(site_name("Previsão de 15 dias para Santos | Climatempo"), "Climatempo");
         assert_eq!(site_name("Santos (SP) - Wikipédia - Google Chrome"), "Wikipédia");
         assert!(checked_answer(answer("R$ 5,43", "", ""), &weather()).is_some());

@@ -2,6 +2,16 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.6.2
+
+Veio do teste da 1.6.1 no Mac, em 31/12/2026.
+
+- "Feche o documento Sem Título do Editor de Texto sem salvar" roda sem a IA. Antes, dizer o nome do documento mandava o pedido para ela. Só fecha se o documento da frente tiver esse nome.
+- Uma página com bastante texto é lida cerca de 1,2 segundo depois de abrir, mesmo que ainda esteja mudando. Antes, a espera podia chegar a 8 segundos.
+- A fonte não confunde mais o nome do perfil do Chrome com o do site.
+- O Jev pode escolher o próximo botão, com a chave de quem usa. Vem desligado, em **Ajustes**, **IA**. O que ele recebe e quando ele decide está em [ferramentas.md](ferramentas.md).
+- O instalador de teste de um PR só sai quando o PR tem a etiqueta `instalador`.
+
 ## Pronto na 1.6.1
 
 Veio do teste da 1.6.0 no Mac, em 31/12/2026.
@@ -232,7 +242,7 @@ Existe um atalho que não vamos usar: assinar sem certificado e dizer ao macOS p
 
 - Gemini pela conta pessoal: o Google trocou o Gemini CLI pelo Antigravity CLI, que ainda não documenta como receber imagem nem como desligar as ferramentas dele.
 - ChatGPT na mesma velocidade do Claude: usar o `codex app-server`, que também fica aberto entre os passos. Hoje o Codex ainda abre de novo a cada resposta.
-- Testar um modelo só para escolher o próximo botão, como o Jev. O levantamento está em [ferramentas.md](ferramentas.md).
+- Medir o Jev em português e no Mac: quantas vezes ele decide, quantas acerta e quanto tempo economiza.
 - Falar sem apertar botão e ouvir a resposta.
 - Conferir a barra com dois monitores de verdade. Hoje isso só foi testado por simulação.
 - Modo local: escolher uma IA que roda no próprio Mac e mostrar na barra que nada sai dele.

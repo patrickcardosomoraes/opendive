@@ -4,6 +4,7 @@ pub mod api_openai;
 pub mod claude_session;
 pub mod catalog;
 pub mod cli_bridges;
+pub mod jev;
 pub mod programs;
 pub mod prompt;
 
@@ -89,6 +90,8 @@ pub struct PlanRequest<'a> {
     pub context: &'a ScreenContext,
     /// The fast model already failed in this task.
     pub needs_main_model: bool,
+    /// What was done so far, when this step may be just the choice of the next button.
+    pub choosing: Option<Vec<String>>,
 }
 
 #[async_trait]
@@ -108,6 +111,7 @@ pub struct MultiLlmRouter {
     config_store: ConfigStore,
     claude: ClaudePool,
     sessions: Mutex<HashMap<String, ClaudeSession>>,
+    jev: std::sync::Arc<jev::Jev>,
 }
 
 fn pick_model<'a>(config: &AppConfig, profile: &'a ProviderProfile, needs_main_model: bool) -> &'a str {
@@ -143,12 +147,13 @@ pub async fn prepare(pool: &ClaudePool, config: &AppConfig) {
 }
 
 impl MultiLlmRouter {
-    pub fn new(config_store: ConfigStore, claude: ClaudePool) -> Self {
+    pub fn new(config_store: ConfigStore, claude: ClaudePool, jev: std::sync::Arc<jev::Jev>) -> Self {
         Self {
             client: Client::new(),
             config_store,
             claude,
             sessions: Mutex::new(HashMap::new()),
+            jev,
         }
     }
 
@@ -312,6 +317,14 @@ impl ModelPlanner for MultiLlmRouter {
         let find = |id: &str| config.providers.iter().find(|p| p.id == id);
         let primary = find(&config.active_provider_id)
             .ok_or_else(|| "Escolha uma IA em Ajustes, IA.".to_string())?;
+
+        if let Some(done) = request.choosing.as_ref().filter(|_| config.jev.enabled) {
+            if let Some(key) = self.config_store.get_api_key(jev::KEY) {
+                if let Some(plan) = self.jev.choose(&key, request.goal, done, request.context).await {
+                    return Ok((plan, jev::NAME.to_string()));
+                }
+            }
+        }
 
         let first_error = match self.invoke_profile(config, primary, &request, &on_say).await {
             Ok(plan) => return Ok((plan, primary.name.clone())),

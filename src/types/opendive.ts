@@ -70,6 +70,13 @@ export interface AppConfig {
   voiceLanguage: string;
   providers: ProviderProfile[];
   safety: SafetyPolicy;
+  jev: JevSettings;
+}
+
+/** O ajudante que só escolhe o próximo botão. Desligado até a pessoa ligar. */
+export interface JevSettings {
+  enabled: boolean;
+  hasApiKey: boolean;
 }
 
 export interface PermissionStatus {
