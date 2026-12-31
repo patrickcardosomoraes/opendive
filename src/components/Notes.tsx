@@ -53,6 +53,8 @@ function Step({ step }: { step: StepItem }) {
 
 /** Um número ou um nome curto merece ser lido de longe. */
 const titleSize = (title: string) => (title.length <= 17 ? 'big' : title.length <= 28 ? 'mid' : 'text');
+/** Uma conta é uma resposta, mesmo quando vem só como frase. */
+const isSum = (title: string) => /^[\d.,\s×÷+−=-]+$/.test(title);
 
 interface OpenNoteProps {
   exchange: Exchange;
@@ -78,7 +80,7 @@ function OpenNote({ exchange: e, onClose, onFold, onFix, onRetry }: OpenNoteProp
       {!e.live && <CloseNote label={label} onClose={onClose} />}
       {e.from && <p className="note-from">Pedido do {e.from}</p>}
       {title && (
-        <h2 className="note-title" data-size={e.answer ? titleSize(title) : 'text'} data-text>
+        <h2 className="note-title" data-size={e.answer || isSum(title) ? titleSize(title) : 'text'} data-text>
           {title}
         </h2>
       )}

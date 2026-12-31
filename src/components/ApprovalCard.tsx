@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { approvalText } from '../lib/session';
+import { appName, approvalText } from '../lib/session';
 import type { ApprovalRequest } from '../types/opendive';
 import { IconAlert } from './Icons';
 import { Note } from './Notes';
@@ -21,7 +21,7 @@ export function ApprovalCard({ request, requestedBy, onDecision }: ApprovalCardP
   const [open, setOpen] = useState(!canFold);
   // Um comando com muitas linhas em branco esconderia o fim fora da área visível.
   const isLong = text.exact ? text.exact.length > 320 || text.exact.split('\n').length > 5 : false;
-  const context = [requestedBy && `Pedido do ${requestedBy}`, request.app && `No ${request.app}`]
+  const context = [requestedBy && `Pedido do ${requestedBy}`, request.app && `No ${appName(request.app)}`]
     .filter(Boolean)
     .join(' · ');
 

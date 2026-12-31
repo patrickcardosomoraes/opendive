@@ -310,7 +310,7 @@ const APP_NAMES: Record<string, string> = {
   weather: 'Tempo',
 };
 
-function appName(name: string): string {
+export function appName(name: string): string {
   return APP_NAMES[name.toLowerCase()] ?? name;
 }
 

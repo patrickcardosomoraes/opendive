@@ -11,7 +11,7 @@ mao() { "$OUT/mao" "$@"; }
 foto() { screencapture -x "$OUT/$1.png"; }
 aparencia() { osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1"; sleep 1.5; }
 certo() { echo "  certo: $1"; }
-errado() { echo "  ERRADO: $1"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | sed 's/^/      /'; }
+errado() { echo "  ERRADO: $1 (na frente: $(lsappinfo info -only name "$(lsappinfo front)"))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | sed 's/^/      /'; }
 # acha TEXTO: x y largura altura do primeiro elemento do OpenDive que tem esse texto
 acha() { mao texts "$PID" | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
 tem() { if [ -n "$(acha "$1")" ]; then certo "${2:-aparece} \"$1\""; else errado "não aparece \"$1\""; fi; }
@@ -22,7 +22,13 @@ abre() {
   open -a Safari "file://$HERE/pagina.html#$1"; sleep 4
   "$APP" > "$OUT/app-$2.log" 2>&1 & PID=$!
   sleep 5
-  read -r BX BY BW BH <<< "$(acha "Pergunte ou peça")"
+  # A primeira leitura só acorda a página: os textos chegam um pouco depois.
+  BX=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    read -r BX BY BW BH <<< "$(acha "Pergunte ou peça")"
+    [ -n "${BX:-}" ] && break
+    sleep 1
+  done
   echo "Campo da barra em ${BX:-?} ${BY:-?}, ${BW:-?} x ${BH:-?}"
   # Um ponto do meio da barra parada.
   X=$((${BX:-0} + 30)); Y=$((${BY:-0} + 11))
@@ -31,7 +37,8 @@ fecha() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; sleep 1; }
 # vidro FOTO TEXTO APARENCIA: a cor do vazio logo à direita do texto
 vidro() {
   read -r x y w h <<< "$(acha "$2")"
-  [ -n "${x:-}" ] && echo "  vidro em $1: $(mao stats "$OUT/$1.png" $((x + w + 4)) $((y + 2)) 22 $((h > 14 ? h - 6 : 8)) "$3")"
+  [ -z "${x:-}" ] && { errado "não aparece \"$2\", então não dá para medir o vidro"; return; }
+  echo "  vidro em $1: $(mao stats "$OUT/$1.png" $((x + w + 4)) $((y + 2)) 22 $((h > 14 ? h - 6 : 8)) "$3")"
 }
 SOMA="128 × 47 = 6.016"
 
