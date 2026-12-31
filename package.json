@@ -1,7 +1,7 @@
 {
   "name": "opendive",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "OpenDive — Open-source, multi-LLM macOS computer-use & visual guide agent built with Tauri v2",
   "type": "module",
   "scripts": {

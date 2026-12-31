@@ -39,6 +39,15 @@ impl ConfigStore {
                 .get_api_key(&provider.id)
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false);
+            // The default of older versions, never changed by the person.
+            const OLD_DEFAULT: &str = "gemini-2.5-flash";
+            if provider.id == "gemini-api"
+                && provider.model == OLD_DEFAULT
+                && provider.fast_model.as_deref() == Some(OLD_DEFAULT)
+            {
+                provider.model = "gemini-3.5-flash-lite".to_string();
+                provider.fast_model = Some("gemini-3.5-flash-lite".to_string());
+            }
         }
         config
     }

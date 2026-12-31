@@ -10,7 +10,7 @@ use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::geometry::{CGPoint, CGSize};
-use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -163,6 +163,41 @@ fn target_pid(windows: &[OnScreen]) -> Option<i32> {
         .map(|app| app.processIdentifier())
         .filter(|pid| *pid > 0 && *pid != own_pid);
     front.or_else(|| windows.first().map(|w| w.pid))
+}
+
+/// Typing goes to whoever has the focus. When that is the bar, hands the focus to the app behind it.
+pub async fn hand_over_focus() -> Result<(), String> {
+    let own_pid = std::process::id() as i32;
+    let bar_has_focus = || {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .is_some_and(|app| app.processIdentifier() == own_pid)
+    };
+    if !bar_has_focus() {
+        return Ok(());
+    }
+    let none = || "Não achei o app onde escrever. Clique nele e peça de novo.".to_string();
+    let pid = windows_on_screen().first().map(|w| w.pid).ok_or_else(none)?;
+    let bundle_id = {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid).ok_or_else(none)?;
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        app.bundleIdentifier().map(|b| b.to_string())
+    };
+    for attempt in 0..30 {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        if !bar_has_focus() {
+            // The window inside the app takes the keyboard a moment later.
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            return Ok(());
+        }
+        // macOS may ignore the first request, but not this one, the same as a click on the Dock.
+        if attempt == 10 {
+            if let Some(id) = &bundle_id {
+                let _ = tokio::process::Command::new("/usr/bin/open").args(["-b", id]).status().await;
+            }
+        }
+    }
+    Err("Não consegui passar o teclado para o app. Clique nele e peça de novo.".to_string())
 }
 
 /// `Err` when the front app is unknown: without it there is no privacy check, so nothing is read.

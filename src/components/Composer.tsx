@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { setComposing } from '../lib/tauriBridge';
 import { createVoiceController } from '../lib/voice';
 import type { AgentMode } from '../types/opendive';
 import {
@@ -88,6 +89,11 @@ export function Composer(props: ComposerProps) {
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
+
+  const isWriting = working && text.trim().length > 0;
+  useEffect(() => {
+    if (working) void setComposing(isWriting);
+  }, [working, isWriting]);
 
   const stopVoice = () => {
     voiceRef.current.stop();

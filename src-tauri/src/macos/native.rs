@@ -225,6 +225,7 @@ impl PlatformController for MacOsController {
                 Ok(format!("Clique executado em ({x:.0}, {y:.0})"))
             }
             AgentAction::TypeText { text, press_enter } => {
+                super::ax::hand_over_focus().await?;
                 // Use clipboard + Cmd+V to preserve full Unicode / Portuguese accents reliably on macOS
                 let mut child = Command::new("/usr/bin/pbcopy")
                     .stdin(std::process::Stdio::piped())
@@ -246,6 +247,7 @@ impl PlatformController for MacOsController {
                 Ok(format!("Texto inserido ({} caracteres)", text.chars().count()))
             }
             AgentAction::PressHotkey { keys } => {
+                super::ax::hand_over_focus().await?;
                 perform_hotkey(keys)?;
                 Ok(format!("Atalho executado: {}", keys.join("+")))
             }
@@ -519,25 +521,38 @@ mod tests {
                 }
             }
         }
-        if let Ok(script) = std::env::var("OLD_INSPECT") {
-            for _ in 0..4 {
-                let start = Instant::now();
-                let out = Command::new("/usr/bin/osascript")
-                    .args(["-l", "JavaScript", &script, "45"])
-                    .output()
-                    .await
-                    .unwrap();
-                let read = start.elapsed().as_millis();
-                let start = Instant::now();
-                let file = std::env::temp_dir().join("opendive-old.jpg");
-                let _ = Command::new("/usr/sbin/screencapture").args(["-x", "-t", "jpg", "-C"]).arg(&file).status().await;
-                println!(
-                    "antes: leitura {read} ms, captura {} ms, imagem={} KB, {}",
-                    start.elapsed().as_millis(),
-                    fs::metadata(&file).map_or(0, |m| m.len() / 1024),
-                    String::from_utf8_lossy(&out.stdout).chars().take(160).collect::<String>()
-                );
-            }
+    }
+
+    /// The whole path of a plain request on a real Mac, from the message to the page on screen.
+    #[tokio::test]
+    #[ignore]
+    async fn measures_a_plain_search() {
+        use crate::agent::AgentRuntime;
+        use crate::config::ConfigStore;
+        use crate::models::{AppConfig, SessionEvent};
+        use crate::providers::MultiLlmRouter;
+        use crate::safety::{AuditLogger, KillSwitch};
+        let dir = tempfile::tempdir().unwrap();
+        let router = MultiLlmRouter::new(ConfigStore::new(dir.path().to_path_buf()), Default::default());
+        let runtime = AgentRuntime::new(
+            std::sync::Arc::new(MacOsController::new()),
+            std::sync::Arc::new(router),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Default::default(),
+        );
+        for _ in 0..3 {
+            let start = Instant::now();
+            let result = runtime
+                .run_goal(AppConfig::default(), "Abra o Safari e pesquise a previsão do tempo".into(), |ev| {
+                    if let SessionEvent::Executed { .. } = ev {
+                        println!("busca aberta em {} ms", start.elapsed().as_millis());
+                    }
+                })
+                .await;
+            println!("tarefa: {} ms, {result:?}", start.elapsed().as_millis());
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            println!("na frente: {:?}", MacOsController::new().capture_context(false, 5).await.map(|c| (c.active_app, c.window_title)));
         }
     }
 }

@@ -1,6 +1,6 @@
 # OpenDive
 
-Um agente para o seu Mac que cabe em uma barra. Você pede, ele mostra onde clicar ou faz por você, e para na sua frente antes de qualquer coisa sensível.
+Um agente para o seu Mac que cabe em uma barra. Você conversa, ele mostra onde clicar ou faz por você, aceita correção no meio e pergunta antes de qualquer coisa sensível.
 
 ![O OpenDive pedindo autorização antes de rodar um comando](docs/imagens/aprovacao.png)
 
@@ -37,7 +37,7 @@ npm install -g @google/gemini-cli && gemini                     # Google
 ## Proteções
 
 - **Apps que ele nunca olha:** gerenciadores de senha, bancos e janelas anônimas. A lista é sua e é conferida antes e depois de cada captura. Se um deles estiver visível atrás de outra janela, o OpenDive trabalha sem a imagem da tela.
-- **Você vê o que autoriza:** o pedido mostra o comando, o script ou o texto exato, não só o resumo da IA.
+- **Você vê o que autoriza:** o pedido mostra o comando, o script ou o texto exato, não só o resumo da IA. Só comandos que apenas leem ficam recolhidos em **Ver detalhes**.
 - **Texto suspeito na tela:** se uma página tentar dar ordens à IA, toda ação passa a pedir autorização, em qualquer modo.
 - **Registro só no Mac:** o histórico guarda o que foi feito. Nenhuma imagem ou áudio é guardado.
 

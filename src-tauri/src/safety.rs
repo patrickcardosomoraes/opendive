@@ -358,7 +358,10 @@ fn evaluate_address(raw: &str) -> SafetyVerdict {
     if is_search && url.as_str().len() <= 400 {
         return SafetyVerdict::Allow;
     }
-    if url.query().is_some() || url.fragment().is_some() || url.path().len() > 80 {
+    // Something read on screen could travel inside the address, so only short and readable ones pass.
+    let long_number = url.path().split(|c: char| !c.is_ascii_digit()).any(|digits| digits.len() > 5);
+    let hides_data = url.path().len() > 60 || url.path().contains('%') || host.len() > 45 || long_number;
+    if url.query().is_some() || url.fragment().is_some() || hides_data {
         return ask("O endereço leva informações junto.");
     }
     SafetyVerdict::Allow
@@ -860,6 +863,9 @@ mod tests {
             "https://google.com.evil.io/search?q=x",
             "https://xn--80ak6aa92e.com",
             &format!("https://exemplo.com/{}", "a".repeat(90)),
+            "https://exemplo.com/p/4012888888881881",
+            "https://exemplo.com/senha%20da%20casa",
+            "https://um-texto-lido-na-tela-que-viajaria-escondido.exemplo.com",
         ] {
             assert!(asks(open(url)), "{url}");
         }

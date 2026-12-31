@@ -9,6 +9,7 @@ use crate::safety::{
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Mutex, Notify};
@@ -25,17 +26,42 @@ const MAX_ELEMENTS: usize = 60;
 #[derive(Clone, Default)]
 pub struct Steering {
     waiting: Arc<std::sync::Mutex<Vec<String>>>,
+    composing: Arc<AtomicBool>,
     notify: Arc<Notify>,
 }
 
+/// Someone who stopped writing in the middle of a sentence is not coming back to it soon.
+const COMPOSING_LIMIT: Duration = Duration::from_secs(20);
+
 impl Steering {
+    pub fn set_composing(&self, on: bool) {
+        self.composing.store(on, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Waits until the person sends or gives up what they are writing.
+    async fn finished_writing(&self) {
+        let quiet = async {
+            loop {
+                let notified = self.notify.notified();
+                if !self.composing.load(Ordering::SeqCst) || self.is_waiting() {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        let _ = tokio::time::timeout(COMPOSING_LIMIT, quiet).await;
+    }
+
     pub fn say(&self, text: String) {
         self.waiting.lock().unwrap().push(text);
+        self.composing.store(false, Ordering::SeqCst);
         self.notify.notify_waiters();
     }
 
     pub fn clear(&self) {
         self.waiting.lock().unwrap().clear();
+        self.composing.store(false, Ordering::SeqCst);
     }
 
     pub fn take(&self) -> Vec<String> {
@@ -102,6 +128,19 @@ enum Step {
     /// The person wrote something: the rest of the answer no longer counts.
     Replan,
     End(Result<String, String>),
+}
+
+/// After this long, the person may be in another app already.
+const LONG_THOUGHT_MS: u64 = 300;
+
+fn touches_front_app(action: &AgentAction) -> bool {
+    matches!(
+        action,
+        AgentAction::Click { .. }
+            | AgentAction::TypeText { .. }
+            | AgentAction::PressHotkey { .. }
+            | AgentAction::Scroll { .. }
+    )
 }
 
 fn elapsed_ms(since: Instant) -> u64 {
@@ -339,7 +378,8 @@ impl AgentRuntime {
                 }
                 // The screen changed with the previous action. Look again before touching it:
                 // a protected app may be in front now, or another button under the same point.
-                if i > 0 {
+                let took_long = i == 0 && think_ms > LONG_THOUGHT_MS;
+                if i > 0 || took_long {
                     if self.steering.is_waiting() {
                         interrupted = true;
                         break;
@@ -347,6 +387,7 @@ impl AgentRuntime {
                     if let Some(previous) = last_action {
                         self.settle(&config, previous, &seen.context).await;
                     }
+                    let app_before = seen.context.active_app.clone();
                     seen = match self.look(&config, false).await {
                         Ok(Look::Seen(seen)) => seen,
                         Ok(Look::Blocked { app, reason }) => {
@@ -354,7 +395,18 @@ impl AgentRuntime {
                         }
                         Err(err) => return Err(fail(&mut emit, err)),
                     };
-                    think_ms = 0;
+                    if i > 0 {
+                        think_ms = 0;
+                    } else if seen.context.active_app != app_before && touches_front_app(action) {
+                        // The person went to another app meanwhile: this was planned for the first one.
+                        history.push(format!(
+                            "Not done, the person changed from {app_before} to {} in the meantime: {}",
+                            seen.context.active_app,
+                            describe_action(action)
+                        ));
+                        interrupted = true;
+                        break;
+                    }
                 }
                 step += 1;
                 let timing = StepTiming { look_ms: seen.look_ms, think_ms, act_ms: 0 };
@@ -505,6 +557,16 @@ impl AgentRuntime {
             _ => {}
         }
 
+        if touches_front_app(action) {
+            tokio::select! {
+                _ = self.kill_switch.cancelled() => {}
+                _ = self.steering.finished_writing() => {}
+            }
+            if self.steering.is_waiting() {
+                history.push(format!("Not done, the person wrote something new first: {summary}"));
+                return Step::Replan;
+            }
+        }
         if self.kill_switch.is_tripped() {
             return Step::End(Ok(stopped(emit, "Parei antes de agir.")));
         }
@@ -547,7 +609,7 @@ mod tests {
     use crate::macos::sim::SimulatedMacController;
     use crate::models::{AnnotationShape, ModelPlan, OverlayAnnotation};
     use async_trait::async_trait;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     struct ScriptedPlanner {
         plans: Vec<ModelPlan>,
@@ -953,5 +1015,78 @@ mod tests {
         });
         tokio::time::timeout(Duration::from_secs(2), run).await.unwrap().unwrap();
         assert!(sim.executed_actions().is_empty());
+    }
+
+    /// Takes a while to answer, and meanwhile the person opens another app.
+    struct PersonSwitchesApp {
+        sim: Arc<SimulatedMacController>,
+        calls: AtomicUsize,
+        saw: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ModelPlanner for PersonSwitchesApp {
+        async fn plan_next_action(
+            &self,
+            _config: &AppConfig,
+            request: PlanRequest<'_>,
+            _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> Result<(ModelPlan, String), String> {
+            self.saw.lock().unwrap().extend(request.history.iter().cloned());
+            if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Ok((ModelPlan { say: "Fim".into(), actions: vec![], done: true }, "Mock".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(LONG_THOUGHT_MS + 60)).await;
+            self.sim.set_active_window("WhatsApp", "Conversas");
+            let typing = AgentAction::TypeText { text: "nota".into(), press_enter: false };
+            Ok((ModelPlan { say: "Escrevendo".into(), actions: vec![typing], done: true }, "Mock".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_type_into_an_app_opened_while_it_was_thinking() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let planner = Arc::new(PersonSwitchesApp {
+            sim: sim.clone(),
+            calls: AtomicUsize::new(0),
+            saw: Default::default(),
+        });
+        let runtime = AgentRuntime::new(
+            sim.clone(),
+            planner.clone(),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        runtime.run_goal(quick_config(), "Escreva uma nota".into(), |_| {}).await.unwrap();
+        assert!(sim.executed_actions().is_empty());
+        assert!(planner.saw.lock().unwrap().iter().any(|h| h.contains("WhatsApp")));
+    }
+
+    #[tokio::test]
+    async fn waits_while_the_person_is_writing_a_correction() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let planner = planner(vec![AgentAction::TypeText { text: "João".into(), press_enter: false }]);
+        let steering = Steering::default();
+        let runtime = AgentRuntime::new(
+            sim.clone(),
+            planner.clone(),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        )
+        .in_conversation(vec![], steering.clone());
+        steering.set_composing(true);
+        let task = tokio::spawn(async move {
+            runtime.run_goal(quick_config(), "Escreva João".into(), |_| {}).await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(sim.executed_actions().is_empty());
+        steering.say("Troque por Maria".into());
+        task.await.unwrap().unwrap();
+        assert!(sim.executed_actions().is_empty());
+        assert!(planner.saw.lock().unwrap()[1].iter().any(|h| h.contains("Troque por Maria")));
     }
 }

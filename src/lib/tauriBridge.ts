@@ -67,8 +67,8 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
       name: 'Google Gemini API (BYOK)',
       kind: 'gemini_api',
       authMethod: 'api_key',
-      model: 'gemini-2.5-flash',
-      fastModel: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
+      fastModel: 'gemini-3.5-flash-lite',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
       enabled: true,
       supportsVision: true,
@@ -355,6 +355,11 @@ export async function clearOverlay(): Promise<void> {
 export async function steerAgent(text: string): Promise<boolean> {
   if (isTauriRuntime()) return invoke<boolean>('steer_agent', { text });
   return false;
+}
+
+/** Há algo pela metade no campo: o motor espera antes de clicar ou digitar em outro app. */
+export async function setComposing(on: boolean): Promise<void> {
+  if (isTauriRuntime()) await invoke('set_composing', { on });
 }
 
 export async function newConversation(): Promise<void> {

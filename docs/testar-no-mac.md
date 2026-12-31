@@ -50,17 +50,18 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 
 | # | Faça | Deve acontecer |
 | --- | --- | --- |
-| 1 | Aperte ⌘⇧Espaço em qualquer app | A barra aparece embaixo, no centro |
-| 2 | **Mostrar:** "onde eu mudo a fonte?" | Uma marca azul no lugar certo, sem nenhum clique |
-| 3 | **Fazer comigo:** "abra a Calculadora e some 27 com 15" | A Calculadora mostra 42 |
-| 4 | **Fazer comigo:** "escreva Olá, João! no Editor de Texto" | O texto sai com os acentos |
-| 5 | **Fazer comigo:** "veja no Terminal quanto espaço livre eu tenho" | Quadro amarelo com o comando. Clique em **Não, pare aqui**: nada roda |
-| 6 | Repita o 5 e clique em **Pode fazer** | Ele responde o espaço livre |
-| 7 | Peça algo demorado e aperte ⌘⇧Esc no meio, com outro app na frente | Para na hora |
-| 8 | Abra o app Senhas e peça "o que tem nesta tela?" | Ele diz que não olhou por privacidade |
-| 9 | Deixe o Senhas visível atrás de outra janela e peça algo | Ele avisa que trabalhou sem a imagem da tela |
-| 10 | Arraste a barra, abra os Ajustes e volte | A barra volta para onde você deixou |
-| 11 | Ajustes, IA, Gemini com chave: salve `teste-123` e depois remova | Aparece como salva e depois some |
+| 1 | Aperte ⌘⇧Espaço em qualquer app | A barra aparece |
+| 2 | **Fazer comigo:** "abra o Safari e pesquise a previsão do tempo" | A busca abre quase na hora, sem pedir autorização |
+| 3 | Na mesma conversa: "e a de amanhã em Guarulhos?" | Ele entende que você ainda fala do tempo |
+| 4 | **Mostrar:** "onde eu mudo a fonte?" | Uma marca azul no lugar certo, sem nenhum clique |
+| 5 | **Fazer comigo:** "abra a Calculadora e some 27 com 15" | A Calculadora mostra 42 |
+| 6 | "escreva Olá, João! no Editor de Texto". No meio, escreva "troque João por Maria" | Ele muda de rumo sem você parar a tarefa |
+| 7 | "veja no Terminal quanto espaço livre eu tenho" | Um cartão pequeno na conversa. **Ver detalhes** mostra o comando. Clique em **Agora não**: nada roda |
+| 8 | Repita o 7 e clique em **Rodar** | Ele responde o espaço livre |
+| 9 | Peça algo demorado e aperte ⌘⇧Esc no meio, com outro app na frente | Para na hora |
+| 10 | Abra o app Senhas e peça "o que tem nesta tela?" | Ele diz que não olhou por privacidade |
+| 11 | Arraste a barra pelo topo, pelo rodapé e pelo espaço vazio da conversa. Abra os Ajustes e volte | Ela acompanha o mouse e volta para onde você deixou |
+| 12 | Ajustes, **Histórico** | Cada passo mostra quantos segundos levou |
 
 ## 5. Se algo der errado
 

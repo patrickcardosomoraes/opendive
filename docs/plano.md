@@ -2,6 +2,15 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.2.0
+
+- Conversa contínua: ele diz o que está fazendo, aceita correção no meio e lembra o pedido anterior.
+- Motor mais rápido: o Claude fica aberto entre os passos, uma resposta pode trazer várias ações, e a tela é lida sem imagem quando os nomes dos botões bastam.
+- Pesquisas e páginas comuns abrem sem pedir autorização, por uma ação própria e validada.
+- Autorização em um cartão dentro da conversa, com alerta só quando pode não ter volta.
+- A barra se arrasta por qualquer área livre e lembra o lugar.
+- O histórico guarda quanto cada passo demorou.
+
 ## Pronto na 1.1.1
 
 - Barra pequena no lugar do painel de quatro abas, com três modos: Mostrar, Fazer comigo e Fazer sozinho.
@@ -108,6 +117,8 @@ Existe um atalho que não vamos usar: assinar sem certificado e dizer ao macOS p
 ## 4. Melhorias conhecidas
 
 - Atualizar os modelos padrão de cada IA, que são de 2025.
-- Levar a imagem da tela para as IAs por assinatura em tamanho menor, para responder mais rápido.
+- ChatGPT na mesma velocidade do Claude: usar o `codex app-server`, que também fica aberto entre os passos. Hoje o Codex ainda abre de novo a cada resposta.
+- Testar um modelo só para escolher o próximo botão, como o Jev. O levantamento está em [ferramentas.md](ferramentas.md).
+- Falar sem apertar botão e ouvir a resposta.
 - Parar também quando a pessoa mexe no mouse durante uma tarefa.
 - Atalho configurável na tela Geral.

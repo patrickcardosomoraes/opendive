@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod behind_bar;
 pub mod config;
 pub mod macos;
 pub mod models;
@@ -7,6 +8,7 @@ pub mod quick;
 pub mod safety;
 
 use agent::{AgentRuntime, ApprovalMap, Steering};
+use behind_bar::BehindBar;
 use config::ConfigStore;
 use macos::{create_platform_controller, PlatformController};
 use models::{
@@ -187,7 +189,19 @@ async fn start_agent_task(
     let conversation = state.conversation.clone();
     let steering = state.steering.clone();
     steering.clear();
-    let platform = state.platform.clone();
+    let window = app.get_webview_window("main");
+    let platform = Arc::new(BehindBar::new(
+        state.platform.clone(),
+        Arc::new(move |_on| {
+            // On Linux (simulator) this call crashes the event loop while the window is hidden.
+            #[cfg(not(target_os = "linux"))]
+            if let Some(window) = &window {
+                let _ = window.set_ignore_cursor_events(_on);
+            }
+            #[cfg(target_os = "linux")]
+            let _ = &window;
+        }),
+    ));
     let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone()));
     let audit = state.audit.clone();
     let kill_switch = state.kill_switch.clone();
@@ -258,6 +272,12 @@ async fn steer_agent(state: State<'_, AppState>, text: String) -> Result<bool, S
     }
     state.steering.say(text);
     Ok(true)
+}
+
+/// The person has something half written: no click or key may take the keyboard away from them.
+#[tauri::command]
+fn set_composing(state: State<'_, AppState>, on: bool) {
+    state.steering.set_composing(on);
 }
 
 #[tauri::command]
@@ -408,6 +428,7 @@ pub fn run() {
             check_permissions,
             reopen_app,
             steer_agent,
+            set_composing,
             new_conversation,
             prepare_ai,
             place_bar,
