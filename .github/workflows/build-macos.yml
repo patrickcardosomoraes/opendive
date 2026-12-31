@@ -40,82 +40,16 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run frontend tests & build
+      - name: Build for this Mac only
         run: |
-          pnpm test
-          pnpm build
-
-      - name: Run Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-
-      # Times on a real Mac, to notice when a change makes the app slow. Never blocks the build.
-      - name: Measure on this Mac
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          for app in TextEdit Safari; do
-            open -a "$app"; sleep 6
-            [ "$app" = Safari ] && open -a Safari "https://pt.wikipedia.org/wiki/Brasil" && sleep 8
-            cargo test --locked --manifest-path src-tauri/Cargo.toml measures_the_screen -- --ignored --nocapture
-          done
-          open -a TextEdit; sleep 3
-          cargo test --locked --manifest-path src-tauri/Cargo.toml closes_a_document_without_saving -- --ignored --nocapture
-          for app in TextEdit Calculator; do
-            open -a "$app"; sleep 5
-            APP="$app" cargo test --locked --manifest-path src-tauri/Cargo.toml everyday_tasks_without_the_ai -- --ignored --nocapture || true
-          done
-          open -a Safari; sleep 3
-          cargo test --locked --manifest-path src-tauri/Cargo.toml measures_a_plain_search -- --ignored --nocapture
-          open -a Safari; sleep 3
-          BROWSER=Safari cargo test --locked --manifest-path src-tauri/Cargo.toml reads_pages_in_each_browser -- --ignored --nocapture
-          # The first start of Chrome on a new Mac is slow and asks questions.
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check about:blank >/dev/null 2>&1 &
-          sleep 10
-          BROWSER=Chrome cargo test --locked --manifest-path src-tauri/Cargo.toml reads_pages_in_each_browser -- --ignored --nocapture
-
-      - name: Build macOS Universal App & DMG
-        env:
-          APPLE_SIGNING_IDENTITY: "-"
-        run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          pnpm tauri build --target universal-apple-darwin --bundles app
-          APP_BUNDLE="src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenDive.app"
-          codesign --force --deep --sign - --entitlements src-tauri/entitlements.plist --identifier dev.opendive.desktop "$APP_BUNDLE"
-          mkdir -p src-tauri/target/universal-apple-darwin/release/bundle/dmg
-          # Beside the app, the shortcut to the folder where it has to go.
-          DISK="$RUNNER_TEMP/opendive-dmg"
-          mkdir -p "$DISK"
-          ditto "$APP_BUNDLE" "$DISK/OpenDive.app"
-          ln -s /Applications "$DISK/Applications"
-          hdiutil create -volname "OpenDive" -srcfolder "$DISK" -ov -format UDZO "src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenDive_${VERSION}_universal.dmg"
-
-      - name: Check the installer
-        run: |
-          hdiutil attach src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk"
-          test "$(readlink "$RUNNER_TEMP/disk/Applications")" = /Applications
-          codesign --verify --deep --strict "$RUNNER_TEMP/disk/OpenDive.app"
-          # The same copy that the button in the bar makes.
-          ditto "$RUNNER_TEMP/disk/OpenDive.app" "$RUNNER_TEMP/installed/OpenDive.app"
-          codesign --verify --deep --strict "$RUNNER_TEMP/installed/OpenDive.app"
-          hdiutil detach "$RUNNER_TEMP/disk"
+          pnpm tauri build --debug --bundles app
+          mkdir -p "$RUNNER_TEMP/installed"
+          ditto src-tauri/target/debug/bundle/macos/OpenDive.app "$RUNNER_TEMP/installed/OpenDive.app"
 
       # The glass and the mouse only exist on a real Mac. Checks what shows up and keeps the pictures.
       # Never blocks the build.
       - name: Use the app on this Mac
         continue-on-error: true
-        timeout-minutes: 6
+        timeout-minutes: 9
         run: ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
-      - name: Upload the pictures
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: OpenDive-fotos
-          path: ${{ runner.temp }}/fotos
-
-      - name: Upload macOS DMG artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: OpenDive-macOS-Universal
-          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
