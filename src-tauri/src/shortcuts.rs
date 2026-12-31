@@ -256,9 +256,18 @@ pub fn is_same_document(said: &str, title: &str) -> bool {
             })
             .collect::<String>()
     };
-    let untitled = |t: &str| ["semtitulo", "untitled"].contains(&t);
+    // The number that the Mac gives to a new document: "Sem Título 2" is still what a person calls
+    // "Sem Título", and the card says the whole name. A number that was said has to be that one.
+    let untitled = |t: &str| {
+        let number = t.strip_prefix("semtitulo").or_else(|| t.strip_prefix("untitled"))?;
+        number.chars().all(|c| c.is_ascii_digit()).then(|| number.to_string())
+    };
     let (said, title) = (plain(said), plain(title));
-    !said.is_empty() && (said == title || untitled(&said) && untitled(&title))
+    let same_new = match (untitled(&said), untitled(&title)) {
+        (Some(said), Some(title)) => said.is_empty() || said == title,
+        _ => false,
+    };
+    !said.is_empty() && (said == title || same_new)
 }
 
 pub fn discards(label: &str) -> bool {
@@ -381,7 +390,10 @@ mod tests {
         // Closed only while that is the document in front.
         assert_eq!(named("Feche o documento contrato no Editor de Texto sem salvar").as_deref(), Some("contrato"));
         assert!(is_same_document("sem titulo", "Sem Título") && is_same_document("Contrato", "contrato.txt"));
-        assert!(is_same_document("Sem Título", "Untitled"));
+        // Real case on a GitHub Mac: TextEdit numbers each new document.
+        assert!(is_same_document("Sem Título", "Untitled") && is_same_document("Sem Título", "Untitled 2"));
+        assert!(is_same_document("sem título 2", "Sem Título 2") && !is_same_document("sem título 2", "Sem Título 3"));
+        assert!(!is_same_document("sem título 2", "Sem Título") && !is_same_document("Sem Título", "Sem título de propriedade"));
         assert!(!is_same_document("contrato", "Sem Título") && !is_same_document("contrato", "contrato 2"));
     }
 

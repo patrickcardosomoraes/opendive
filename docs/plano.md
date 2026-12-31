@@ -33,7 +33,7 @@ Receitas e recibos ficam em `~/Library/Application Support/opendive/recipes`, em
 
 Veio do teste da 1.6.1 no Mac, em 31/12/2026.
 
-- "Feche o documento Sem Título do Editor de Texto sem salvar" roda sem a IA. Antes, dizer o nome do documento mandava o pedido para ela. Só fecha se o documento da frente tiver esse nome.
+- "Feche o documento Sem Título do Editor de Texto sem salvar" roda sem a IA. Antes, dizer o nome do documento mandava o pedido para ela. Só fecha se o documento da frente tiver esse nome. "Sem Título" também vale para "Sem Título 2", e o cartão mostra o nome inteiro.
 - Uma página com bastante texto é lida cerca de 1,2 segundo depois de abrir, mesmo que ainda esteja mudando. Antes, a espera podia chegar a 8 segundos.
 - A fonte não confunde mais o nome do perfil do Chrome com o do site.
 - O Jev pode escolher o próximo botão, com a chave de quem usa. Vem desligado, em **Ajustes**, **IA**. O que ele recebe e quando ele decide está em [ferramentas.md](ferramentas.md).
