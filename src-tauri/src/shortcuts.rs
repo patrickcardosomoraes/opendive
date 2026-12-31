@@ -183,7 +183,7 @@ fn close_unsaved(goal: &str, conversation: &[Turn]) -> Option<Shortcut> {
         .filter(|t| t.from_user)
         .take(6)
         .map(|t| t.text.trim().to_lowercase())
-        .find(|text| ["abr", "escrev", "feche"].iter().any(|verb| text.starts_with(verb)))
+        .find(|text| ["abr", "escrev"].iter().any(|verb| text.starts_with(verb)))
         .unwrap_or_default();
     if found.get(1).is_none() && !last_app.contains("editor de texto") && !last_app.contains("textedit") {
         return None;
@@ -331,6 +331,8 @@ mod tests {
         let mut talk = said("Abra o Editor de Texto e escreva: Oi");
         talk.extend(said("Qual a previsão do tempo para Campinas?"));
         assert!(shortcut("Feche o documento sem salvar", &talk).is_some());
+        talk.extend(said("Feche sem salvar"));
+        assert!(shortcut("Feche sem salvar", &talk).is_some(), "asked again after a no");
         talk.extend(said("Abra o Pages"));
         assert!(shortcut("Feche o documento sem salvar", &talk).is_none());
         assert!(shortcut("Feche sem salvar", &[]).is_none());

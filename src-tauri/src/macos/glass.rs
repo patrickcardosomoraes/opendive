@@ -39,7 +39,8 @@ pub unsafe fn lay(window: *mut c_void, panes: &[Pane]) -> bool {
     PANES.with_borrow_mut(|views| {
         while views.len() < panes.len() {
             let view = NSVisualEffectView::new(mtm);
-            view.setMaterial(NSVisualEffectMaterial::Popover);
+            // The one that lets the most of the background through. The page adds the rest that reading needs.
+            view.setMaterial(NSVisualEffectMaterial::HUDWindow);
             view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
             // The person is usually in another app, and the glass must not go flat because of that.
             view.setState(NSVisualEffectState::Active);

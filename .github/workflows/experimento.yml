@@ -3,25 +3,23 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: experimento-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   mac:
     runs-on: macos-latest
-    timeout-minutes: 8
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile && pnpm tauri build --debug --no-bundle
       - run: |
-          echo "nota" > /tmp/nota.txt
-          open -a TextEdit /tmp/nota.txt; sleep 4
-          swiftc scripts/experimento/chave.swift -o /tmp/chave && /tmp/chave
-      - run: |
-          defaults write com.apple.universalaccess reduceTransparency -bool false || true
-          defaults write com.apple.Accessibility EnhancedBackgroundContrastEnabled -bool false || true
-          sudo defaults write com.apple.universalaccess reduceTransparency -bool false || true
-          killall -9 universalaccessd Dock 2>/dev/null; sleep 3
-          swiftc -O scripts/fotos-no-mac/vidro.swift -o /tmp/vidro; swiftc -O scripts/fotos-no-mac/mao.swift -o /tmp/mao
-          for cor in preto branco cor; do
-            /tmp/vidro $cor > /tmp/v.txt & sleep 3; screencapture -x /tmp/$cor.png
-            grep macOS /tmp/v.txt
-            grep PONTO /tmp/v.txt | while read -r _ nome look x y; do echo "  $cor $nome $look: $(/tmp/mao stats /tmp/$cor.png "$x" "$y" 40 20 "$look")"; done
-            wait $!
-          done
+          mkdir -p "$RUNNER_TEMP/OpenDive.app/Contents/MacOS"
+          cp src-tauri/target/debug/opendive "$RUNNER_TEMP/OpenDive.app/Contents/MacOS/opendive"
+          ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/OpenDive.app" "$RUNNER_TEMP/fotos"

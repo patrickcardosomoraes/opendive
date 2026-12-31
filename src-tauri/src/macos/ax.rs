@@ -23,6 +23,7 @@ type AXUIElementRef = CFTypeRef;
 extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+    fn AXUIElementGetPid(el: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(el: AXUIElementRef, name: CFStringRef, out: *mut CFTypeRef) -> i32;
     fn AXUIElementCopyMultipleAttributeValues(
         el: AXUIElementRef,
@@ -308,7 +309,19 @@ fn button_at(window: Element, x: f64, y: f64) -> Option<Element> {
 
 const CANNOT_COMPLETE: i32 = -25204;
 
-/// The app that gets the keys pressed now.
+/// Whether what is typed now lands on OpenDive. A floating panel has the keyboard without its app
+/// being the one in front.
+pub fn keyboard_is_ours() -> bool {
+    let everything = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) });
+    unsafe { AXUIElementSetMessagingTimeout(everything.0.as_CFTypeRef(), 0.4) };
+    let Some(app) = everything.attribute("AXFocusedApplication").and_then(|v| Element::from_type(&v)) else {
+        return false;
+    };
+    let mut pid = 0;
+    unsafe { AXUIElementGetPid(app.0.as_CFTypeRef(), &mut pid) == 0 && pid == std::process::id() as i32 }
+}
+
+/// The app in front.
 pub fn front_bundle() -> Option<String> {
     let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
     app.bundleIdentifier().map(|id| id.to_string())

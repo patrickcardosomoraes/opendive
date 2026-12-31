@@ -359,6 +359,8 @@ impl PlatformController for MacOsController {
     }
 }
 
+pub use super::ax::keyboard_is_ours;
+
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     static kCFURLLocalizedNameKey: CFStringRef;

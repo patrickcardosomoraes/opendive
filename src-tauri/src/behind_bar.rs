@@ -5,11 +5,14 @@
 use crate::macos::PlatformController;
 use crate::models::{AgentAction, PermissionStatus, ScreenContext};
 use async_trait::async_trait;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 type PassClicks = Arc<dyn Fn(bool) + Send + Sync>;
-type GiveKeyboard = Arc<dyn Fn() + Send + Sync>;
+type GiveKeyboard = Arc<dyn Fn() -> BoxFuture + Send + Sync>;
+type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub struct BehindBar {
     mac: Arc<dyn PlatformController>,
@@ -52,8 +55,7 @@ impl PlatformController for BehindBar {
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
         // A click needs it too: without the keyboard, a window may take the first one only for itself.
         if matches!(action, AgentAction::TypeText { .. } | AgentAction::PressHotkey { .. } | AgentAction::Click { .. }) {
-            (self.give_keyboard)();
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            (self.give_keyboard)().await;
         }
         if !matches!(action, AgentAction::Click { .. } | AgentAction::Scroll { .. }) {
             return self.mac.execute_action(action).await;
@@ -83,14 +85,17 @@ mod tests {
         let mac = BehindBar::new(
             Arc::new(SimulatedMacController::new()),
             Arc::new(move |on| log.lock().unwrap().push(on)),
-            Arc::new(move || *gives.lock().unwrap() += 1),
+            Arc::new(move || {
+                *gives.lock().unwrap() += 1;
+                Box::pin(async {})
+            }),
         );
         let click = AgentAction::Click { x: 1.0, y: 1.0, button: "left".into(), clicks: 1, target_label: None };
         mac.execute_action(&click).await.unwrap();
         assert_eq!(*calls.lock().unwrap(), [true, false]);
 
         // Interrupted halfway, the bar must not stay unclickable.
-        let _ = tokio::time::timeout(Duration::from_millis(100), mac.execute_action(&click)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(5), mac.execute_action(&click)).await;
         assert_eq!(*calls.lock().unwrap(), [true, false, true, false]);
 
         mac.execute_action(&AgentAction::OpenApp { app_name: "Notes".into() }).await.unwrap();

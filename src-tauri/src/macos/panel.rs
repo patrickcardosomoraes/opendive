@@ -78,15 +78,18 @@ pub unsafe fn take_keyboard(window: *mut c_void) {
     }
 }
 
-/// Hands the keyboard to the app in front. macOS only does it when the panel leaves the screen, so
+/// Hands the keyboard to the app in front, and says whether the bar had it. macOS only does it when the panel leaves the screen, so
 /// it leaves and comes back in the same instant, before anything is drawn.
 ///
 /// # Safety
 /// `window` is a live NSWindow.
-pub unsafe fn give_keyboard(window: *mut c_void) {
-    let (Some(mtm), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) else { return };
-    if window.isKeyWindow() && !NSApplication::sharedApplication(mtm).isActive() {
+pub unsafe fn give_keyboard(window: *mut c_void) -> bool {
+    let (Some(mtm), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) else { return false };
+    // With OpenDive itself in front, another app has to come forward, and ax.rs does that.
+    let had = window.isKeyWindow() && !NSApplication::sharedApplication(mtm).isActive();
+    if had {
         window.orderOut(None);
         window.orderFrontRegardless();
     }
+    had
 }

@@ -6,13 +6,15 @@ APP="$1/Contents/MacOS/opendive"; OUT="$2"; HERE="$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$OUT" "$HOME/Library/Application Support/opendive"
 cp "$HERE/config.json" "$HOME/Library/Application Support/opendive/config.json"
 swiftc -O "$HERE/mao.swift" -o "$OUT/mao" || exit 1
+# Sem isto, a máquina de teste mostra uma cor chapada no lugar do vidro.
+defaults write com.apple.universalaccess reduceTransparency -bool false
 FALHAS=0
 mao() { "$OUT/mao" "$@"; }
 foto() { screencapture -x "$OUT/$1.png"; }
 aparencia() { osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1"; sleep 1.5; }
 certo() { echo "  certo: $1"; }
 frente() { lsappinfo info -only name "$(lsappinfo front)" | cut -d'"' -f4; }
-errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | cut -d' ' -f5- | sort -u | cut -c1-60 | paste -sd'|' - | sed 's/^/      /'; }
+errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | cut -d' ' -f5- | sort -u | cut -c1-60 | paste -sd'|' - | sed 's/^/      /'; mao texts "$(pgrep -x TextEdit)" 2>/dev/null | cut -d' ' -f5- | sort -u | cut -c1-60 | head -12 | paste -sd'|' - | sed 's/^/      TextEdit: /'; }
 # acha TEXTO: x y largura altura do primeiro elemento do OpenDive que tem esse texto
 acha() { mao texts "$PID" | grep -E " AX(StaticText|Heading|Button|TextArea|RadioButton) " | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
 tem() { if [ -n "$(acha "$1")" ]; then certo "${2:-aparece} \"$1\""; else errado "não aparece \"$1\""; fi; }
@@ -142,16 +144,7 @@ for line in open(os.path.expanduser("~/Library/Application Support/opendive/audi
     print(" ", e["timestamp"][11:23], e["outcome"], t.get("lookMs"), t.get("thinkMs"), t.get("actMs"), e["summary"][:50])
 PY
 
-echo "== tipos de vidro"
-swiftc -O "$HERE/vidro.swift" -o "$OUT/vidro" && for cor in preto branco cor; do
-  "$OUT/vidro" $cor > "$OUT/vidro.txt" & sleep 3; foto "vidro-$cor"
-  grep macOS "$OUT/vidro.txt"
-  grep PONTO "$OUT/vidro.txt" | while read -r _ nome look x y; do
-    echo "  $cor $nome $look: $(mao stats "$OUT/vidro-$cor.png" "$x" "$y" 40 20 "$look")"
-  done
-  wait $!
-done
-rm -f "$OUT/mao" "$OUT/vidro" "$OUT/vidro.txt"
+rm -f "$OUT/mao"
 grep -h "panicked" "$OUT"/*.log && FALHAS=$((FALHAS + 1))
 echo "Falhas: $FALHAS"
 [ "$FALHAS" = 0 ]

@@ -232,9 +232,12 @@ async fn start_agent_task(
             let _ = window.set_ignore_cursor_events(on);
         }),
         Arc::new(move || {
-            if let Some(window) = &typing_window {
-                placement::give_keyboard(window);
-            }
+            let window = typing_window.clone();
+            Box::pin(async move {
+                if let Some(window) = window {
+                    placement::give_keyboard(window).await;
+                }
+            })
         }),
     ));
     let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone()));

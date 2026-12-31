@@ -146,16 +146,25 @@ fn take_keyboard(window: &WebviewWindow) {
     let _ = page.set_focus();
 }
 
-/// What is typed next goes to the app in front, and not to the bar.
-pub fn give_keyboard(window: &WebviewWindow) {
+/// What is typed next goes to the app in front, and not to the bar. Ends when macOS says so.
+pub async fn give_keyboard(window: WebviewWindow) {
     #[cfg(target_os = "macos")]
     {
+        let (done, wait) = tokio::sync::oneshot::channel();
         let bar = window.clone();
-        let _ = window.run_on_main_thread(move || {
-            if let Ok(ns) = bar.ns_window() {
-                unsafe { crate::macos::panel::give_keyboard(ns) };
-            }
+        let asked = window.run_on_main_thread(move || {
+            let gave = bar.ns_window().is_ok_and(|ns| unsafe { crate::macos::panel::give_keyboard(ns) });
+            let _ = done.send(gave);
         });
+        if asked.is_err() || !wait.await.unwrap_or(false) {
+            return;
+        }
+        for _ in 0..25 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if !crate::macos::native::keyboard_is_ours() {
+                return;
+            }
+        }
     }
     #[cfg(not(target_os = "macos"))]
     let _ = window;

@@ -14,7 +14,9 @@
   --line: var(--hair);
 }
 :root[data-glass='true'] .stage:not([data-settings]) {
-  --glass: light-dark(rgb(255 255 255 / 0.55), rgb(12 21 34 / 0.6));
+  /* Medido em um Mac: o vidro deixa passar quase metade do fundo. Com esta camada, o texto ainda tem
+     contraste de 6 ou mais no pior caso, que é o fundo preto no claro e o branco no escuro. */
+  --glass: light-dark(rgb(255 255 255 / 0.36), rgb(12 21 34 / 0.54));
 }
 
 /* Toda peça tem uma largura (--w) e tenta ficar centrada no fio, sem sair da folha. */
