@@ -32,7 +32,6 @@ extern "C" {
         out: *mut CFArrayRef,
     ) -> i32;
     fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, out: *mut CFTypeRef) -> i32;
-    fn AXUIElementGetPid(el: AXUIElementRef, out: *mut i32) -> i32;
     fn AXUIElementSetAttributeValue(el: AXUIElementRef, name: CFStringRef, value: CFTypeRef) -> i32;
     fn AXUIElementPerformAction(el: AXUIElementRef, name: CFStringRef) -> i32;
     fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, seconds: f32) -> i32;
