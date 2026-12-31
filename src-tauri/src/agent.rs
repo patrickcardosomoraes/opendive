@@ -81,7 +81,7 @@ fn stopped(emit: &mut impl FnMut(SessionEvent), reason: &str) -> String {
     reason.to_string()
 }
 
-const STOPPED: &str = "Você parou a tarefa.";
+const STOPPED: &str = "Parei.";
 
 /// The screen, already past the privacy check.
 struct Seen {
@@ -506,14 +506,14 @@ impl AgentRuntime {
         }
 
         if self.kill_switch.is_tripped() {
-            return Step::End(Ok(stopped(emit, "Você parou antes de eu agir.")));
+            return Step::End(Ok(stopped(emit, "Parei antes de agir.")));
         }
         let acting = Instant::now();
         // Dropping the future also ends the command it was running.
         let result = tokio::select! {
             _ = self.kill_switch.cancelled() => {
                 record("stopped_by_user", None, None);
-                return Step::End(Ok(stopped(emit, "Você parou no meio da ação.")));
+                return Step::End(Ok(stopped(emit, "Parei no meio da ação.")));
             }
             result = self.platform.execute_action(action) => result,
         };

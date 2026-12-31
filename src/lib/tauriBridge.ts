@@ -329,7 +329,7 @@ export async function stopAgent(): Promise<void> {
     previewApprovalResolver(false);
     previewApprovalResolver = null;
   }
-  emitPreview({ kind: 'stopped', reason: 'Você parou a tarefa.' });
+  emitPreview({ kind: 'stopped', reason: 'Parei.' });
 }
 
 export async function resolveApproval(requestId: string, approved: boolean): Promise<void> {

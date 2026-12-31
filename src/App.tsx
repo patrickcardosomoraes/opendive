@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { Chat } from './components/Chat';
 import { Composer } from './components/Composer';
+import { IconNew, Mark } from './components/Icons';
 import { Welcome } from './components/Welcome';
 import { AiSettings } from './components/settings/AiSettings';
 import { GeneralSettings } from './components/settings/GeneralSettings';
@@ -9,7 +10,12 @@ import { PermissionSettings } from './components/settings/PermissionSettings';
 import { SafetySettings } from './components/settings/SafetySettings';
 import { Settings } from './components/settings/Settings';
 import { activeProvider, aiCopy, aiReadiness } from './lib/ai';
-import { conversationReducer, EMPTY_CONVERSATION, isActive } from './lib/session';
+import {
+  conversationReducer,
+  EMPTY_CONVERSATION,
+  isActive,
+  type SessionStatus,
+} from './lib/session';
 import * as bridge from './lib/tauriBridge';
 import { closeSettingsFrame, fitBar, hideBar, openSettingsFrame } from './lib/windowFrame';
 import type {
@@ -24,6 +30,12 @@ import type {
 
 const THEME_KEY = 'opendive.theme';
 const DOUBLE_ESC_MS = 600;
+
+const HEADLINE: Partial<Record<SessionStatus, string>> = {
+  running: 'Trabalhando',
+  approval: 'Sua vez',
+  question: 'Sua vez',
+};
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -117,7 +129,7 @@ export function App() {
   }, [refreshHistory, clearMarks]);
 
   const decide = useCallback(async (requestId: string, approved: boolean) => {
-    dispatch({ kind: 'approval_answered' });
+    dispatch({ kind: 'approval_answered', approved });
     await bridge.resolveApproval(requestId, approved);
   }, []);
 
@@ -247,12 +259,33 @@ export function App() {
     );
   }
 
+  const startOver = () => {
+    dispatch({ kind: 'cleared' });
+    void bridge.newConversation();
+    if (hasMarks) void clearMarks();
+    setFocusSignal((n) => n + 1);
+  };
   const changeMode = (mode: AgentMode) => void saveConfig({ ...config, mode });
 
   return (
     <div className="stage">
       <div className="bar" ref={barRef} data-status={chat.status}>
         <span className="handle" title="Arraste para mover" />
+        <div className="bar-head">
+          <Mark size={22} live={chat.status === 'running'} />
+          <span role="status">{HEADLINE[chat.status] ?? 'OpenDive'}</span>
+          {chat.items.length > 0 && !active && (
+            <button
+              type="button"
+              className="quiet"
+              onClick={startOver}
+              aria-label="Nova conversa"
+              title="Nova conversa"
+            >
+              <IconNew />
+            </button>
+          )}
+        </div>
         {chat.items.length === 0 ? (
           <Welcome
             aiReady={aiReady}
@@ -273,12 +306,6 @@ export function App() {
             hasMarks={hasMarks}
             onDecision={decide}
             onClearMarks={clearMarks}
-            onClear={() => {
-              dispatch({ kind: 'cleared' });
-              void bridge.newConversation();
-              if (hasMarks) void clearMarks();
-              setFocusSignal((n) => n + 1);
-            }}
             onFix={setSettings}
           />
         )}

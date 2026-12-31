@@ -122,7 +122,7 @@ async fn stop_agent(state: State<'_, AppState>, app: AppHandle) -> Result<(), St
     let _ = app.emit(
         "opendive://session-event",
         SessionEvent::Stopped {
-            reason: "Você parou a tarefa.".to_string(),
+            reason: "Parei.".to_string(),
         },
     );
     Ok(())
@@ -367,7 +367,7 @@ pub fn run() {
                             let _ = app.emit(
                                 "opendive://session-event",
                                 SessionEvent::Stopped {
-                                    reason: "Você parou a tarefa.".to_string(),
+                                    reason: "Parei.".to_string(),
                                 },
                             );
                         } else if let Some(main_win) = app.get_webview_window("main") {

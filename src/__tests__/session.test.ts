@@ -56,7 +56,7 @@ describe('conversa', () => {
       { kind: 'saying', turn: 1, text: 'Vou medir as pastas.' },
       planned(1, shell),
       { kind: 'approval_needed', request: request(shell) },
-      { kind: 'approval_answered' },
+      { kind: 'approval_answered', approved: true },
       executed(1, '18 GB'),
       { kind: 'completed', summary: 'São 18 GB.', steps: 1 }
     );
@@ -99,9 +99,11 @@ describe('conversa', () => {
     const end = run(
       started(),
       { kind: 'saying', turn: 1, text: say },
-      { kind: 'completed', summary: say, steps: 0 }
+      planned(1, { type: 'open_app', app_name: 'Safari' }),
+      executed(1),
+      { kind: 'completed', summary: say, steps: 1 }
     );
-    expect(lines(end)).toEqual(['person: Organizar a Mesa', `say: ${say}`]);
+    expect(lines(end)).toEqual(['person: Organizar a Mesa', `say: ${say}`, 'passo done']);
   });
 
   it('sabe quando a IA espera uma resposta', () => {
@@ -112,6 +114,16 @@ describe('conversa', () => {
       steps: 1,
     });
     expect(asked.status).toBe('question');
+  });
+
+  it('não conta como passo o que foi recusado', () => {
+    const asking = run(started(), planned(1, shell), { kind: 'approval_needed', request: request(shell) });
+    const refused = play(
+      asking,
+      { kind: 'approval_answered', approved: false },
+      { kind: 'stopped', reason: 'Tudo bem, não fiz.' }
+    );
+    expect(lines(refused)).toEqual(['person: Organizar a Mesa', 'say: Tudo bem, não fiz.']);
   });
 
   it('marca o passo que falhou e segue', () => {

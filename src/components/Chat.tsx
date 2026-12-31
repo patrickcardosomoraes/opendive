@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import {
   actionPhrase,
   fixTargetFor,
+  isActive,
   waitingPhrase,
   type ChatItem,
   type Conversation,
@@ -9,14 +10,13 @@ import {
   type StepItem,
 } from '../lib/session';
 import { ApprovalCard } from './ApprovalCard';
-import { IconCheck, IconClose, IconNew, Mark } from './Icons';
+import { IconCheck, IconClose } from './Icons';
 
 interface ChatProps {
   chat: Conversation;
   hasMarks: boolean;
   onDecision: (requestId: string, approved: boolean) => void;
   onClearMarks: () => void;
-  onClear: () => void;
   onFix: (target: FixTarget) => void;
 }
 
@@ -28,19 +28,18 @@ const FIX_LABEL: Record<FixTarget, string> = {
 
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
-type Block = { kind: 'steps'; id: string; steps: StepItem[] } | Exclude<ChatItem, StepItem>;
+type Block =
+  /** Uma frase do OpenDive com os passos que ela explica. */
+  { kind: 'turn'; id: string; say: string | null; steps: StepItem[] } | Exclude<ChatItem, StepItem | { kind: 'say' }>;
 
-/** Passos seguidos viram um grupo só. */
 function toBlocks(items: ChatItem[]): Block[] {
   const blocks: Block[] = [];
   for (const item of items) {
-    if (item.kind !== 'step') {
-      blocks.push(item);
-      continue;
-    }
     const last = blocks.at(-1);
-    if (last?.kind === 'steps') last.steps.push(item);
-    else blocks.push({ kind: 'steps', id: item.id, steps: [item] });
+    if (item.kind === 'say') blocks.push({ kind: 'turn', id: item.id, say: item.text, steps: [] });
+    else if (item.kind !== 'step') blocks.push(item);
+    else if (last?.kind === 'turn') last.steps.push(item);
+    else blocks.push({ kind: 'turn', id: item.id, say: null, steps: [item] });
   }
   return blocks;
 }
@@ -69,28 +68,37 @@ function Step({ step }: { step: StepItem }) {
   );
 }
 
-/** Enquanto trabalha, mostra os últimos passos. Depois, eles se recolhem em uma linha. */
-function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
+/** Os passos aparecem enquanto acontecem. Depois, se recolhem ao lado da frase. */
+function TurnBlock({ say, steps, live }: { say: string | null; steps: StepItem[]; live: boolean }) {
   const [open, setOpen] = useState(false);
-  const folds = steps.length > 2;
-  const hidden = folds && !open ? (live ? steps.length - 2 : steps.length) : 0;
+  // O que espera o sim aparece no cartão de autorização.
+  const ready = steps.filter((s) => s.state !== 'asking');
+  const shown = live || open ? ready : ready.filter((s) => s.state !== 'done');
+  const canOpen = !live && ready.some((s) => s.state === 'done');
   return (
-    <div className="steps">
-      {folds && (
-        <button type="button" className="steps-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Recolher passos' : live ? `Mais ${hidden} antes` : `${steps.length} passos`}
-        </button>
+    <div className="turn">
+      {(say || canOpen) && (
+        <p>
+          {say && <span data-text>{say}</span>}{' '}
+          {canOpen && (
+            <button type="button" className="turn-steps" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {ready.length === 1 ? '1 passo' : `${ready.length} passos`}
+            </button>
+          )}
+        </p>
       )}
-      <ol>
-        {steps.slice(hidden).map((step) => (
-          <Step key={step.id} step={step} />
-        ))}
-      </ol>
+      {shown.length > 0 && (
+        <ol className="steps">
+          {shown.map((step) => (
+            <Step key={step.id} step={step} />
+          ))}
+        </ol>
+      )}
     </div>
   );
 }
 
-export function Chat({ chat, hasMarks, onDecision, onClearMarks, onClear, onFix }: ChatProps) {
+export function Chat({ chat, hasMarks, onDecision, onClearMarks, onFix }: ChatProps) {
   const { status, items, approval } = chat;
   const listRef = useRef<HTMLDivElement>(null);
   const blocks = toBlocks(items);
@@ -105,19 +113,6 @@ export function Chat({ chat, hasMarks, onDecision, onClearMarks, onClear, onFix 
   }, [items, approval, isWaiting]);
 
   return (
-    <div className="chat" data-status={status}>
-      <div className="chat-head">
-        <Mark size={22} live={running} />
-        <span role="status">
-          {running ? 'Trabalhando' : status === 'approval' || status === 'question' ? 'Sua vez' : 'OpenDive'}
-        </span>
-        {!running && status !== 'approval' && (
-          <button type="button" className="quiet" onClick={onClear} aria-label="Nova conversa" title="Nova conversa">
-            <IconNew />
-          </button>
-        )}
-      </div>
-
       <div className="chat-list" ref={listRef} role="log" aria-label="Conversa">
         {blocks.map((block, i) => {
           switch (block.kind) {
@@ -128,11 +123,14 @@ export function Chat({ chat, hasMarks, onDecision, onClearMarks, onClear, onFix 
                   <p data-text>{block.text}</p>
                 </div>
               );
-            case 'say':
+            case 'turn':
               return (
-                <p key={block.id} className="say">
-                  <span data-text>{block.text}</span>
-                </p>
+                <TurnBlock
+                  key={block.id}
+                  say={block.say}
+                  steps={block.steps}
+                  live={isActive(status) && i === blocks.length - 1}
+                />
               );
             case 'notice':
               return (
@@ -153,8 +151,6 @@ export function Chat({ chat, hasMarks, onDecision, onClearMarks, onClear, onFix 
                 </div>
               );
             }
-            case 'steps':
-              return <Steps key={block.id} steps={block.steps} live={running && i === blocks.length - 1} />;
           }
         })}
 
@@ -176,6 +172,5 @@ export function Chat({ chat, hasMarks, onDecision, onClearMarks, onClear, onFix 
           </button>
         )}
       </div>
-    </div>
   );
 }

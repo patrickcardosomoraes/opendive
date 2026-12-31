@@ -7,7 +7,8 @@ export interface StepItem {
   id: string;
   number: number;
   action: AgentAction;
-  state: 'doing' | 'done' | 'stopped' | 'failed';
+  /** 'asking' espera o sim: ainda não aconteceu e, com um não, some da conversa. */
+  state: 'asking' | 'doing' | 'done' | 'stopped' | 'failed';
   output: string | null;
 }
 
@@ -43,7 +44,7 @@ export const EMPTY_CONVERSATION: Conversation = {
 export type ConversationInput =
   | SessionEvent
   | { kind: 'person_said'; text: string }
-  | { kind: 'approval_answered' }
+  | { kind: 'approval_answered'; approved: boolean }
   | { kind: 'start_failed'; message: string }
   | { kind: 'cleared' };
 
@@ -63,11 +64,18 @@ function put(items: ChatItem[], item: ChatItem): ChatItem[] {
 }
 
 function endSteps(items: ChatItem[], state: StepItem['state']): ChatItem[] {
-  return items.map((i) => (i.kind === 'step' && i.state === 'doing' ? { ...i, state } : i));
+  return items
+    .filter((i) => i.kind !== 'step' || i.state !== 'asking')
+    .map((i) => (i.kind === 'step' && i.state === 'doing' ? { ...i, state } : i));
 }
 
+function moveStep(items: ChatItem[], from: StepItem['state'], to: StepItem['state']): ChatItem[] {
+  return items.map((i) => (i.kind === 'step' && i.state === from ? { ...i, state: to } : i));
+}
+
+/** A última frase desde a última mensagem da pessoa. */
 function lastSaid(items: ChatItem[]): string | null {
-  const last = items.at(-1);
+  const last = items.findLast((i) => i.kind === 'say' || i.kind === 'person');
   return last?.kind === 'say' ? last.text : null;
 }
 
@@ -111,14 +119,15 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
 
   switch (ev.kind) {
     case 'perceived': {
-      let items = state.items;
+      // Escrever outra coisa é um não ao que estava esperando.
+      let items = endSteps(state.items, 'stopped');
       if (ev.injection_warnings.length > 0) {
         items = put(items, { kind: 'notice', id: `${state.task}-suspicious`, text: SUSPICIOUS });
       }
       if (ev.picture_withheld) {
         items = put(items, { kind: 'notice', id: `${state.task}-withheld`, text: WITHHELD });
       }
-      return { ...state, items, activeApp: ev.active_app };
+      return { ...state, status: 'running', approval: null, items, activeApp: ev.active_app };
     }
     case 'saying':
       return {
@@ -139,9 +148,19 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       return { ...next, items: put(state.items, step) };
     }
     case 'approval_needed':
-      return { ...state, status: 'approval', approval: ev.request };
+      return {
+        ...state,
+        status: 'approval',
+        approval: ev.request,
+        items: moveStep(state.items, 'doing', 'asking'),
+      };
     case 'approval_answered':
-      return { ...state, status: 'running', approval: null };
+      return {
+        ...state,
+        status: 'running',
+        approval: null,
+        items: ev.approved ? moveStep(state.items, 'asking', 'doing') : endSteps(state.items, 'stopped'),
+      };
     case 'executed':
     case 'failed': {
       const id = `${state.task}-step-${ev.step}`;
