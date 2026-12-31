@@ -2,6 +2,18 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Em andamento, para a próxima versão
+
+Veio do teste da 1.4.0 no Mac, em 31/12/2026.
+
+- A barra volta sozinha para a tela quando o monitor em que ela estava some, e nunca guarda uma posição fora da tela.
+- Cada clique é conferido. Se nada muda na tela, ele não marca como feito: olha a imagem, tenta outro caminho e, por fim, diz que não conseguiu.
+- Botões de janelas comuns são acionados direto pela acessibilidade, mesmo com a barra em cima. Nos outros cliques, a janela certa vem antes para a frente.
+- Depois de um sim, a tela é conferida de novo antes da ação.
+- A barra sai da frente da janela ou do painel em uso, quando há espaço, e volta no fim.
+- Toda tarefa termina com uma frase do resultado.
+- Falta: responder mais rápido, com uma consulta à IA em vez de duas e o Codex aberto entre os passos.
+
 ## Pronto na 1.4.0
 
 Veio da comparação com o Skydive no Mac, em 31/12/2026.

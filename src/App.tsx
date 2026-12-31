@@ -17,7 +17,7 @@ import {
   type SessionStatus,
 } from './lib/session';
 import * as bridge from './lib/tauriBridge';
-import { closeSettingsFrame, fitBar, hideBar, holdToWindow, openSettingsFrame } from './lib/windowFrame';
+import { closeSettingsFrame, fitBar, hideBar, holdToWindow, openSettingsFrame, workOn } from './lib/windowFrame';
 import type {
   AgentMode,
   AppConfig,
@@ -109,6 +109,8 @@ export function App() {
       .subscribeSessionEvents((ev) => {
         if (cancelled) return;
         dispatch(ev);
+        if (ev.kind === 'perceived' && ev.work_frame) workOn(ev.work_frame);
+        if (['completed', 'stopped', 'blocked', 'error'].includes(ev.kind)) workOn(null);
         if (ev.kind === 'overlay_updated') setHasMarks(ev.annotations.length > 0);
         if (ev.kind === 'stopped') void clearMarks();
         if (['completed', 'stopped', 'blocked', 'error'].includes(ev.kind)) void refreshHistory();

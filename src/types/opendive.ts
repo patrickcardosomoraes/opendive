@@ -203,6 +203,8 @@ export type SessionEvent =
       injection_warnings: string[];
       /** Não houve imagem da tela porque um app protegido está visível. */
       picture_withheld?: boolean;
+      /** A janela em que o OpenDive está trabalhando, para a barra sair da frente. */
+      work_frame?: { x: number; y: number; width: number; height: number };
     }
   | {
       kind: 'planned';

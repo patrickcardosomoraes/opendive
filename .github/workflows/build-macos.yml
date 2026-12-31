@@ -58,6 +58,8 @@ jobs:
             [ "$app" = Safari ] && open -a Safari "https://pt.wikipedia.org/wiki/Brasil" && sleep 8
             cargo test --locked --manifest-path src-tauri/Cargo.toml measures_the_screen -- --ignored --nocapture
           done
+          open -a TextEdit; sleep 3
+          cargo test --locked --manifest-path src-tauri/Cargo.toml closes_a_document_without_saving -- --ignored --nocapture
           cargo test --locked --manifest-path src-tauri/Cargo.toml measures_a_plain_search -- --ignored --nocapture
           open -a Safari; sleep 3
           BROWSER=Safari cargo test --locked --manifest-path src-tauri/Cargo.toml reads_pages_in_each_browser -- --ignored --nocapture

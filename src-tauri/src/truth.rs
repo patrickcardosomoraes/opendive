@@ -1,6 +1,6 @@
 //! What the AI says is compared with what really happened before it reaches the person.
 
-use crate::models::{Answer, ScreenContext};
+use crate::models::{AgentAction, Answer, ScreenContext};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -46,6 +46,43 @@ pub fn is_about_the_window(goal: &str) -> bool {
         r"tela|janela|página|aba|botão|botao|menu|campo|selecion\w*|aberto|aberta|this|here|screen|window|button)\b"
     ))
     .is_match(goal)
+}
+
+/// "Vou abrir", "Abrindo", "Escrevendo...": says what comes next, not how it ended.
+fn is_a_plan(say: &str) -> bool {
+    if say.trim().to_lowercase().starts_with("quando ") {
+        return false;
+    }
+    pattern!(r"(?i)^(?:(?:agora|certo|claro|ok|primeiro|então)\W+)*(?:(?:eu\s+)?vou|vamos|j[aá]\s+vou|deixa eu|\p{L}+(?:ando|endo|indo)|i'?ll|let me)\b")
+        .is_match(say.trim())
+}
+
+/// Every task ends with what came of it. When the model stopped at its plan, the actions that ran
+/// tell the end.
+pub fn closing(say: &str, done: &[AgentAction]) -> String {
+    if !say.trim().is_empty() && !is_a_plan(say) {
+        return say.to_string();
+    }
+    let short = |text: &str| {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.chars().count() > 60 { format!("{}…", line.chars().take(59).collect::<String>()) } else { line }
+    };
+    let acts: Vec<String> = done
+        .iter()
+        .filter_map(|action| match action {
+            AgentAction::OpenApp { app_name } => Some(format!("abri o app {}", short(app_name))),
+            AgentAction::OpenUrl { .. } => Some("abri a página".to_string()),
+            AgentAction::TypeText { text, .. } => Some(format!("escrevi “{}”", short(text))),
+            AgentAction::Click { target_label: Some(label), .. } => Some(format!("cliquei em “{}”", short(label))),
+            _ => None,
+        })
+        .collect();
+    match acts.as_slice() {
+        [] => "Pronto.".to_string(),
+        [one] => format!("Pronto, {one}."),
+        [first @ .., last] if first.len() <= 2 => format!("Pronto: {} e {last}.", first.join(", ")),
+        [.., last] => format!("Pronto, terminei os passos. Por último, {last}."),
+    }
 }
 
 fn numbers(text: &str) -> Vec<&str> {
@@ -125,6 +162,21 @@ mod tests {
         }
         assert!(is_about_the_window("Qual botão exporta nesta tela?"));
         assert!(!is_about_the_window("Qual a previsão do tempo pra Campinas no domingo"));
+    }
+
+    #[test]
+    fn a_task_ends_with_what_came_of_it() {
+        let open = AgentAction::OpenApp { app_name: "TextEdit".into() };
+        let new = AgentAction::PressHotkey { keys: vec!["cmd".into(), "n".into()] };
+        let write = AgentAction::TypeText { text: "Teste do OpenDive.".into(), press_enter: false };
+        assert_eq!(
+            closing("Vou abrir o Editor de Texto e escrever.", &[open.clone(), new.clone(), write]),
+            "Pronto: abri o app TextEdit e escrevi “Teste do OpenDive.”."
+        );
+        assert_eq!(closing("Abrindo o Editor de Texto", &[open]), "Pronto, abri o app TextEdit.");
+        assert_eq!(closing("", &[new]), "Pronto.");
+        assert_eq!(closing("Escrevi o texto no documento novo.", &[]), "Escrevi o texto no documento novo.");
+        assert_eq!(closing("Quando quiser, eu continuo.", &[]), "Quando quiser, eu continuo.");
     }
 
     fn weather() -> ScreenContext {

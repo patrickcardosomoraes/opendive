@@ -53,7 +53,7 @@ impl PlatformController for BehindBar {
         let _restore = Restore(self.pass_clicks.clone());
         (self.pass_clicks)(true);
         // The window server needs a moment to take the change, and to deliver the click.
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
         let result = self.mac.execute_action(action).await;
         tokio::time::sleep(Duration::from_millis(40)).await;
         result

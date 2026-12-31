@@ -9,7 +9,7 @@ use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
 };
-use crate::truth::{asks_about_the_past, checked_answer, claims_an_act, is_about_the_window, is_question};
+use crate::truth::{asks_about_the_past, checked_answer, claims_an_act, closing, is_about_the_window, is_question};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -27,6 +27,8 @@ const MAX_ELEMENTS: usize = 60;
 const PAGE_LIMIT: Duration = Duration::from_secs(8);
 /// Opening the address that is already in front changes nothing on screen.
 const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
+/// How long a click has to change something on screen.
+const FELT_LIMIT: Duration = Duration::from_millis(1500);
 /// How long a browser has to show that it has a page.
 const NO_PAGE_LIMIT: Duration = Duration::from_secs(5);
 /// With less text than this, the page is in pictures or did not let itself be read.
@@ -43,6 +45,11 @@ const BROWSERS: [&str; 13] = [
     "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.chromium.Chromium", "ai.perplexity.comet",
     "org.mozilla.", "com.kagi.", "app.zen-browser", "com.duckduckgo.macos",
 ];
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
+}
 
 fn is_browser(context: &ScreenContext) -> bool {
     BROWSERS.iter().any(|id| context.bundle_id.starts_with(id))
@@ -178,6 +185,8 @@ enum Step {
     Next,
     /// The person wrote something: the rest of the answer no longer counts.
     Replan,
+    /// It ran, but nothing on screen shows that it worked.
+    Unseen,
     End(Result<String, String>),
 }
 
@@ -345,6 +354,51 @@ impl AgentRuntime {
         }
     }
 
+    /// A click that worked changes something: a window, a button, the text, or who has the keyboard.
+    async fn click_was_felt(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext) -> bool {
+        let AgentAction::Click { x, y, .. } = action else { return true };
+        if config.safety.action_delay_ms == 0 {
+            return true;
+        }
+        let control = |c: &ScreenContext| {
+            c.elements
+                .iter()
+                .filter(|e| *x >= e.bounds.x && *x <= e.bounds.x + e.bounds.width && *y >= e.bounds.y && *y <= e.bounds.y + e.bounds.height)
+                .min_by(|a, b| (a.bounds.width * a.bounds.height).total_cmp(&(b.bounds.width * b.bounds.height)))
+                .map(|e| (e.role.clone(), e.title.clone()))
+        };
+        let target = control(before);
+        // Going to a field that already had the keyboard changes nothing, and is right.
+        if target.as_ref().is_some_and(|(role, _)| ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(&role.as_str())) {
+            return true;
+        }
+        let windows = |c: &ScreenContext| {
+            let names: Vec<_> = c.visible_windows.iter().map(|w| (w.app.clone(), w.title.clone())).collect();
+            (c.active_app.clone(), c.window_title.clone(), c.work_frame.clone(), names)
+        };
+        let content = |c: &ScreenContext| {
+            let controls: Vec<_> = c.elements.iter().map(|e| (e.role.clone(), e.title.clone(), e.value.clone(), e.bounds.clone())).collect();
+            (controls, c.page.clone(), c.focus.clone())
+        };
+        let start = Instant::now();
+        while start.elapsed() < FELT_LIMIT && !self.kill_switch.is_tripped() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return true };
+            if windows(&now) != windows(before) {
+                return true;
+            }
+            // For what cannot be undone, a clock that moved is not enough: the button itself has to go.
+            if cannot_undo(action) && target.is_some() {
+                if control(&now) != target {
+                    return true;
+                }
+            } else if content(&now) != content(before) {
+                return true;
+            }
+        }
+        self.kill_switch.is_tripped()
+    }
+
     /// The page asked for is on screen: a browser came to the front, or what was there changed.
     async fn page_appeared(&self, config: &AppConfig, before: &ScreenContext) -> bool {
         let start = Instant::now();
@@ -393,7 +447,8 @@ impl AgentRuntime {
         let mut insisted = false;
         let mut asked_format_again = false;
         let mut doubted = false;
-        let mut acts = 0;
+        let mut acts: Vec<AgentAction> = Vec::new();
+        let mut tried = false;
         let asks = config.mode != AgentMode::Guide && is_question(&goal);
         // Reading the window in front first is a waste when the request is about something else.
         let stands_alone = config.mode != AgentMode::Guide && asks && !is_about_the_window(&goal);
@@ -446,6 +501,7 @@ impl AgentRuntime {
                 elements_count: seen.context.elements.len(),
                 injection_warnings: seen.warnings.clone(),
                 picture_withheld: seen.picture_withheld && wants_picture,
+                work_frame: seen.context.work_frame.clone(),
             });
 
             // Ask the model, unless the request is plain enough
@@ -508,9 +564,9 @@ impl AgentRuntime {
             let mut think_ms = elapsed_ms(thinking);
             // Said it did something, with nothing done so far and nothing to do now.
             let ends = plan.done || plan.actions.is_empty();
-            let empty_claim = ends && plan.actions.is_empty() && acts == 0 && claims_an_act(&plan.say) && !asks_about_the_past(&goal);
+            let empty_claim = ends && plan.actions.is_empty() && acts.is_empty() && !tried && claims_an_act(&plan.say) && !asks_about_the_past(&goal);
             // Asked something and got "I opened the search" for an answer.
-            let no_answer = ends && plan.actions.is_empty() && asks && !plan.unsure && acts > 0 && claims_an_act(&plan.say)
+            let no_answer = ends && plan.actions.is_empty() && asks && !plan.unsure && !acts.is_empty() && claims_an_act(&plan.say)
                 && !plan.say.contains(|c: char| c.is_ascii_digit()) && !asks_about_the_past(&goal);
             if config.mode != AgentMode::Guide && (empty_claim || no_answer) && !doubted {
                 doubted = true;
@@ -587,8 +643,15 @@ impl AgentRuntime {
                     .await;
                 last_action = Some(action);
                 match outcome {
-                    Step::Next => acts += 1,
+                    Step::Next => acts.push(action.clone()),
                     Step::Replan => {
+                        interrupted = true;
+                        break;
+                    }
+                    Step::Unseen => {
+                        // The picture tells whether something changed that has no name.
+                        wants_picture = true;
+                        tried = true;
                         interrupted = true;
                         break;
                     }
@@ -622,10 +685,10 @@ impl AgentRuntime {
                 );
                 let summary = if opened && !self.page_appeared(&config, &seen.context).await {
                     NOT_SEEN.to_string()
-                } else if plan.say.is_empty() {
-                    "Pronto.".to_string()
-                } else {
+                } else if config.mode == AgentMode::Guide && !plan.say.is_empty() {
                     plan.say
+                } else {
+                    closing(&plan.say, &acts)
                 };
                 let answer = checked_answer(plan.answer, &seen.context);
                 emit(SessionEvent::Completed { summary: summary.clone(), steps: step, answer });
@@ -670,6 +733,7 @@ impl AgentRuntime {
             action: action.clone(),
         });
 
+        let mut before = None;
         // Safety policy before touching the Mac
         match evaluate_action_in_context(action, config.mode, &config.safety, context, !seen.warnings.is_empty()) {
             SafetyVerdict::Allow => {}
@@ -714,6 +778,23 @@ impl AgentRuntime {
                 }
                 // Time spent deciding is the person's, not the app's
                 timing.think_ms = 0;
+                // Meanwhile the screen may have changed, and their yes was for what was there.
+                if touches_front_app(action) {
+                    let now = match self.look(config, false).await {
+                        Ok(Look::Seen(now)) => now.context,
+                        Ok(Look::Blocked { app, reason }) => {
+                            return Step::End(Ok(self.blocked_by_privacy(config, provider, &app, reason, emit)));
+                        }
+                        Err(err) => return Step::End(Err(fail(emit, err))),
+                    };
+                    if now.active_app != context.active_app {
+                        record("not_done", Some(reason), None);
+                        history.push(format!("Not done, {} was in front instead of {}: {summary}", now.active_app, context.active_app));
+                        emit(SessionEvent::Failed { step, message: "Outro app foi para a frente antes disso.".to_string() });
+                        return Step::Replan;
+                    }
+                    before = Some(now);
+                }
             }
         }
 
@@ -771,6 +852,17 @@ impl AgentRuntime {
         };
         timing.act_ms = elapsed_ms(acting);
         match result {
+            Ok(_) if !self.click_was_felt(config, action, before.as_ref().unwrap_or(context)).await => {
+                record("no_effect", None, Some(timing));
+                *failures += 1;
+                let message = "Cliquei, mas nada mudou na tela.".to_string();
+                if *failures > MAX_FAILURES {
+                    return Step::End(Err(fail(emit, format!("Não consegui: {}. Nada mudou na tela.", lower_first(&summary)))));
+                }
+                emit(SessionEvent::Failed { step, message });
+                history.push(format!("{summary}: NO EFFECT, nothing changed on screen after it. Check the picture. If it did not work, try another way, such as the keyboard, and never say that it was done."));
+                Step::Unseen
+            }
             Ok(output) => {
                 let flag = (!seen.warnings.is_empty()).then(|| "prompt_injection_warning_present".to_string());
                 record("executed", flag, Some(timing));
@@ -1490,5 +1582,65 @@ mod tests {
     async fn numbers_that_are_not_on_the_page_are_not_highlighted() {
         let wrong = r#"{"say":"Faz calor.","actions":[],"done":true,"answer":{"headline":"25 a 40 °C","source":"Google Clima"}}"#;
         assert_eq!(run_raw("Qual a previsão do tempo pra Campinas no domingo", &[wrong]).await.answer, None);
+    }
+
+    fn click(label: &str, x: f64, y: f64) -> AgentAction {
+        AgentAction::Click { x, y, button: "left".into(), clicks: 1, target_label: Some(label.into()) }
+    }
+
+    async fn run_plans(sim: Arc<SimulatedMacController>, goal: &str, plans: Vec<ModelPlan>) -> (Result<String, String>, Vec<Vec<String>>, Vec<SessionEvent>) {
+        let dir = tempfile::tempdir().unwrap();
+        let planner = Arc::new(script(plans));
+        let approvals: ApprovalMap = Default::default();
+        let runtime = AgentRuntime::new(
+            sim,
+            planner.clone(),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            approvals.clone(),
+        );
+        let mut events = Vec::new();
+        let end = runtime
+            .run_goal(AppConfig::default(), goal.into(), |ev| {
+                if let SessionEvent::ApprovalNeeded { request } = &ev {
+                    let (map, id) = (approvals.clone(), request.request_id.clone());
+                    tokio::spawn(async move {
+                        if let Some(yes) = map.lock().await.remove(&id) {
+                            let _ = yes.send(true);
+                        }
+                    });
+                }
+                events.push(ev);
+            })
+            .await;
+        let saw = planner.saw.lock().unwrap().clone();
+        (end, saw, events)
+    }
+
+    /// Real case, Dec 31: the person approved "Apagar", the click changed nothing, and it was marked as done.
+    #[tokio::test]
+    async fn a_click_that_changes_nothing_is_not_done() {
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.ignores_clicks.store(true, Ordering::SeqCst);
+        let try_it = || ModelPlan { say: "Fechei sem salvar.".into(), actions: vec![click("Export PNG", 1302.0, 708.0)], done: true, ..Default::default() };
+        let give_up = ModelPlan { say: "Não consegui clicar em Apagar.".into(), done: true, unsure: true, ..Default::default() };
+        let (end, saw, events) = run_plans(sim.clone(), "Feche sem salvar", vec![try_it(), give_up]).await;
+        assert!(saw[1].iter().any(|h| h.contains("NO EFFECT")), "{saw:?}");
+        assert_eq!(end.unwrap(), "Não consegui clicar em Apagar.");
+        assert!(events.iter().any(|e| matches!(e, SessionEvent::Failed { message, .. } if message.contains("nada mudou"))));
+        assert!(!events.iter().any(|e| matches!(e, SessionEvent::Executed { .. })));
+        assert_eq!(sim.screenshots_taken(), 1, "olha a imagem antes de decidir");
+
+        // It keeps insisting: it stops and says that it could not.
+        let (end, ..) = run_plans(sim, "Feche sem salvar", vec![try_it(), try_it(), try_it(), try_it()]).await;
+        assert!(end.unwrap_err().contains("Nada mudou na tela"));
+    }
+
+    #[tokio::test]
+    async fn a_click_that_works_counts() {
+        let sim = Arc::new(SimulatedMacController::new());
+        let plan = ModelPlan { say: "Vou exportar".into(), actions: vec![click("Export PNG", 1302.0, 708.0)], done: true, ..Default::default() };
+        let (end, saw, _) = run_plans(sim, "Exporte", vec![plan]).await;
+        assert_eq!((end.unwrap().as_str(), saw.len()), ("Pronto, cliquei em “Export PNG”.", 1));
     }
 }

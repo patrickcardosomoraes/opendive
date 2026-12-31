@@ -1,4 +1,4 @@
-import { currentMonitor, getCurrentWindow, type Monitor } from '@tauri-apps/api/window';
+import { availableMonitors, currentMonitor, getCurrentWindow, primaryMonitor, type Monitor } from '@tauri-apps/api/window';
 import { isTauriRuntime, placeBar } from './tauriBridge';
 
 /** Margem transparente em volta da barra, onde a sombra é desenhada. Igual a --frame no CSS. */
@@ -52,6 +52,11 @@ if (isTauriRuntime()) {
   });
 }
 
+/** Sem tela atual, a barra está fora de todas: quem tirou o monitor externo a deixou lá. */
+async function reachableMonitor(): Promise<Monitor | null> {
+  return (await currentMonitor()) ?? (await primaryMonitor()) ?? (await availableMonitors())[0] ?? null;
+}
+
 function areaOf(monitor: Monitor): Area {
   const scale = monitor.scaleFactor;
   const pos = monitor.position.toLogical(scale);
@@ -73,6 +78,54 @@ export function placeInside(at: Anchor, height: number, area: Area): { x: number
   return { x, y: Math.max(bottom - height, area.top - FRAME) };
 }
 
+export interface Frame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Quanto pode ficar coberto sem atrapalhar. Os botões de um painel ficam na beirada dele. */
+const TOLERATED = 0.02;
+
+/**
+ * Onde a barra menos cobre a janela em que o OpenDive está trabalhando. Só sai do lugar da pessoa
+ * quando isso ajuda de verdade: com uma janela que ocupa a tela toda, fica onde está.
+ */
+export function stepAside(home: { x: number; y: number }, height: number, area: Area, work: Frame): { x: number; y: number } {
+  const covered = (spot: { x: number; y: number }) => {
+    const [x, y] = [spot.x + FRAME, spot.y + FRAME];
+    const [w, h] = [BAR_WIDTH - FRAME * 2, height - FRAME * 2];
+    const across = Math.min(x + w, work.x + work.width) - Math.max(x, work.x);
+    const down = Math.min(y + h, work.y + work.height) - Math.max(y, work.y);
+    // Um painel pequeno quase todo coberto pesa tanto quanto a barra toda sobre uma janela grande.
+    return (Math.max(across, 0) * Math.max(down, 0)) / Math.min(w * h, work.width * work.height);
+  };
+  const now = covered(home);
+  if (now <= TOLERATED) return home;
+  const left = area.left - FRAME;
+  const right = area.right - BAR_WIDTH + FRAME;
+  const top = area.top - FRAME;
+  const bottom = area.bottom - height + FRAME;
+  const spots = [home.x, left, right].flatMap((x) => [home.y, top, bottom].map((y) => ({ x, y })));
+  const far = (s: { x: number; y: number }) => Math.hypot(s.x - home.x, s.y - home.y);
+  const best = spots.reduce((a, b) => {
+    const gain = covered(a) - covered(b);
+    return gain > 0.02 || (Math.abs(gain) <= 0.02 && far(b) < far(a)) ? b : a;
+  });
+  return covered(best) < now / 2 ? best : home;
+}
+
+/** A janela em uso durante a tarefa. Depois dela, a barra volta para onde a pessoa a deixou. */
+let work: Frame | null = null;
+let lastHeight = 0;
+
+export function workOn(frame: Frame | null): void {
+  if (JSON.stringify(frame) === JSON.stringify(work)) return;
+  work = frame;
+  if (lastHeight) void fitBar(lastHeight);
+}
+
 function savedAnchor(): Anchor | null {
   try {
     const saved = JSON.parse(localStorage.getItem(PLACE_KEY) ?? 'null') as Anchor | null;
@@ -88,9 +141,16 @@ function savedAnchor(): Anchor | null {
  */
 async function currentAnchor(area: Area | null): Promise<Anchor | null> {
   if (anchor && dragged) {
+    // Quem arrastou escolheu o lugar: ela não sai mais dali nesta janela.
+    work = null;
     const win = getCurrentWindow();
     const pos = (await win.outerPosition()).toLogical(await win.scaleFactor());
     anchor = { x: pos.x, bottom: pos.y + barHeight };
+    // A posição guardada vale para a próxima abertura, então nunca pode ser fora da tela.
+    if (area) {
+      const spot = placeInside(anchor, barHeight, area);
+      anchor = { x: spot.x, bottom: spot.y + barHeight };
+    }
     localStorage.setItem(PLACE_KEY, JSON.stringify(anchor));
   }
   dragged = false;
@@ -125,11 +185,13 @@ export function holdToWindow(bar: HTMLElement): number {
 export function fitBar(contentHeight: number): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
   return enqueue(async () => {
-    const monitor = await currentMonitor();
+    const monitor = await reachableMonitor();
     const area = monitor && areaOf(monitor);
     const at = await currentAnchor(area);
     barHeight = Math.ceil(contentHeight) + FRAME * 2;
-    const spot = at && area ? placeInside(at, barHeight, area) : at && { x: at.x, y: at.bottom - barHeight };
+    lastHeight = contentHeight;
+    const home = at && area && placeInside(at, barHeight, area);
+    const spot = home && area ? (work ? stepAside(home, barHeight, area, work) : home) : at && { x: at.x, y: at.bottom - barHeight };
     await placeBar(BAR_WIDTH, barHeight, spot);
   });
 }
@@ -138,7 +200,7 @@ export function fitBar(contentHeight: number): Promise<void> {
 export function openSettingsFrame(): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
   return enqueue(async () => {
-    const monitor = await currentMonitor();
+    const monitor = await reachableMonitor();
     const area = monitor && areaOf(monitor);
     await currentAnchor(area);
     // Sem isto, os ajustes cobririam o painel de permissões do macOS que eles mesmos abrem.

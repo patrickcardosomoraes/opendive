@@ -13,6 +13,10 @@ pub struct SimulatedMacController {
     background_window: Mutex<Option<VisibleWindow>>,
     screen_access: bool,
     screenshots: Mutex<u32>,
+    /// Clicks that changed something on screen, and whether they do.
+    clicks_felt: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    pub ignores_clicks: std::sync::atomic::AtomicBool,
     executed_log: Mutex<Vec<String>>,
     /// What each look at the page finds, in order. The last one stays.
     pages: Mutex<std::collections::VecDeque<WebPage>>,
@@ -31,6 +35,9 @@ impl SimulatedMacController {
             window_title: Mutex::new("OpenDive Launch Deck — Figma".to_string()),
             background_window: Mutex::new(None),
             screenshots: Mutex::new(0),
+            clicks_felt: Default::default(),
+            #[cfg(test)]
+            ignores_clicks: Default::default(),
             executed_log: Mutex::new(Vec::new()),
             // A page to read, to see the screens of an answer without a Mac.
             pages: Mutex::new(
@@ -163,6 +170,8 @@ impl PlatformController for SimulatedMacController {
             elements,
             page: self.page_now(),
             visible_windows,
+            focus: Some(format!("clique {}", self.clicks_felt.load(std::sync::atomic::Ordering::SeqCst))),
+            work_frame: None,
             screenshot_base64: None,
             screenshot_mime: None,
         })
@@ -171,6 +180,14 @@ impl PlatformController for SimulatedMacController {
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
         let desc = crate::safety::describe_action(action);
         self.executed_log.lock().unwrap().push(desc.clone());
+
+        #[cfg(test)]
+        let feels = !self.ignores_clicks.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        let feels = true;
+        if feels && matches!(action, AgentAction::Click { .. }) {
+            self.clicks_felt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
 
         if let AgentAction::OpenApp { app_name } = action {
             *self.active_app.lock().unwrap() = app_name.clone();

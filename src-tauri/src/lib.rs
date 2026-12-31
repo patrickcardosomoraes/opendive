@@ -4,6 +4,7 @@ pub mod config;
 pub mod macos;
 pub mod models;
 pub mod providers;
+pub mod placement;
 pub mod quick;
 pub mod truth;
 pub mod safety;
@@ -318,6 +319,7 @@ fn place_bar(app: AppHandle, x: Option<f64>, y: Option<f64>, width: f64, height:
         if let (Some(x), Some(y)) = (x, y) {
             let _ = window.set_position(tauri::LogicalPosition::new(x, y));
         }
+        placement::keep_in_sight(&window);
     })
     .map_err(|e| e.to_string())
 }
@@ -405,9 +407,7 @@ pub fn run() {
                                 },
                             );
                         } else if let Some(main_win) = app.get_webview_window("main") {
-                            let _ = main_win.show();
-                            let _ = main_win.unminimize();
-                            let _ = main_win.set_focus();
+                            placement::show(&main_win);
                             let _ = main_win.emit("opendive://focus-command-bar", ());
                         }
                     }
@@ -416,6 +416,7 @@ pub fn run() {
         )
         .manage(state)
         .setup(|app| {
+            placement::watch(app.handle().clone());
             // Configure transparent overlay window to always be click-through
             #[cfg(not(target_os = "linux"))]
             if let Some(overlay) = app.get_webview_window("overlay") {
@@ -465,8 +466,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {
                 if let Some(main_win) = _app.get_webview_window("main") {
-                    let _ = main_win.show();
-                    let _ = main_win.set_focus();
+                    placement::show(&main_win);
                 }
             }
         });

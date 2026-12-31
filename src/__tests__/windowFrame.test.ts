@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isHandle, placeInside } from '../lib/windowFrame';
+import { isHandle, placeInside, stepAside } from '../lib/windowFrame';
 
 const area = { left: 0, top: 25, right: 1440, bottom: 820 };
 
@@ -17,6 +17,17 @@ describe('posição da barra', () => {
     const spot = placeInside({ x: 2600, bottom: 1400 }, 200, area);
     expect(spot.x).toBeLessThan(area.right);
     expect(spot.y + 200).toBeLessThanOrEqual(area.bottom + 24);
+  });
+
+  it('sai da frente do painel em que vai clicar, e só quando ajuda', () => {
+    // Caso real de 31/12: a barra cobria os botões do painel de salvar.
+    const home = { x: 80, y: 370 };
+    const panel = { x: 262, y: 200, width: 411, height: 240 };
+    const spot = stepAside(home, 420, area, panel);
+    const clear = spot.x + 24 >= 673 || spot.x + 524 <= 262 || spot.y + 24 >= 440 || spot.y + 396 <= 200;
+    expect(clear).toBe(true);
+    expect(stepAside(home, 420, area, { x: 900, y: 100, width: 300, height: 200 })).toEqual(home);
+    expect(stepAside(home, 420, area, { x: 0, y: 25, width: 1440, height: 795 })).toEqual(home);
   });
 
   it('arrasta por qualquer área que não se usa com o mouse', () => {

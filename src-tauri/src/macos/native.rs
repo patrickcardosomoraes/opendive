@@ -212,6 +212,8 @@ impl PlatformController for MacOsController {
             elements: seen.elements,
             page: seen.page,
             visible_windows: seen.windows,
+            focus: seen.focus,
+            work_frame: seen.work_frame,
             screenshot_mime: screenshot.as_ref().map(|_| "image/jpeg".to_string()),
             screenshot_base64: screenshot
                 .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
@@ -227,6 +229,17 @@ impl PlatformController for MacOsController {
                 clicks,
                 ..
             } => {
+                ensure_accessibility_trusted()?;
+                if *clicks <= 1 && !button.eq_ignore_ascii_case("right") {
+                    let (x, y) = (*x, *y);
+                    let pressed = tokio::task::spawn_blocking(move || super::ax::press_at(x, y)).await.ok().flatten();
+                    match pressed {
+                        Some(true) => return Ok(format!("Botão acionado em ({x:.0}, {y:.0})")),
+                        Some(false) => return Err("Este botão está desativado agora.".to_string()),
+                        None => {}
+                    }
+                }
+                super::ax::bring_forward(*x, *y).await;
                 perform_mouse_click(*x, *y, button, *clicks)?;
                 Ok(format!("Clique executado em ({x:.0}, {y:.0})"))
             }
@@ -618,5 +631,76 @@ mod tests {
             );
             println!("{browser}: {:?}", runtime.run_goal(AppConfig::default(), "Leia as páginas".into(), |_| {}).await);
         }
+    }
+
+    /// The task that failed on a real Mac: closing a document without saving, by the button of the
+    /// panel. TextEdit has to be in front when it starts.
+    #[tokio::test]
+    #[ignore]
+    async fn closes_a_document_without_saving() {
+        use crate::agent::{AgentRuntime, ApprovalMap};
+        use crate::models::{AppConfig, ModelPlan, SessionEvent};
+        use crate::providers::{ModelPlanner, PlanRequest};
+        use crate::safety::{AuditLogger, KillSwitch};
+
+        struct Closer;
+        #[async_trait]
+        impl ModelPlanner for Closer {
+            async fn plan_next_action(
+                &self,
+                _config: &AppConfig,
+                request: PlanRequest<'_>,
+                _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+            ) -> Result<(ModelPlan, String), String> {
+                let context = request.context;
+                let names: Vec<_> = context.elements.iter().map(|e| e.title.as_str()).collect();
+                println!("rodada {}: janela={:?} area={:?} controles={names:?}", request.step, context.window_title, context.work_frame);
+                println!("  historico: {:?}", request.history.last());
+                let keys = |keys: &[&str]| AgentAction::PressHotkey { keys: keys.iter().map(|k| k.to_string()).collect() };
+                let discard = context.elements.iter().find(|e| ["Delete", "Don\u{2019}t Save", "Don't Save", "Apagar"].contains(&e.title.as_str()));
+                let actions = match request.step {
+                    1 => vec![keys(&["cmd", "n"]), AgentAction::TypeText { text: "Teste do OpenDive".into(), press_enter: false }],
+                    2 => vec![keys(&["cmd", "w"])],
+                    _ => discard
+                        .map(|e| AgentAction::Click {
+                            x: e.bounds.x + e.bounds.width / 2.0,
+                            y: e.bounds.y + e.bounds.height / 2.0,
+                            button: "left".into(),
+                            clicks: 1,
+                            target_label: Some(e.title.clone()),
+                        })
+                        .into_iter()
+                        .collect(),
+                };
+                Ok((ModelPlan { done: request.step >= 4, actions, ..Default::default() }, "Roteiro".into()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let approvals: ApprovalMap = Default::default();
+        let runtime = AgentRuntime::new(
+            std::sync::Arc::new(MacOsController::new()),
+            std::sync::Arc::new(Closer),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            approvals.clone(),
+        );
+        let result = runtime
+            .run_goal(AppConfig::default(), "Escreva e feche sem salvar".into(), |ev| match ev {
+                SessionEvent::ApprovalNeeded { request } => {
+                    println!("  pediu o sim: {}", request.action_summary);
+                    let map = approvals.clone();
+                    tokio::spawn(async move {
+                        if let Some(yes) = map.lock().await.remove(&request.request_id) {
+                            let _ = yes.send(true);
+                        }
+                    });
+                }
+                SessionEvent::Executed { action_summary, output, .. } => println!("  feito: {action_summary} -> {output}"),
+                SessionEvent::Failed { message, .. } => println!("  falhou: {message}"),
+                _ => {}
+            })
+            .await;
+        println!("fim: {result:?}");
     }
 }

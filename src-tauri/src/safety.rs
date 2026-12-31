@@ -676,6 +676,8 @@ mod tests {
             visible_windows: vec![],
             screenshot_base64: None,
             screenshot_mime: None,
+            focus: None,
+            work_frame: None,
         }
     }
 

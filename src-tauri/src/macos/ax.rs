@@ -10,7 +10,7 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
-use core_graphics::geometry::{CGPoint, CGSize};
+use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -31,6 +31,8 @@ extern "C" {
         out: *mut CFArrayRef,
     ) -> i32;
     fn AXUIElementSetAttributeValue(el: AXUIElementRef, name: CFStringRef, value: CFTypeRef) -> i32;
+    fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, out: *mut AXUIElementRef) -> i32;
+    fn AXUIElementPerformAction(el: AXUIElementRef, name: CFStringRef) -> i32;
     fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, seconds: f32) -> i32;
     fn AXUIElementGetTypeID() -> usize;
     fn AXValueGetTypeID() -> usize;
@@ -75,6 +77,9 @@ pub struct Inspection {
     pub elements: Vec<UiElement>,
     pub page: Option<WebPage>,
     pub windows: Vec<VisibleWindow>,
+    pub focus: Option<String>,
+    /// The window being worked on, or the panel that came down over it.
+    pub work_frame: Option<Rect>,
 }
 
 /// Chrome only starts to describe its pages two seconds after the last time it was asked, so asking
@@ -188,6 +193,7 @@ fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<Rect> {
 
 struct OnScreen {
     pid: i32,
+    frame: Option<Rect>,
     window: VisibleWindow,
 }
 
@@ -210,8 +216,15 @@ fn windows_on_screen() -> Vec<OnScreen> {
                 return None;
             }
             let app = text(get("kCGWindowOwnerName").as_ref());
+            let frame = get("kCGWindowBounds")
+                .filter(|v| v.instance_of::<CFDictionary>())
+                .and_then(|v| CGRect::from_dict_representation(&unsafe {
+                    CFDictionary::wrap_under_get_rule(v.as_CFTypeRef() as CFDictionaryRef)
+                }))
+                .map(|r| Rect { x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height });
             (!app.is_empty()).then(|| OnScreen {
                 pid,
+                frame,
                 window: VisibleWindow { app, title: text(get("kCGWindowName").as_ref()) },
             })
         })
@@ -227,6 +240,86 @@ fn target_pid(windows: &[OnScreen]) -> Option<i32> {
         .map(|app| app.processIdentifier())
         .filter(|pid| *pid > 0 && *pid != own_pid);
     front.or_else(|| windows.first().map(|w| w.pid))
+}
+
+/// What a mouse can also do through Accessibility, with nothing in the way of it.
+const PRESSABLE: [&str; 6] =
+    ["AXButton", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXPopUpButton", "AXDisclosureTriangle"];
+
+fn inside(frame: &Rect, x: f64, y: f64) -> bool {
+    x >= frame.x && x < frame.x + frame.width && y >= frame.y && y < frame.y + frame.height
+}
+
+/// Presses the button at a point of the app that is there, even with the bar over it. `None` when
+/// it is not a button of a normal window: pages listen to the mouse itself.
+pub fn press_at(x: f64, y: f64) -> Option<bool> {
+    let pid = windows_on_screen().into_iter().find(|w| w.frame.as_ref().is_some_and(|f| inside(f, x, y)))?.pid;
+    let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
+    unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 1.0) };
+    let mut out: AXUIElementRef = std::ptr::null();
+    let status = unsafe { AXUIElementCopyElementAtPosition(app.0.as_CFTypeRef(), x as f32, y as f32, &mut out) };
+    if status != 0 || out.is_null() {
+        return None;
+    }
+    let mut at = Element(unsafe { CFType::wrap_under_create_rule(out) });
+    let mut button = None;
+    // The point can be on the picture or the text inside the button.
+    for depth in 0..30 {
+        let role = text(at.attribute("AXRole").as_ref());
+        if role == "AXWebArea" {
+            return None;
+        }
+        let parent = at.attribute("AXParent").and_then(|p| Element::from_type(&p));
+        if button.is_none() && depth < 3 && PRESSABLE.contains(&role.as_str()) {
+            button = Some(at);
+        }
+        match parent {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    let button = button?;
+    if button.attribute("AXEnabled").and_then(|v| v.downcast::<CFBoolean>()).map(bool::from) == Some(false) {
+        return Some(false);
+    }
+    unsafe { AXUIElementSetMessagingTimeout(button.0.as_CFTypeRef(), 1.0) };
+    let press = CFString::new("AXPress");
+    match unsafe { AXUIElementPerformAction(button.0.as_CFTypeRef(), press.as_concrete_TypeRef()) } {
+        0 => Some(true),
+        // The app got it and is busy with what it opened. What changes on screen tells the rest.
+        CANNOT_COMPLETE => Some(true),
+        _ => None,
+    }
+}
+
+const CANNOT_COMPLETE: i32 = -25204;
+
+/// The first click on a window behind only brings it to the front, and the button in it does not
+/// get it. After the person's yes, the window in front is the bar.
+pub async fn bring_forward(x: f64, y: f64) {
+    let Some(pid) = windows_on_screen()
+        .into_iter()
+        .find(|w| w.frame.as_ref().is_some_and(|f| inside(f, x, y)))
+        .map(|w| w.pid)
+    else {
+        return;
+    };
+    let is_front = || {
+        NSWorkspace::sharedWorkspace().frontmostApplication().is_some_and(|app| app.processIdentifier() == pid)
+    };
+    if is_front() {
+        return;
+    }
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        if is_front() {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            return;
+        }
+    }
 }
 
 /// Typing goes to whoever has the focus. When that is the bar, hands the focus to the app behind it.
@@ -308,7 +401,19 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         .or_else(|| windows.iter().find(|w| w.pid == pid).map(|w| w.window.title.clone()))
         .unwrap_or_default();
 
-    let (elements, page) =
+    let focus = Some(&app)
+        .filter(|_| max_elements > 0)
+        .and_then(|app| app.attribute("AXFocusedUIElement"))
+        .and_then(|e| Element::from_type(&e))
+        .map(|e| {
+            let at = frame(e.attribute("AXPosition").as_ref(), e.attribute("AXSize").as_ref());
+            format!("{} {:?}", text(e.attribute("AXRole").as_ref()), at.map(|r| (r.x as i64, r.y as i64)))
+        });
+    let own_frame = window
+        .as_ref()
+        .filter(|_| max_elements > 0)
+        .and_then(|w| frame(w.attribute("AXPosition").as_ref(), w.attribute("AXSize").as_ref()));
+    let (elements, page, sheet) =
         window.filter(|_| max_elements > 0).map(|w| read_window(w, max_elements)).unwrap_or_default();
     if max_elements > 0 && page.is_none() && is_chromium(&bundle_id) {
         ask_for_pages(pid, true);
@@ -320,6 +425,8 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         elements,
         page,
         windows: windows.into_iter().map(|w| w.window).collect(),
+        focus,
+        work_frame: sheet.or(own_frame),
     })
 }
 
@@ -375,11 +482,12 @@ impl Node {
     }
 }
 
-fn read_window(window: Element, max_elements: usize) -> (Vec<UiElement>, Option<WebPage>) {
+fn read_window(window: Element, max_elements: usize) -> (Vec<UiElement>, Option<WebPage>, Option<Rect>) {
     let reader = Reader::new();
     let deadline = Instant::now() + TIME_LIMIT;
     let mut found = Vec::new();
     let mut page = None;
+    let mut sheet = None;
     let mut queue = VecDeque::from([window]);
     let mut seen = 0;
     while let Some(element) = queue.pop_front() {
@@ -393,13 +501,20 @@ fn read_window(window: Element, max_elements: usize) -> (Vec<UiElement>, Option<
             page.get_or_insert((element, node));
             continue;
         }
+        if node.role == "AXSheet" {
+            // Nothing else in the window answers while it is open, so its buttons come first.
+            sheet = node.bounds.clone();
+            found.clear();
+            queue = node.children.into_iter().collect();
+            continue;
+        }
         found.extend(node.control(found.len() + 1));
         queue.extend(node.children.into_iter().take(60));
     }
-    let Some((element, node)) = page else { return (found, None) };
+    let Some((element, node)) = page.filter(|_| sheet.is_none()) else { return (found, None, sheet) };
     found.truncate(BROWSER_CONTROLS.min(max_elements));
     let page = read_page(&reader, &element, node, &mut found, max_elements);
-    (found, Some(page))
+    (found, Some(page), None)
 }
 
 /// Reads the page in the order a person would, from the part on screen down.

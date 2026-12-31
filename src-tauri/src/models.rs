@@ -356,7 +356,7 @@ pub struct CliBridgeStatus {
     pub install_hint: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rect {
     pub x: f64,
@@ -407,6 +407,12 @@ pub struct ScreenContext {
     /// Every window on screen, front to back. A blocked app can be visible without being in front.
     #[serde(default)]
     pub visible_windows: Vec<VisibleWindow>,
+    /// What has the keyboard, only to notice when it changes.
+    #[serde(default)]
+    pub focus: Option<String>,
+    /// The window being worked on, or the panel that came down over it.
+    #[serde(default)]
+    pub work_frame: Option<Rect>,
     pub screenshot_base64: Option<String>,
     pub screenshot_mime: Option<String>,
 }
@@ -601,6 +607,9 @@ pub enum SessionEvent {
         injection_warnings: Vec<String>,
         /// No screenshot was taken because a blocked app is visible on screen.
         picture_withheld: bool,
+        /// So the bar can step aside.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        work_frame: Option<Rect>,
     },
     /// The model's sentence, sent again each time it grows.
     Saying {
