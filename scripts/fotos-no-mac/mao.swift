@@ -48,16 +48,18 @@ func stats(_ file: String, _ r: CGRect, _ ink: [Double]) {
     let l = c.map { v -> Double in let s = v / 255; return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4) }
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
   }
-  var sum = [0.0, 0.0, 0.0], sq = 0.0, worst = 99.0
+  var sum = [0.0, 0.0, 0.0], sq = 0.0, contrasts: [Double] = []
   for i in 0..<(w * h) {
     let c = (0..<3).map { Double(px[i * 4 + $0]) }
     for j in 0..<3 { sum[j] += c[j] }
     let g = (c[0] + c[1] + c[2]) / 3
     sq += g * g
     let (p, q) = (light(c), light(ink))
-    worst = min(worst, (max(p, q) + 0.05) / (min(p, q) + 0.05))
+    contrasts.append((max(p, q) + 0.05) / (min(p, q) + 0.05))
   }
   let n = Double(w * h), mean = sum.map { $0 / n }, gray = mean.reduce(0, +) / 3
+  // Um décimo fica de fora: é a beirada de letras e botões que caíram no pedaço.
+  let worst = contrasts.sorted()[contrasts.count / 10]
   print(String(format: "cor %.0f %.0f %.0f, variação %.1f, pior contraste do texto %.1f", mean[0], mean[1], mean[2], max(0, sq / n - gray * gray).squareRoot(), worst))
 }
 
@@ -96,6 +98,11 @@ case "key":
   for down in [true, false] {
     CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)?.post(tap: .cghidEventTap); pause(0.03)
   }
+case "held":
+  // Command, shift, option e control que o Mac acredita estarem apertados.
+  let f = CGEventSource.flagsState(.combinedSessionState)
+  print([(CGEventFlags.maskCommand, "command"), (.maskShift, "shift"), (.maskAlternate, "option"), (.maskControl, "control")]
+    .filter { f.contains($0.0) }.map { $0.1 }.joined(separator: " "))
 case "screen":
   let b = CGDisplayBounds(CGMainDisplayID()); print(Int(b.width), Int(b.height))
 default: exit(2)

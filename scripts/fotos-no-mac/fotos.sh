@@ -64,6 +64,7 @@ for look in claro escuro; do
   foto "$look-6-trabalhando"
   sleep 6; foto "$look-7-notas"
   tem "Escrevi" "a nota conta:"
+  presas="$(mao held)"; [ -z "$presas" ] && certo "nenhuma tecla ficou presa depois do atalho" || errado "ficou presa: $presas"
   mao click "$X" "$Y"; sleep 0.6
   mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 4; foto "$look-8-autorizacao"
   tem "Agora não"; tem "Parar"; tem "$SOMA" "recolhida, continua lá:"

@@ -557,11 +557,26 @@ fn press_code(code: CGKeyCode, flags: CGEventFlags) -> Result<(), String> {
     down.set_flags(flags);
     down.post(CGEventTapLocation::HID);
 
-    let up = CGEvent::new_keyboard_event(source, code, false)
+    let up = CGEvent::new_keyboard_event(source.clone(), code, false)
         .map_err(|_| "Falha ao criar keyup.".to_string())?;
     up.set_flags(flags);
     up.post(CGEventTapLocation::HID);
 
+    // The last event says ⌘ was down, and macOS goes on believing it: the next clicks and letters
+    // would arrive as ⌘ clicks and shortcuts. Only the release of the key itself ends it.
+    for (flag, key) in [
+        (CGEventFlags::CGEventFlagCommand, 55),
+        (CGEventFlags::CGEventFlagShift, 56),
+        (CGEventFlags::CGEventFlagAlternate, 58),
+        (CGEventFlags::CGEventFlagControl, 59),
+    ] {
+        if flags.contains(flag) {
+            let release = CGEvent::new_keyboard_event(source.clone(), key, false)
+                .map_err(|_| "Falha ao soltar a tecla do atalho.".to_string())?;
+            release.set_flags(CGEventFlags::empty());
+            release.post(CGEventTapLocation::HID);
+        }
+    }
     Ok(())
 }
 
