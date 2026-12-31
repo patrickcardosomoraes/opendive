@@ -116,6 +116,7 @@ pub fn build_cli_args(kind: ProviderKind, model: &str, full_prompt: &str) -> Vec
             model.to_string(),
             "--output-format".to_string(),
             "text".to_string(),
+            "--no-session-persistence".to_string(),
         ],
         ProviderKind::CodexCli => vec![
             "exec".to_string(),
@@ -168,8 +169,31 @@ pub async fn call_subscription_cli(
         }
     }
 
-    let combined_prompt = format!("{system_prompt}\n\n---\n\n{user_prompt}");
+    let enriched_user_prompt = match temp_screenshot {
+        Some(ref img_path) => format!(
+            "{user_prompt}\nSCREENSHOT FILE PATH: {}\n",
+            img_path.to_string_lossy()
+        ),
+        None => user_prompt.to_string(),
+    };
+    let combined_prompt = format!("{system_prompt}\n\n---\n\n{enriched_user_prompt}");
     let mut args = build_cli_args(profile.kind, model, &combined_prompt);
+
+    // Restrict Claude Code built-in tools so it never hangs waiting on interactive Bash permission,
+    // allowing only Read on temp_dir when a screenshot file is attached.
+    if profile.kind == ProviderKind::ClaudeCodeCli {
+        if let Some(ref img_path) = temp_screenshot {
+            args.push("--tools".to_string());
+            args.push("Read".to_string());
+            if let Some(parent) = img_path.parent() {
+                args.push("--add-dir".to_string());
+                args.push(parent.to_string_lossy().to_string());
+            }
+        } else {
+            args.push("--tools".to_string());
+            args.push(String::new());
+        }
+    }
 
     // Attach image flag for Codex CLI (`--image <path>`) when screenshot exists
     if profile.kind == ProviderKind::CodexCli {
@@ -179,11 +203,12 @@ pub async fn call_subscription_cli(
         }
     }
 
-    let output_res = tokio::time::timeout(
-        Duration::from_secs(75),
-        Command::new(&bin_path).args(&args).output(),
-    )
-    .await;
+    let mut cmd = Command::new(&bin_path);
+    cmd.args(&args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+
+    let output_res = tokio::time::timeout(Duration::from_secs(75), cmd.output()).await;
 
     if let Some(ref p) = temp_screenshot {
         let _ = fs::remove_file(p);

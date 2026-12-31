@@ -53,6 +53,51 @@ struct JxaElement {
 }
 
 const JXA_INSPECT_SCRIPT: &str = r#"
+ObjC.import("CoreGraphics");
+ObjC.import("Foundation");
+
+function resolveTopTargetProcess(se) {
+  let front = null;
+  try { front = se.applicationProcesses.whose({ frontmost: true })[0]; } catch (e) {}
+  if (front) {
+    let fname = "";
+    let fbundle = "";
+    try { fname = String(front.name() || ""); } catch (e) {}
+    try { fbundle = String(front.bundleIdentifier() || ""); } catch (e) {}
+    const isSelf = fname.toLowerCase() === "opendive" || fbundle === "dev.opendive.desktop";
+    if (!isSelf) {
+      return front;
+    }
+  }
+
+  // When OpenDive itself is frontmost (user clicked Executar inside OpenDive),
+  // inspect WindowServer z-order (layer 0) to target the window immediately behind OpenDive.
+  try {
+    const opts = $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements;
+    const rawList = $.CGWindowListCopyWindowInfo(opts, 0);
+    const list = ObjC.deepUnwrap(ObjC.castRefToObject(rawList)) || [];
+    for (let i = 0; i < list.length; i++) {
+      const w = list[i];
+      if (!w || Number(w.kCGWindowLayer) !== 0) continue;
+      const owner = String(w.kCGWindowOwnerName || "");
+      const pid = Number(w.kCGWindowOwnerPID || 0);
+      if (!owner || owner.toLowerCase() === "opendive" || owner === "Window Server") continue;
+      if (pid > 0) {
+        const matches = se.applicationProcesses.whose({ unixId: pid });
+        if (matches && matches.length > 0) {
+          return matches[0];
+        }
+      }
+      const byName = se.applicationProcesses.whose({ name: owner });
+      if (byName && byName.length > 0) {
+        return byName[0];
+      }
+    }
+  } catch (e) {}
+
+  return front;
+}
+
 function run(argv) {
   const maxElements = argv.length > 0 ? parseInt(argv[0], 10) : 60;
   const se = Application("System Events");
@@ -62,11 +107,11 @@ function run(argv) {
   const elements = [];
 
   try {
-    const front = se.applicationProcesses.whose({ frontmost: true })[0];
-    if (front) {
-      activeApp = front.name() || "Unknown";
-      try { bundleId = front.bundleIdentifier() || ""; } catch (e) {}
-      const wins = front.windows();
+    const target = resolveTopTargetProcess(se);
+    if (target) {
+      activeApp = target.name() || "Unknown";
+      try { bundleId = target.bundleIdentifier() || ""; } catch (e) {}
+      const wins = target.windows();
       if (wins && wins.length > 0) {
         const win = wins[0];
         try { windowTitle = win.name() || ""; } catch (e) {}
@@ -394,7 +439,16 @@ impl PlatformController for MacOsController {
     }
 }
 
+fn ensure_accessibility_trusted() -> Result<(), String> {
+    if unsafe { AXIsProcessTrusted() } {
+        Ok(())
+    } else {
+        Err("Permissão de Acessibilidade pendente no macOS (Ajustes do Sistema > Privacidade e Segurança > Acessibilidade). Ative (ou remova e adicione novamente) o OpenDive para enviar cliques e atalhos.".to_string())
+    }
+}
+
 fn perform_mouse_click(x: f64, y: f64, button: &str, clicks: u32) -> Result<(), String> {
+    ensure_accessibility_trusted()?;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "Não foi possível criar CGEventSource (verifique permissão de Acessibilidade).".to_string())?;
     let pt = CGPoint::new(x, y);
@@ -445,6 +499,7 @@ fn perform_mouse_click(x: f64, y: f64, button: &str, clicks: u32) -> Result<(), 
 }
 
 fn perform_scroll(x: f64, y: f64, delta_x: i32, delta_y: i32) -> Result<(), String> {
+    ensure_accessibility_trusted()?;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "Falha ao criar CGEventSource.".to_string())?;
     if let Ok(move_ev) = CGEvent::new_mouse_event(
@@ -462,6 +517,7 @@ fn perform_scroll(x: f64, y: f64, delta_x: i32, delta_y: i32) -> Result<(), Stri
 }
 
 fn perform_hotkey(keys: &[String]) -> Result<(), String> {
+    ensure_accessibility_trusted()?;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "Falha ao criar CGEventSource.".to_string())?;
 

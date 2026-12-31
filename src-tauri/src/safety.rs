@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,17 +19,20 @@ pub enum SafetyVerdict {
 #[derive(Debug, Clone, Default)]
 pub struct KillSwitch {
     tripped: Arc<AtomicBool>,
+    notify: Arc<Notify>,
 }
 
 impl KillSwitch {
     pub fn new() -> Self {
         Self {
             tripped: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(Notify::new()),
         }
     }
 
     pub fn trip(&self) {
         self.tripped.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
     }
 
     pub fn reset(&self) {
@@ -38,12 +42,21 @@ impl KillSwitch {
     pub fn is_tripped(&self) -> bool {
         self.tripped.load(Ordering::SeqCst)
     }
+
+    pub async fn cancelled(&self) {
+        let notified = self.notify.notified();
+        if self.is_tripped() {
+            return;
+        }
+        notified.await;
+    }
 }
 
 /// Checks if the currently focused application or window title matches the privacy blocklist.
 pub fn check_app_blocklist(context: &ScreenContext, policy: &SafetyPolicy) -> Option<String> {
     let app_lower = context.active_app.to_lowercase();
     let bundle_lower = context.bundle_id.to_lowercase();
+    let bundle_compact: String = bundle_lower.chars().filter(|c| !c.is_whitespace()).collect();
     let title_lower = context.window_title.to_lowercase();
 
     for blocked in &policy.blocked_apps {
@@ -51,7 +64,11 @@ pub fn check_app_blocklist(context: &ScreenContext, policy: &SafetyPolicy) -> Op
         if b.is_empty() {
             continue;
         }
-        if app_lower.contains(&b) || bundle_lower.contains(&b) {
+        let b_compact: String = b.chars().filter(|c| !c.is_whitespace()).collect();
+        if app_lower.contains(&b)
+            || bundle_lower.contains(&b)
+            || (!b_compact.is_empty() && bundle_compact.contains(&b_compact))
+        {
             return Some(format!(
                 "Captura bloqueada por privacidade: o app '{}' está na sua lista de bloqueio.",
                 context.active_app
@@ -393,6 +410,10 @@ mod tests {
         let policy = SafetyPolicy::default();
         let ctx_1p = sample_context("1Password", "Vault", vec![]);
         assert!(check_app_blocklist(&ctx_1p, &policy).is_some());
+
+        let mut ctx_keychain_pt = sample_context("Acesso às Chaves", "login", vec![]);
+        ctx_keychain_pt.bundle_id = "com.apple.keychainaccess".to_string();
+        assert!(check_app_blocklist(&ctx_keychain_pt, &policy).is_some());
 
         let ctx_bank = sample_context("Safari", "Nubank - Conta Corrente", vec![]);
         assert!(check_app_blocklist(&ctx_bank, &policy).is_some());

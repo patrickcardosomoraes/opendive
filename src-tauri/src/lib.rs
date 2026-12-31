@@ -189,18 +189,25 @@ fn sync_overlay_window(
     annotations: &[OverlayAnnotation],
     message: Option<&str>,
 ) {
+    let mut logical_w: Option<f64> = None;
+    let mut logical_h: Option<f64> = None;
+
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.set_ignore_cursor_events(true);
         if annotations.is_empty() && message.is_none() {
             let _ = overlay.hide();
         } else {
             if let Ok(Some(monitor)) = overlay.current_monitor() {
-                let sz = monitor.size();
-                let pos = monitor.position();
-                let _ = overlay.set_position(*pos);
-                let _ = overlay.set_size(*sz);
+                let scale = monitor.scale_factor().max(1.0);
+                let sz = monitor.size().to_logical::<f64>(scale);
+                let pos = monitor.position().to_logical::<f64>(scale);
+                logical_w = Some(sz.width);
+                logical_h = Some(sz.height);
+                let _ = overlay.set_position(tauri::Position::Logical(pos));
+                let _ = overlay.set_size(tauri::Size::Logical(sz));
             }
             let _ = overlay.show();
+            let _ = overlay.set_ignore_cursor_events(true);
         }
     }
 
@@ -209,6 +216,8 @@ fn sync_overlay_window(
         serde_json::json!({
             "annotations": annotations,
             "message": message,
+            "sourceWidth": logical_w,
+            "sourceHeight": logical_h,
         }),
     );
 }
@@ -234,9 +243,26 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        if let Some(main_win) = app.get_webview_window("main") {
+                        let key_str = shortcut.into_string().to_lowercase();
+                        if key_str.contains("escape") {
+                            let state = app.state::<AppState>();
+                            state.kill_switch.trip();
+                            let pending = state.pending_approvals.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let mut map = pending.lock().await;
+                                for (_, tx) in map.drain() {
+                                    let _ = tx.send(false);
+                                }
+                            });
+                            let _ = app.emit(
+                                "opendive://session-event",
+                                SessionEvent::Stopped {
+                                    reason: "Kill Switch global acionado pelo usuário.".to_string(),
+                                },
+                            );
+                        } else if let Some(main_win) = app.get_webview_window("main") {
                             let _ = main_win.show();
                             let _ = main_win.unminimize();
                             let _ = main_win.set_focus();
@@ -253,13 +279,16 @@ pub fn run() {
                 let _ = overlay.set_ignore_cursor_events(true);
             }
 
-            // Register default global summon shortcut (Cmd+Shift+Space on macOS / Ctrl+Shift+Space on Linux)
+            // Register global summon (Cmd+Shift+Space) and global emergency kill-switch (Cmd+Shift+Esc)
             #[cfg(desktop)]
             {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt;
                 let _ = app
                     .global_shortcut()
                     .register("CommandOrControl+Shift+Space");
+                let _ = app
+                    .global_shortcut()
+                    .register("CommandOrControl+Shift+Escape");
             }
             Ok(())
         })
