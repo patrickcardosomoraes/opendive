@@ -6,6 +6,9 @@
 .teach.wide {
   --w: 400px;
 }
+.teach-paused {
+  --w: 372px;
+}
 .teach .note-title {
   max-width: calc(100% - 24px);
 }

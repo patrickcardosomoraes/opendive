@@ -83,7 +83,7 @@ function Showing({ acts, hidden }: { acts: string[]; hidden: boolean }) {
       <p className="note-body">
         {hidden
           ? 'Um app protegido está na frente, então não estou guardando nada.'
-          : 'Para eu aprender a ler um valor, copie ele com ⌘C. Senhas não são gravadas.'}
+          : 'Para eu aprender a ler um valor, copie ele com ⌘C. No fim, volte para a tela do começo. Senhas não são gravadas.'}
       </p>
       {acts.length > 0 && (
         <ol className="steps">
@@ -228,10 +228,17 @@ function Plan({ plan, busy, teach }: { plan: Rehearsal; busy: boolean; teach: Te
   const several = plan.recipe.items.length > 0;
   const n = plan.items.length;
   const stuck = plan.blocked.length > 0;
+  // Nenhum dos itens à vista: começar agora só daria numa pausa.
+  const lost = !stuck && plan.notFound.length > 0 && plan.found.length === 0;
   return (
     <Note className="teach wide" role="alertdialog" aria-labelledby="plan-title">
       <h2 id="plan-title" className="note-title">
-        {stuck ? 'Assim eu não posso repetir' : several ? `Repetir para ${n === 1 ? '1 item' : `${n} itens`}?` : 'Repetir a tarefa?'}
+        {stuck
+          ? 'Assim eu não posso repetir'
+          : lost
+            ? 'Volte para a tela em que a tarefa começa'
+            : several ? `Repetir para ${n === 1 ? '1 item' : `${n} itens`}?`
+              : 'Repetir a tarefa?'}
       </h2>
       <p className="note-body">Este foi só o ensaio: nada foi clicado nem mudado.</p>
       <Lines title="Impede de começar" lines={plan.blocked} risk />
@@ -245,7 +252,12 @@ function Plan({ plan, busy, teach }: { plan: Rehearsal; busy: boolean; teach: Te
           Mudar os passos
         </button>
         <span className="ask-space" />
-        {!stuck && (
+        {lost && (
+          <button type="button" className="btn btn-small btn-go" disabled={busy} onClick={() => teach.rehearse(plan.recipe)}>
+            Ensaiar de novo
+          </button>
+        )}
+        {!stuck && !lost && (
           <button type="button" className="btn btn-small btn-go" disabled={!armed || busy} onClick={() => teach.repeat(plan)}>
             {several && n > 1 ? `Repetir os ${n}` : 'Repetir'}
           </button>
@@ -265,7 +277,7 @@ function PausedCard({ paused, onAnswer }: { paused: Paused; onAnswer: (id: strin
   }, []);
   const answer = (choice: RepeatChoice) => () => onAnswer(paused.id, choice);
   return (
-    <Note className="ask" role="alertdialog" aria-labelledby="paused-title">
+    <Note className="ask teach-paused" role="alertdialog" aria-labelledby="paused-title">
       <h2 id="paused-title">{paused.person ? 'Esta parte é sua' : 'Parei, porque a tela não é a esperada'}</h2>
       <p className="ask-claim">
         {paused.item && `Item ${paused.item}. `}

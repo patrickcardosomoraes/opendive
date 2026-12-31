@@ -263,16 +263,21 @@ impl PlatformController for SimulatedMacController {
                 Act::Click { role: "AXLink".into(), title: "Nota 1042".into() },
                 Act::Copied { text: "Tecidos Aurora".into() },
                 Act::Copied { text: "R$ 1.250,00".into() },
+                Act::Press { keys: vec!["cmd".into(), "left".into()] },
             ];
             for act in acts {
                 std::thread::sleep(std::time::Duration::from_millis(1400));
                 if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     return;
                 }
-                let opens = matches!(act, Act::Click { .. });
+                let open = match act {
+                    Act::Click { .. } => Some(Some("1042".to_string())),
+                    Act::Press { .. } => Some(None),
+                    _ => None,
+                };
                 let _ = tell.send((std::time::Instant::now(), act));
-                if let Some(notes) = notes.lock().unwrap().as_mut().filter(|_| opens) {
-                    notes.open = Some("1042".into());
+                if let (Some(notes), Some(open)) = (notes.lock().unwrap().as_mut(), open) {
+                    notes.open = open;
                 }
             }
         });

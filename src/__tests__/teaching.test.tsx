@@ -93,7 +93,7 @@ describe('ensinar uma tarefa', () => {
     expect(await screen.findByText(/Senhas não são gravadas/)).toBeInTheDocument();
     teach({ kind: 'act', text: 'Clicou em “Nota 1042”' });
     expect(screen.getByText('Clicou em “Nota 1042”')).toBeInTheDocument();
-    expect(screen.getByText('Aprendendo · 1 passo')).toBeInTheDocument();
+    expect(screen.getByText('1 passo')).toBeInTheDocument();
     teach({ kind: 'private', on: true });
     expect(screen.getByText(/não estou guardando nada/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Terminar' }));
@@ -129,11 +129,23 @@ describe('ensinar uma tarefa', () => {
     expect(screen.queryByRole('button', { name: /^Repetir/ })).not.toBeInTheDocument();
   });
 
+  it('pede para voltar ao começo quando nenhum item está à vista', async () => {
+    const { user, rehearse } = await open([recipe]);
+    rehearse.mockResolvedValueOnce(plan({ found: [], notFound: ['Nota 1042', 'Nota 1043'] }));
+    rehearse.mockResolvedValueOnce(plan({ id: 'p2' }));
+    await user.click(await screen.findByRole('button', { name: 'Abrir Ler nota' }));
+    await user.click(await screen.findByRole('button', { name: 'Guardar e ensaiar' }));
+    expect(await screen.findByText('Volte para a tela em que a tarefa começa')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Repetir/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Ensaiar de novo' }));
+    expect(await screen.findByRole('button', { name: 'Repetir os 2' })).toBeDisabled();
+  });
+
   it('para quando a tela é outra, espera a pessoa e termina com o recibo', async () => {
     const { user, repeat, answer } = await open();
     repeat({ kind: 'started', name: 'Ler nota', total: 2 });
     repeat({ kind: 'step', item: '1042', index: 0, text: 'Ler “Valor total”' });
-    expect(screen.getByText('1 de 2 · Ler “Valor total”')).toBeInTheDocument();
+    expect(screen.getByText('Repetindo 1 de 2')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Parar' })).toBeInTheDocument();
     repeat({ kind: 'item', result: receipt.items[0], index: 0 });
     expect(screen.getByText('R$ 1.250,00')).toBeInTheDocument();

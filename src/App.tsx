@@ -287,11 +287,11 @@ export function App() {
           stage.at === 'teaching'
             ? stage.acts.length === 0
               ? 'Mostre a tarefa'
-              : `Aprendendo · ${stage.acts.length === 1 ? '1 passo' : `${stage.acts.length} passos`}`
+              : stage.acts.length === 1 ? '1 passo' : `${stage.acts.length} passos`
             : repeating
               ? stage.paused
                 ? 'Esperando você'
-                : `${stage.total > 1 ? `${stage.index + 1} de ${stage.total} · ` : ''}${stage.now}`
+                : stage.total > 1 ? `Repetindo ${stage.index + 1} de ${stage.total}` : stage.now
               : doingNow(chat)
         }
         teaching={stage.at === 'teaching' ? { onFinish: teach.finish, onCancel: teach.cancel, ending: stage.ending } : null}
@@ -330,6 +330,7 @@ export function App() {
           onOpenPane={openPane}
           onReopen={reopen}
           onInstall={install}
+          onTeach={teach.openList}
           onPickIdea={(text, mode) => {
             if (mode !== config.mode) changeMode(mode);
             setDraft((d) => ({ text, id: d.id + 1 }));

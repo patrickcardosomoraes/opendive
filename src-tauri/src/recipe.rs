@@ -94,6 +94,7 @@ impl Act {
             Act::Copied { text } => format!("Copiou “{}”", safe_to_keep(text).unwrap_or("algo que não guardei")),
             Act::Wrote { text } => format!("Escreveu “{}”", safe_to_keep(text).unwrap_or("algo que não guardei")),
             Act::Secret => "Digitou uma senha, que não gravei".to_string(),
+            Act::Press { keys } if goes_back(keys) => "Voltou para a página anterior".to_string(),
             Act::Press { keys } => format!("Usou o atalho {}", keys.join(" + ")),
         }
     }
