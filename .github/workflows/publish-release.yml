@@ -1,0 +1,69 @@
+name: Publish macOS DMG Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "GitHub Actions run ID containing OpenDive-macOS-Universal artifact"
+        required: true
+        type: string
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built macOS DMG artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist-dmg
+          gh run download "${{ inputs.run_id }}" \
+            -R "${{ github.repository }}" \
+            -n OpenDive-macOS-Universal \
+            -D dist-dmg
+          ls -lh dist-dmg
+
+      - name: Create or update GitHub Release with DMG
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DMG_FILE=$(ls dist-dmg/*.dmg | head -n 1)
+          TAG="${{ inputs.tag }}"
+          REPO="${{ github.repository }}"
+          DMG_NAME=$(basename "$DMG_FILE")
+
+          cat <<EOF > release_notes.md
+          ## OpenDive ${TAG} — macOS Universal (Apple Silicon + Intel)
+
+          Agente desktop open-source de controle de computador e guia visual multi-LLM para macOS construído em Tauri v2.
+
+          ### Destaques
+          - **Assinaturas via CLIs oficiais:** Claude Pro/Max (\`claude login\`), ChatGPT Plus/Pro (\`codex login\`), Google AI/Gemini (\`gemini\`).
+          - **APIs Diretas (BYOK) + Modelos Locais:** Gemini, Anthropic, OpenAI, OpenRouter (chaves no Keychain do macOS) e Ollama/MLX 100% offline.
+          - **3 Modos:** Guia Visual (overlay transparente *click-through* com zero cliques), Copiloto (confirmação em ações sensíveis) e Autônomo.
+          - **Privacidade & Segurança:** Lista de bloqueio automática (1Password, Keychain, bancos), scanner de prompt injection, auditoria local em JSONL e Kill Switch (\`Esc\` 2x).
+
+          ### Instalação rápida no macOS (1 comando no Terminal)
+          \`\`\`bash
+          curl -fL "https://github.com/${REPO}/releases/download/${TAG}/${DMG_NAME}" -o /tmp/OpenDive.dmg && hdiutil attach /tmp/OpenDive.dmg -nobrowse -quiet && rm -rf /Applications/OpenDive.app && cp -R "/Volumes/OpenDive/OpenDive.app" /Applications/ && hdiutil detach "/Volumes/OpenDive" -quiet && xattr -cr /Applications/OpenDive.app && open /Applications/OpenDive.app
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG_FILE" --clobber -R "$REPO"
+          else
+            gh release create "$TAG" "$DMG_FILE" \
+              -R "$REPO" \
+              --target main \
+              --title "OpenDive ${TAG} (macOS Universal)" \
+              --notes-file release_notes.md
+          fi
