@@ -209,7 +209,7 @@ Pontos a olhar com atenção:
 
 ## 2. MCP: outros agentes usando o OpenDive
 
-**Pronto na 1.8.0, menos o botão no orbe.** Falta provar no Mac do Patrick com o Claude Code, o Codex e o orbe dele.
+**Pronto na 1.8.0, menos o botão no orbe.** Falta provar em um Mac de uso diário, com o Claude Code, o Codex e o orbe de verdade.
 
 O OpenDive continua sendo um app separado. O orbe, o Claude Code e o Codex pedem coisas a ele por MCP, e o OpenDive decide o que pode.
 
