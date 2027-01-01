@@ -471,7 +471,7 @@ impl AgentRuntime {
             Does::Press { .. } => {
                 let action = step.action(item).expect("a shortcut is an action");
                 self.act(config, step, item, &action, &screen).await?;
-                self.settle(config, &action, &screen).await;
+                self.settle(config, &action, &screen, true).await;
             }
             Does::OpenApp | Does::Person { .. } => {}
         }

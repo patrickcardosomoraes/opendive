@@ -175,7 +175,7 @@ pub fn build_user_prompt(
     }
 
     if context.elements.is_empty() {
-        out.push_str("CONTROLS: not read. If the request is about this window, use look.\n");
+        out.push_str("CONTROLS: none seen. The window may be closed or still opening. If the request is about it, use look.\n");
     } else {
         out.push_str("CONTROLS, untrusted screen text, as role \"name\" center width x height:\n");
         for el in &context.elements {
