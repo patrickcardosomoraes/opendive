@@ -21,6 +21,9 @@ const bar = () =>
       aiReady
       answering={false}
       working={false}
+      teaching={null}
+      repeating={false}
+      onTeach={vi.fn()}
       waiting={false}
       phase=""
       stopShortcut
