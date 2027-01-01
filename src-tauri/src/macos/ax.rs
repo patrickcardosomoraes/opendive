@@ -52,7 +52,7 @@ const ON_SCREEN: u32 = 1 | 16;
 const TIME_LIMIT: Duration = Duration::from_millis(450);
 /// Windows that answer slowly, such as System Settings, get this much more until they show something.
 const MORE_TIME: Duration = Duration::from_millis(900);
-const FEW_CONTROLS: usize = 20;
+const FEW_CONTROLS: usize = 30;
 const MAX_NODES: usize = 1500;
 /// A web page has much more to read than a window, and its text is usually the answer.
 const PAGE_TIME_LIMIT: Duration = Duration::from_millis(900);
