@@ -58,6 +58,8 @@ def behind(asked, goal, turn):
         if "NOT CONFIRMED" in done:
             waited = "NOT CONFIRMED" not in done.strip().splitlines()[-1]
             return plan("Cliquei em Guardar, mas não consegui confirmar.", done=True) if waited else plan("Vou conferir.", {"type": "wait", "ms": 1000})
+        if "Digitar" in done and "may show the result late" in done:
+            return plan("Cliquei em Guardar, mas não consegui confirmar.", done=True)
         if "Digitar" in done or turn > 14:
             return plan("O formulário não guardou.", done=True)
         field, others = press(asked, "Nome"), press(asked, "Urgente", "Guardar")

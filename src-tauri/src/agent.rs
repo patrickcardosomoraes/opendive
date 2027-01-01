@@ -1455,7 +1455,9 @@ impl AgentRuntime {
                 let flag = (!seen.warnings.is_empty()).then(|| "prompt_injection_warning_present".to_string());
                 record("executed", flag, Some(timing));
                 emit(SessionEvent::Executed { step, action_summary: summary.clone(), output: output.clone() });
-                history.push(format!("{summary}: {output}"));
+                // What a covered page shows can be from before the click.
+                let late = if self.is_covered(action) { ". The app is covered by other windows and may show the result late: not seeing it does not mean that it failed" } else { "" };
+                history.push(format!("{summary}: {output}{late}"));
                 Step::Next
             }
             Err(err) => {

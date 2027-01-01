@@ -83,6 +83,8 @@ espera "Abri as informações" 30 && certo "disse que abriu" || { errado "não t
 no "System Settings" "macOS" 5 && mao texts "$(pgrep -x "System Settings")" | grep -qE "AXStaticText (Name|Chip|Memory|Serial number)" && certo "os Ajustes estão em Sobre" || { errado "os Ajustes não estão em Sobre"; mao texts "$(pgrep -x "System Settings")" | cut -d' ' -f5- | tail -25 | cut -c1-70 | paste -sd'|' -; }
 foto "2-sobre"
 pede "No Finder, passa por Aplicativos, Documentos e Transferências"
+# As pastas da barra lateral só abrem com o Finder na frente: ele pergunta antes.
+espera "Pode trazer" 20 && { certo "pediu a tela para trocar de pasta"; aperta "Pode trazer"; } || errado "não pediu a tela"
 espera "Passei pelas três" 40 && certo "disse que passou" || { errado "não terminou"; recebeu; }
 mao texts "$(pgrep -x Finder)" | grep -q "AXWindow Downloads" && certo "o Finder está em Downloads" || { errado "o Finder não está em Downloads"; mao texts "$(pgrep -x Finder)" | grep AXWindow; }
 foto "3-finder"

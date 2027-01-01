@@ -223,6 +223,9 @@ pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
             return if enter(&at, in_page) { Ok(FIELD_READY.to_string()) } else { Err(NEEDS_FRONT.to_string()) };
         } else if is_off(&at) && kind != "AXStaticText" && kind != "AXImage" {
             return Err("Este botão está desativado agora.".to_string());
+        } else if kind == "AXRow" && is_app(pid, "com.apple.finder") {
+            // The Finder marks the folder and does not go to it.
+            return Err(NEEDS_FRONT.to_string());
         } else if kind == "AXRow" && select(&at) {
             return done;
         } else if (in_page || can(&at, "AXPress")) && perform(&at, "AXPress") {
@@ -251,6 +254,17 @@ fn send(pid: i32, code: CGKeyCode, letter: Option<&str>, flags: CGEventFlags) ->
         }
         event.post_to_pid(pid);
     }
+    Ok(())
+}
+
+/// Lets go of a key that nobody pressed. It does nothing by itself, but an app behind only counts a text that was put
+/// in it as a change once something reaches it. Without this, the document closes without asking about saving.
+fn wake(pid: i32) -> Result<(), String> {
+    let failed = |_| "Não consegui avisar o app do texto novo.".to_string();
+    let source = CGEventSource::new(CGEventSourceStateID::Private).map_err(failed)?;
+    let event = CGEvent::new_keyboard_event(source, 124, false).map_err(failed)?;
+    event.set_flags(CGEventFlags::empty());
+    event.post_to_pid(pid);
     Ok(())
 }
 
@@ -305,6 +319,9 @@ pub async fn write(pid: i32, text: String, press_enter: bool, last: Option<(f64,
         };
         (done, in_page, before)
     };
+    if done {
+        wake(pid)?;
+    }
     done |= text.is_empty();
     if !done {
         for letter in text.chars() {

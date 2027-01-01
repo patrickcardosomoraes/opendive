@@ -22,7 +22,8 @@ Botões, links e menus são acionados pela Acessibilidade do macOS, e as letras 
 | Em segundo plano | Precisa da tela |
 | --- | --- |
 | Botões, links, caixas e campos em Safari, Chrome e apps em Electron, a base do Slack e do Notion | Botão direito, arrastar e clicar em lugar sem botão |
-| Apps do Mac: Calculadora, Notas Autoadesivas, Ajustes do Sistema, Finder | Apps que desenham a própria tela, como jogos, Blender e a área de desenho do Figma |
+| Apps do Mac: Calculadora, Editor de Texto, Notas Autoadesivas, Ajustes do Sistema, janela nova no Finder | Trocar de pasta pela barra lateral do Finder |
+| | Apps que desenham a própria tela, como jogos, Blender e a área de desenho do Figma |
 | ⌘N, fechar a janela e rolar a página | Salvar, selecionar tudo, imprimir e localizar por atalho: o macOS desliga esses comandos num app que está atrás |
 | | Página do Chrome ou app em Electron que ficou totalmente coberto desde que abriu |
 | | Copiar e colar, que usam o texto copiado da pessoa: atrás, só quando o pedido é sobre isso |
