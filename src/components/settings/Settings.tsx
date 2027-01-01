@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import type { SettingsSection } from '../../types/opendive';
-import { IconBack, IconBrain, IconClock, IconGear, IconKey, IconShield } from '../Icons';
+import { IconBack, IconBrain, IconClock, IconGear, IconKey, IconPlug, IconShield } from '../Icons';
 
 export const SECTIONS: { id: SettingsSection; label: string; icon: () => React.JSX.Element }[] = [
   { id: 'ai', label: 'IA', icon: IconBrain },
   { id: 'permissions', label: 'Permissões', icon: IconKey },
   { id: 'safety', label: 'Proteção', icon: IconShield },
+  { id: 'agents', label: 'Agentes', icon: IconPlug },
   { id: 'history', label: 'Histórico', icon: IconClock },
   { id: 'general', label: 'Geral', icon: IconGear },
 ];

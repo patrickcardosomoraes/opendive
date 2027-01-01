@@ -27,7 +27,7 @@ export interface Conversation {
   items: ChatItem[];
   /** Conta as tarefas da conversa: separa as falas e os passos de uma e de outra. */
   task: number;
-  /** Agente externo que pediu a tarefa (etapa do MCP). Vazio quando o pedido é da própria pessoa. */
+  /** Agente externo que pediu a tarefa. Vazio quando o pedido é da própria pessoa. */
   requestedBy: string | null;
   /** O que está acontecendo enquanto não há um passo em andamento. */
   phase: string;

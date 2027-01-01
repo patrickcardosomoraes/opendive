@@ -419,3 +419,24 @@ select {
 .models-note + .models-note {
   margin-top: 12px;
 }
+
+/* Agentes */
+
+.none-yet,
+.connect > p {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.connect > p {
+  max-width: 54ch;
+  margin-bottom: 12px;
+}
+.connect .command + .command {
+  margin-top: 14px;
+}
+.connect .command code {
+  background: var(--surface-2);
+}
+.group .row .btn {
+  background: var(--surface-3);
+}

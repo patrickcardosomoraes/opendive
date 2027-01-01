@@ -43,6 +43,17 @@ npm install -g @google/gemini-cli && gemini                     # Google
 
 O que as proteções não garantem: a imagem da tela vai para a IA que você escolheu, a não ser que ela rode no seu Mac, e a detecção de texto suspeito não pega tudo. Acompanhe a barra enquanto ele trabalha.
 
+## Outros agentes
+
+O Claude Code, o Codex e outros programas com MCP podem pedir tarefas ao OpenDive aberto:
+
+```bash
+claude mcp add --transport stdio --scope user opendive -- /Applications/OpenDive.app/Contents/MacOS/opendive-mcp
+codex mcp add opendive -- /Applications/OpenDive.app/Contents/MacOS/opendive-mcp
+```
+
+Na primeira vez, a barra pergunta se você quer conectar. Cada pedido mostra de quem é, e nenhum agente se autoriza: apagar, enviar, pagar e rodar comandos continuam esperando o seu sim na barra. Em **Ajustes**, **Agentes**, você vê e desconecta cada um.
+
 ## Rodar no Mac
 
 Precisa de macOS 13 ou mais novo, Node 20 ou mais novo, pnpm, Rust e das ferramentas de linha de comando do Xcode.
@@ -67,4 +78,4 @@ Fora do Mac, o app abre com um computador simulado: dá para ver todas as telas,
 
 ## Próximos passos
 
-O [plano](docs/plano.md) traz a ordem do que vem, incluindo o MCP para o orbe, o Claude Code e o Codex usarem o OpenDive.
+O [plano](docs/plano.md) traz a ordem do que vem, incluindo o botão do orbe para se ligar ao OpenDive.

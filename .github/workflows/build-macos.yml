@@ -95,7 +95,9 @@ jobs:
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           pnpm tauri build --target universal-apple-darwin --bundles app
           APP_BUNDLE="src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenDive.app"
-          codesign --force --deep --sign - --entitlements src-tauri/entitlements.plist --identifier dev.opendive.desktop "$APP_BUNDLE"
+          # Each one on its own: the bridge has none of the permissions of the app.
+          codesign --force --sign - --identifier dev.opendive.mcp "$APP_BUNDLE/Contents/MacOS/opendive-mcp"
+          codesign --force --sign - --entitlements src-tauri/entitlements.plist --identifier dev.opendive.desktop "$APP_BUNDLE"
           mkdir -p src-tauri/target/universal-apple-darwin/release/bundle/dmg
           # Beside the app, the shortcut to the folder where it has to go.
           DISK="$RUNNER_TEMP/opendive-dmg"
@@ -109,6 +111,10 @@ jobs:
           hdiutil attach src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk"
           test "$(readlink "$RUNNER_TEMP/disk/Applications")" = /Applications
           codesign --verify --deep --strict "$RUNNER_TEMP/disk/OpenDive.app"
+          test -x "$RUNNER_TEMP/disk/OpenDive.app/Contents/MacOS/opendive-mcp"
+          if codesign -d --entitlements - "$RUNNER_TEMP/disk/OpenDive.app/Contents/MacOS/opendive-mcp" 2>/dev/null | grep "com.apple"; then
+            echo "the bridge has permissions of the app"; exit 1
+          fi
           # The same copy that the button in the bar makes.
           ditto "$RUNNER_TEMP/disk/OpenDive.app" "$RUNNER_TEMP/installed/OpenDive.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/installed/OpenDive.app"
@@ -135,6 +141,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 12
         run: ./scripts/fotos-no-mac/variados.sh "$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)" "$RUNNER_TEMP/fotos"
+
+      # Other agents asking for things: a pretend one, and the real Claude Code and Codex with a pretend AI.
+      - name: Other agents on this Mac
+        continue-on-error: true
+        timeout-minutes: 8
+        run: ./scripts/fotos-no-mac/agentes.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
       - name: Alerts closed during the checks
         if: always()

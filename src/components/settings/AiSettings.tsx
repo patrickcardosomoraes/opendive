@@ -4,7 +4,7 @@ import { listModels } from '../../lib/tauriBridge';
 import type { AppConfig, AuthMethod, CliBridgeStatus, ModelList, ProviderProfile } from '../../types/opendive';
 import { ModelPicker } from './ModelPicker';
 import { JevSettings } from './JevSettings';
-import { KeyField, SettingRow } from './parts';
+import { Command, KeyField, SettingRow } from './parts';
 
 interface AiSettingsProps {
   config: AppConfig;
@@ -266,28 +266,6 @@ function SavedField(props: { id: string; label: string; value: string; onSave: (
         onBlur={commit}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
       />
-    </div>
-  );
-}
-
-function Command({ text, command }: { text: string; command: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Sem acesso à área de transferência, o comando continua visível para copiar à mão.
-    }
-  };
-  return (
-    <div className="command">
-      <span>{text}</span>
-      <code>{command}</code>
-      <button type="button" className="link" onClick={copy}>
-        {copied ? 'Copiado' : 'Copiar'}
-      </button>
     </div>
   );
 }

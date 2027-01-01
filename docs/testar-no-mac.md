@@ -82,6 +82,16 @@ Use as notas inventadas de `exemplos/notas-de-teste`. No Terminal, dentro da pas
 | 17 | Veja o recibo e **Ver as provas** | 1042 e 1043 conferidas, 1044 pulada, 1045 acima do limite e 1046 sem valor |
 | 18 | Ensine de novo em `entrar.html`, com uma senha inventada | A lista diz que a senha não foi gravada, e a receita traz um passo que é seu |
 
+### Outros agentes
+
+| # | Faça | Deve acontecer |
+| --- | --- | --- |
+| 19 | Em Ajustes, **Agentes**, copie o comando do Claude Code e cole no Terminal. Depois peça a ele: "use o OpenDive e me diga que app está na frente" | A barra pergunta se você quer conectar o Claude Code. Com **Conectar**, ele responde |
+| 20 | Peça a ele: "pelo OpenDive, veja no Terminal quanto espaço livre eu tenho" | O cartão diz **Pedido do Claude Code**, com o comando à vista. Com **Agora não**, nada roda, e ele conta que você não autorizou |
+| 21 | Peça algo demorado e aperte ⌘⇧Esc | Para na hora. No pedido seguinte, a barra pergunta se ele pode continuar |
+| 22 | Repita o 19 com o Codex | Aparece como outro agente na lista |
+| 23 | Em Ajustes, **Agentes**, clique em **Desconectar** | O próximo pedido dele volta a perguntar |
+
 ## 5. Se algo der errado
 
 - Clica fora do lugar: anote o tamanho da tela e se há segundo monitor.

@@ -88,3 +88,26 @@ export function KeyField({ id, label, hasKey, onSaveKey }: KeyFieldProps) {
     </form>
   );
 }
+
+/** Um comando para a pessoa colar no Terminal. */
+export function Command({ text, command }: { text: string; command: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Sem acesso à área de transferência, o comando continua visível para copiar à mão.
+    }
+  };
+  return (
+    <div className="command">
+      <span>{text}</span>
+      <code>{command}</code>
+      <button type="button" className="link" onClick={copy}>
+        {copied ? 'Copiado' : 'Copiar'}
+      </button>
+    </div>
+  );
+}

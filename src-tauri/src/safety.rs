@@ -579,6 +579,7 @@ pub fn audit_text(action: &AgentAction) -> String {
 #[derive(Debug, Clone)]
 pub struct AuditLogger {
     path: PathBuf,
+    requested_by: Option<String>,
 }
 
 impl AuditLogger {
@@ -586,7 +587,13 @@ impl AuditLogger {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        Self { path }
+        Self { path, requested_by: None }
+    }
+
+    /// What is written from here on was asked by another program.
+    pub fn asked_by(mut self, name: String) -> Self {
+        self.requested_by = Some(name);
+        self
     }
 
     pub fn default_path() -> PathBuf {
@@ -616,6 +623,7 @@ impl AuditLogger {
             outcome: outcome.to_string(),
             risk_flag,
             timing,
+            requested_by: self.requested_by.clone(),
         };
 
         if let Some(parent) = self.path.parent() {

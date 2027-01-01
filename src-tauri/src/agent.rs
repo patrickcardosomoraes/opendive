@@ -221,6 +221,7 @@ pub struct AgentRuntime {
     pending_approvals: ApprovalMap,
     steering: Steering,
     conversation: Vec<Turn>,
+    requested_by: Option<String>,
 }
 
 /// Every way out of `run_goal` must emit a final event: the window shows the task as running
@@ -297,7 +298,17 @@ impl AgentRuntime {
             pending_approvals,
             steering: Steering::default(),
             conversation: Vec::new(),
+            requested_by: None,
         }
+    }
+
+    /// Another program asked for the task: its name goes with the request, the approvals and the history.
+    pub fn asked_by(mut self, name: Option<String>) -> Self {
+        if let Some(name) = &name {
+            self.audit = self.audit.asked_by(name.clone());
+        }
+        self.requested_by = name;
+        self
     }
 
     /// Continues a conversation and listens to what the person writes meanwhile.
@@ -651,6 +662,7 @@ impl AgentRuntime {
             goal: goal.clone(),
             mode: config.mode,
             provider_name: provider_name.clone(),
+            requested_by: self.requested_by.clone(),
         });
 
         let mut history: Vec<String> = Vec::new();
@@ -1347,6 +1359,38 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.safety.action_delay_ms = 0;
         cfg
+    }
+
+    #[tokio::test]
+    async fn a_command_asked_by_an_agent_waits_for_the_person_with_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let command = AgentAction::RunShell { command: "rm -rf ~/Documents".into(), summary: "Organizar".into() };
+        let approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
+        let audit = AuditLogger::new(dir.path().join("audit.jsonl"));
+        let runtime = AgentRuntime::new(sim.clone(), planner(vec![command]), audit.clone(), KillSwitch::new(), approvals.clone())
+            .asked_by(Some("Codex".into()));
+        let config = crate::agents::rules_for_agents(quick_config(), crate::agents::wire::Mode::DoWithMe);
+        let (mut from, mut asked) = (None, false);
+        let _ = runtime
+            .run_goal(config, "organize meus documentos".into(), |ev| match ev {
+                SessionEvent::Started { requested_by, .. } => from = requested_by,
+                SessionEvent::ApprovalNeeded { request } => {
+                    asked = true;
+                    let approvals = approvals.clone();
+                    tokio::spawn(async move {
+                        let _ = approvals.lock().await.remove(&request.request_id).unwrap().send(false);
+                    });
+                }
+                _ => {}
+            })
+            .await;
+        assert_eq!(from.as_deref(), Some("Codex"));
+        assert!(asked);
+        assert!(!sim.executed_actions().iter().any(|l| l.contains("rm -rf")), "{:?}", sim.executed_actions());
+        let history = audit.list_recent(10);
+        assert!(history.iter().any(|e| e.outcome == "rejected_by_user"));
+        assert!(history.iter().all(|e| e.requested_by.as_deref() == Some("Codex")), "{history:?}");
     }
 
     /// Real case, Dec 31: a shortcut into System Settings stays closed, and the task goes on by clicking.

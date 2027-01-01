@@ -18,6 +18,13 @@ function Icon({ children, size = 18 }: { children: ReactNode; size?: number }) {
   );
 }
 
+/** Dois programas ligados. */
+export const IconPlug = () => (
+  <Icon>
+    <path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4" />
+  </Icon>
+);
+
 /** Marca do OpenDive: o traço de um mergulho, com descida, ponto mais fundo e parada na subida. */
 export function Mark({ size = 30, live = false, bare = false }: { size?: number; live?: boolean; bare?: boolean }) {
   return (

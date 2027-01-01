@@ -144,7 +144,7 @@ describe('barra', () => {
     // A tarefa acabou antes de a mensagem chegar: ela vira o próximo pedido.
     steer.mockResolvedValueOnce(false);
     await user.type(field, 'E amanhã{Enter}');
-    await vi.waitFor(() => expect(start).toHaveBeenCalledWith('E amanhã'));
+    await vi.waitFor(() => expect(start).toHaveBeenCalledWith('E amanhã', false));
   });
 
   it('mostra qual agente pediu a ação', async () => {
@@ -155,6 +155,7 @@ describe('barra', () => {
       emit({ kind: 'approval_needed', request: ask(action) });
     });
     expect(screen.getByText('Pedido do Claude Code')).toBeInTheDocument();
+    expect(screen.getByText('ls')).toBeInTheDocument();
   });
 
   it('mostra o motivo quando a tarefa nem começa', async () => {
@@ -296,7 +297,7 @@ describe('notas', () => {
       emit({ kind: 'error', message: 'A página não abriu. O Mac está sem internet.' });
     });
     await userEvent.setup().click(screen.getByRole('button', { name: 'Tentar de novo' }));
-    expect(start).toHaveBeenCalledWith('Pesquise o tempo');
+    expect(start).toHaveBeenCalledWith('Pesquise o tempo', false);
   });
 });
 

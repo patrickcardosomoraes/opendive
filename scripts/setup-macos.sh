@@ -23,7 +23,8 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 echo "3/4 Compilando bundle nativo macOS (.app e .dmg)..."
 APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" pnpm tauri build
 if [[ -d "src-tauri/target/release/bundle/macos/OpenDive.app" && "${APPLE_SIGNING_IDENTITY:--}" == "-" ]]; then
-  codesign --force --deep --sign - --entitlements src-tauri/entitlements.plist --identifier dev.opendive.desktop "src-tauri/target/release/bundle/macos/OpenDive.app"
+  codesign --force --sign - --identifier dev.opendive.mcp "src-tauri/target/release/bundle/macos/OpenDive.app/Contents/MacOS/opendive-mcp"
+  codesign --force --sign - --entitlements src-tauri/entitlements.plist --identifier dev.opendive.desktop "src-tauri/target/release/bundle/macos/OpenDive.app"
 fi
 
 echo "4/4 Pronto! Instale o .dmg gerado em:"
