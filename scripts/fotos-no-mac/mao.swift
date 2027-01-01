@@ -117,10 +117,17 @@ case "combo":
     let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)
     e?.flags = flags; e?.post(tap: .cghidEventTap); pause(0.05)
   }
+case "field":
+  // field PID: o que está escrito no campo com o teclado, no app.
+  if let f = read(AXUIElementCreateApplication(pid_t(n(2))), "AXFocusedUIElement") { print(read(f as! AXUIElement, "AXValue") as? String ?? "") }
 case "screens":
   var ids = [CGDirectDisplayID](repeating: 0, count: 8), count: UInt32 = 0
   CGGetActiveDisplayList(8, &ids, &count)
   for id in ids.prefix(Int(count)) { let b = CGDisplayBounds(id); print(Int(b.minX), Int(b.minY), Int(b.width), Int(b.height)) }
+case "windows":
+  // Os apps com janela comum na tela.
+  let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  print(all.filter { ($0["kCGWindowLayer"] as? Int) == 0 }.map { "\($0["kCGWindowOwnerName"] ?? "?")" }.joined(separator: ", "))
 case "held":
   // Command, shift, option e control que o Mac acredita estarem apertados.
   let f = CGEventSource.flagsState(.combinedSessionState)

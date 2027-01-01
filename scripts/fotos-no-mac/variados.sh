@@ -31,7 +31,12 @@ no() { for _ in $(seq 1 $(($3 * 3))); do mao texts "$(pgrep -x "$1" | head -1)" 
 barra() { read -r X Y _ <<< "$(mao texts "$PID" | grep -F "Pergunte ou peça" | head -1)"; X=$((${X:-0} + 30)); Y=$((${Y:-0} + 11)); }
 escreve() { mao type "$1"; sleep 0.3; mao key 36; }
 # pede TEXTO: abre a barra e manda
-pede() { aviso; barra; mao click "$X" "$Y"; sleep 0.8; escreve "$1"; echo "  pedido: $1"; }
+pede() {
+  aviso; barra; mao click "$X" "$Y"; sleep 0.8; mao type "$1"; sleep 0.3; echo "  pedido: $1"
+  # O pedido tem de estar no campo da barra antes do Enter: senão o teste provaria outra coisa.
+  if [ "$(mao field "$PID")" != "$1" ]; then errado "o pedido não chegou ao campo (barra em $X $Y, campo: \"$(mao field "$PID")\")"; mao who "$X" "$Y"; fi
+  mao key 36
+}
 # corrige TEXTO: a barra está trabalhando, e um toque nela abre o campo
 corrige() {
   read -r cx cy _ <<< "$(mao texts "$PID" | grep -E " AXButton Parar\$" | head -1)"
@@ -66,7 +71,11 @@ hdiutil detach "$VOL" -force >/dev/null 2>&1
 APP="/Applications/OpenDive.app/Contents/MacOS/opendive"
 
 echo "== pedidos com vários cliques"
-killall "System Settings" 2>/dev/null; abre
+killall "System Settings" TextEdit Calculator Safari 2>/dev/null; osascript -e 'tell application "Finder" to close every window' >/dev/null 2>&1; abre
+echo "  janelas abertas: $(mao windows)"
+pede "me responda uma coisa"
+espera "Pronto." 12 && certo "responde sem nenhuma janela aberta" || errado "recusou sem nenhuma janela aberta"
+open "$HOME/Documents"; sleep 2
 pede "Abra os Ajustes do Sistema e entre em Geral, depois em Sobre"
 espera "Abri as informações" 30 && certo "disse que abriu" || errado "não terminou"
 no "System Settings" "macOS" 5 && mao texts "$(pgrep -x "System Settings")" | grep -qE "AXStaticText (Name|Chip|Memory|Serial number)" && certo "os Ajustes estão em Sobre" || { errado "os Ajustes não estão em Sobre"; mao texts "$(pgrep -x "System Settings")" | cut -d' ' -f5- | tail -25 | cut -c1-70 | paste -sd'|' -; }
@@ -101,9 +110,11 @@ foto "7-depois"
 
 echo "== parar com outro app na frente"
 pede "faça uma tarefa demorada"; espera "Parar" 5; sleep 1; open -a Safari; sleep 2
+[ -n "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "estava trabalhando" || errado "a tarefa não estava em andamento"
 antes=$(date +%s); mao combo 53 command shift
 for _ in $(seq 1 15); do [ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && break; sleep 0.2; done
 [ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "parou em até $(($(date +%s) - antes + 1)) s" || errado "não parou"
+echo "  teclas que ficaram apertadas: $(mao held)"
 foto "8-parou"
 
 echo "== a voz"
