@@ -169,9 +169,12 @@ fn until(wait: Duration, done: impl Fn() -> bool) -> bool {
     }
 }
 
-/// Leaves the focus in a field. In a page, a click comes first: asked only for the focus, Safari jumps to the front.
+/// Leaves the focus in a field. Asked only for the focus, Safari jumps to the front, so there a click comes first.
+/// Chrome and the apps made with Electron are the other way around: the click shows the field as in use, but the
+/// letters do not reach it.
 fn enter(field: &Element, in_page: bool) -> bool {
-    if in_page && perform(field, "AXPress") && until(Duration::from_millis(300), || has_focus(field)) {
+    let by_chromium = field.attribute("ChromeAXNodeId").is_some();
+    if in_page && !by_chromium && perform(field, "AXPress") && until(Duration::from_millis(300), || has_focus(field)) {
         return true;
     }
     (0..2).any(|_| turn(field, "AXFocused") && until(Duration::from_millis(500), || has_focus(field)))
@@ -316,13 +319,43 @@ pub async fn write(pid: i32, text: String, press_enter: bool, last: Option<(f64,
     Ok(format!("Texto inserido ({written} caracteres), em segundo plano"))
 }
 
-/// The Calculator has no field: it takes the keys of the sum.
-pub async fn type_codes(pid: i32, codes: Vec<(CGKeyCode, CGEventFlags)>) -> Result<(), String> {
-    for (code, flags) in codes {
-        send(pid, code, None, flags)?;
-        tokio::time::sleep(Duration::from_millis(25)).await;
+/// The Calculator has no field: it takes the keys of the sum. Just opened, it can let them go by.
+pub async fn type_codes(pid: i32, codes: Vec<(CGKeyCode, CGEventFlags)>, only_zeros: bool) -> Result<(), String> {
+    for _ in 0..30 {
+        if shows(pid, |c| c.is_ascii_digit()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(70)).await;
     }
-    Ok(())
+    for _ in 0..3 {
+        for (code, flags) in &codes {
+            send(pid, *code, None, *flags)?;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        for _ in 0..10 {
+            if only_zeros || shows(pid, |c| ('1'..='9').contains(&c)) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+    }
+    Err("A conta não apareceu na Calculadora.".to_string())
+}
+
+/// Empty, the Calculator shows a zero. Every sum starts by clearing it.
+fn shows(pid: i32, wanted: fn(char) -> bool) -> bool {
+    let Some(window) = window_of(&app_of(pid)) else { return false };
+    let reader = Reader::new();
+    let mut queue = VecDeque::from([window]);
+    for _ in 0..200 {
+        let Some(element) = queue.pop_front() else { break };
+        let Some(node) = reader.read(&element) else { continue };
+        if node.role == "AXStaticText" && value(&element).chars().any(wanted) {
+            return true;
+        }
+        queue.extend(node.children);
+    }
+    false
 }
 
 fn is_browser(pid: i32) -> bool {

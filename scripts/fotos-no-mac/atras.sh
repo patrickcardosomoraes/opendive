@@ -116,7 +116,7 @@ tarefa "site" "veja o que diz a página de exemplo" 30 site
 mao texts "$(pgrep -x Safari)" | grep -q "Example Domain" && certo "a página abriu no Safari, atrás" || errado "a página não abriu no Safari"
 tarefa "conta" "faça a conta no app" 30 conta
 mao texts "$(pgrep -x Calculator)" | cut -d' ' -f5- | grep -E "AXStaticText" | head -4 | sed 's/^/    /'
-mao texts "$(pgrep -x Calculator)" | tr -d '\342\200\216' | grep -q "19" && certo "a Calculadora mostra 19" || errado "a Calculadora não mostra 19"
+mao texts "$(pgrep -x Calculator)" | tr -d '\342\200\216' | grep -q "AXStaticText 19$" && certo "a Calculadora mostra 19" || errado "a Calculadora não mostra 19"
 tarefa "nota" "escreva a nota" 30 nota
 mao texts "$(pgrep -x Stickies)" | grep -q "olá, ação segunda linha" && certo "o texto está no outro app, com as duas linhas" || { errado "o texto não está no outro app"; mao texts "$(pgrep -x Stickies)" | head -12; }
 tarefa "ajustes" "Abra os Ajustes do Sistema e entre em Geral, depois em Sobre" 45 ajustes

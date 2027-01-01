@@ -107,7 +107,8 @@ impl MacOsController {
                     // Esc clears what was there.
                     let clear = text.contains(['+', '-', '*', '/']).then_some((53, none));
                     let pad = keys.into_iter().chain(press_enter.then_some(76)).map(|k| (k, CGEventFlags::CGEventFlagNumericPad));
-                    behind::type_codes(pid, clear.into_iter().chain(pad).collect()).await?;
+                    let only_zeros = !text.contains(|c| ('1'..='9').contains(&c));
+                    behind::type_codes(pid, clear.into_iter().chain(pad).collect(), only_zeros).await?;
                     return Ok(format!("Conta digitada ({} teclas), em segundo plano", text.chars().count()));
                 }
                 let last = self.spot.lock().unwrap().as_ref().and_then(|p| p.field);
