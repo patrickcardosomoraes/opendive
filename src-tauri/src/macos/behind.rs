@@ -623,6 +623,9 @@ fn person_went_to(pid: i32, command_at: Option<Instant>) -> bool {
 ///
 /// Only looks at where a key is going, and lets go of it. Nothing that is typed is read or kept.
 fn keep_the_keys(spot: Spot) -> Option<Watching> {
+    if std::env::var_os("OD_SEM_ESCUTA").is_some() {
+        return None;
+    }
     let own = i64::from(std::process::id());
     let (ready, is_ready) = std::sync::mpsc::channel::<bool>();
     let over = Arc::new(AtomicBool::new(false));
@@ -634,7 +637,10 @@ fn keep_the_keys(spot: Spot) -> Option<Watching> {
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::Default,
             vec![CGEventType::KeyDown, CGEventType::KeyUp],
-            move |_, _, event| {
+            move |_, kind, event| {
+                if !matches!(kind, CGEventType::KeyDown | CGEventType::KeyUp) {
+                    eprintln!("ESCUTA desligada pelo macOS: {:?}", kind as u32);
+                }
                 let goes_to = event.get_integer_value_field(EventField::EVENT_TARGET_UNIX_PROCESS_ID) as i32;
                 let person = match spot.lock().unwrap().as_ref() {
                     Some(p) if !p.lent && p.target == goes_to && p.watch_until > Instant::now() => p.person,
@@ -647,6 +653,7 @@ fn keep_the_keys(spot: Spot) -> Option<Watching> {
                     return None;
                 }
                 event.post_to_pid(person);
+                eprintln!("ESCUTA mandou uma tecla de {goes_to} para {person}");
                 event.set_type(CGEventType::Null);
                 None
             },
