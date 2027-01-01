@@ -38,7 +38,7 @@ Só você pode fazer isto. Na barra, clique em **Permitir** em cada item que fal
 - **Gravação de Tela:** para ver a tela durante uma tarefa. Ligue o OpenDive na lista, volte à barra e clique em **Reabrir**. Se ele não estiver na lista, use o botão **+** e escolha o OpenDive em Aplicativos.
 - **Acessibilidade:** para clicar, digitar e ler o nome dos botões.
 - **Automação:** o macOS pergunta na primeira vez que o OpenDive falar com cada app.
-- **Microfone:** só se você quiser falar em vez de digitar.
+- **Microfone** e **Reconhecimento de Fala:** só se você quiser falar em vez de digitar. Se faltar uma delas, a barra avisa.
 
 ## 3. Escolher a IA
 
