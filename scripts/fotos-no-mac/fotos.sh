@@ -14,6 +14,13 @@ foto() { screencapture -x "$OUT/$1.png"; }
 aparencia() { osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1"; sleep 1.5; }
 certo() { echo "  certo: $1"; }
 frente() { lsappinfo info -only name "$(lsappinfo front)" | cut -d'"' -f4; }
+# Um aviso do próprio macOS pode aparecer no meio e ficar na frente de tudo: diz qual era e o fecha.
+aviso() {
+  local p; p="$(pgrep -x UserNotificationCenter)" || return 0
+  [ "$(frente)" = UserNotificationCenter ] || return 0
+  echo "  aviso do macOS fechado: $(mao texts "$p" | cut -d' ' -f5- | sort -u | cut -c1-160 | paste -sd'|' -)"
+  kill "$p"; sleep 1; open -a "${1:-TextEdit}"; sleep 1
+}
 errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | cut -d' ' -f5- | sort -u | cut -c1-60 | paste -sd'|' - | sed 's/^/      /'; mao texts "$(pgrep -x TextEdit)" 2>/dev/null | cut -d' ' -f5- | sort -u | cut -c1-60 | head -4 | paste -sd'|' - | sed 's/^/      TextEdit: /'; }
 # acha TEXTO: x y largura altura do primeiro elemento do OpenDive que tem esse texto
 acha() { mao texts "$PID" | grep -E " AX(StaticText|Heading|Button|TextArea|RadioButton) " | grep -F -- "$1" | head -1 | cut -d' ' -f1-4; }
@@ -29,6 +36,7 @@ cliques() { mao texts "$(pgrep -x Safari)" | grep -o "Cliques na página: [0-9]*
 read -r W H <<< "$(mao screen)"
 echo "Tela de $W x $H"
 abre() {
+  aviso Safari
   sed "s/<body>/<body class=\"$1\">/" "$HERE/pagina.html" > "$OUT/pagina-${1:-clara}.html"
   open -a Safari "$OUT/pagina-${1:-clara}.html"; sleep 4
   "$APP" > "$OUT/app-$2.log" 2>&1 & PID=$!
@@ -77,6 +85,7 @@ for look in claro escuro; do
   sleep 6; foto "$look-7-notas"
   tem "Escrevi" "a nota conta:"
   presas="$(mao held)"; [ -z "$presas" ] && certo "nenhuma tecla ficou presa depois do atalho" || errado "ficou presa: $presas"
+  aviso
   mao click "$X" "$Y"; sleep 0.6
   mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 1.2; foto "$look-8-fechando"
   sleep 2.8; foto "$look-8-autorizacao"
@@ -86,6 +95,7 @@ for look in claro escuro; do
   [ -n "${x:-}" ] && { mao click $((x + w / 2)) $((y + h / 2)); sleep 1.5; }
   [ -z "$(acha "Agora não")" ] && certo "o não vale com o mouse" || errado "o cartão continua na tela"
   segue TextEdit "depois do não"
+  aviso
   mao click "$X" "$Y"; sleep 0.6
   mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 3
   aperta "Clicar"; sleep 3; foto "$look-9-fechado"
@@ -122,6 +132,7 @@ mao click "$X" "$Y"; sleep 0.8
 mao type "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive."; sleep 0.3; mao key 36
 for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Escrevi")" ] && break; done
 foto "palco-1-escreveu"; tem "Escrevi" "escreveu (volta $t):"
+aviso
 mao click "$X" "$Y"; sleep 0.8; segue TextEdit "barra aberta"
 mao type "Feche o documento Sem Título do Editor de Texto sem salvar"; sleep 0.3; mao key 36
 for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Agora não")" ] && break; done
