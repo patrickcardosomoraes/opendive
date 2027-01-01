@@ -321,7 +321,7 @@ pub async fn write(pid: i32, text: String, press_enter: bool, last: Option<(f64,
 
 /// The Calculator has no field: it takes the keys of the sum. Just opened, it can let them go by.
 pub async fn type_codes(pid: i32, codes: Vec<(CGKeyCode, CGEventFlags)>, only_zeros: bool) -> Result<(), String> {
-    for _ in 0..30 {
+    for _ in 0..16 {
         if shows(pid, |c| c.is_ascii_digit()) {
             break;
         }

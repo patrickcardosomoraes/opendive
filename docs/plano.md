@@ -25,6 +25,8 @@ Botões, links e menus são acionados pela Acessibilidade do macOS, e as letras 
 | Apps do Mac: Calculadora, Notas Autoadesivas, Ajustes do Sistema, Finder | Apps que desenham a própria tela, como jogos, Blender e a área de desenho do Figma |
 | Atalhos que existem no menu do app, rolar a página | Copiar e colar, que usam o texto copiado da pessoa: atrás, só quando o pedido é sobre isso |
 
+Provado em um Mac do GitHub em 01/01/2027, com alguém escrevendo no Editor de Texto ao mesmo tempo e respostas prontas no lugar da IA. Safari, Chrome, um app de teste em Electron, Calculadora, Notas Autoadesivas, Ajustes do Sistema e Finder fizeram a tarefa atrás, com o mouse parado, o texto copiado intacto e nenhuma letra perdida. Só o Finder ainda salta para a frente por 0,1 a 0,2 segundo ao abrir uma janela. Jogos e apps de desenho não foram testados: o limite vem da forma como eles são feitos.
+
 O ensinar e repetir ainda usa o app na frente.
 
 ## Pronto na 1.7.0

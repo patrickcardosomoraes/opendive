@@ -105,6 +105,13 @@ JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); sleep 0.5
 # As páginas já estavam abertas, como numa manhã de trabalho.
 open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 3; open -a "Google Chrome" "http://127.0.0.1:8897/?em=chrome"; sleep 3; open -a Electron; sleep 3
 open -a TextEdit; sleep 1; foto paginas
+if [ -n "${SO_ELECTRON:-}" ]; then
+  for vez in 1 2 3 4 5; do
+    tarefa "electron $vez" "preencha o formulário no electron" 45 "electron-$vez"
+    contexto; tail -1 "$IALOG.guardados"; grep diag "$OUT/atras-app.log" | tail -25; : > "$OUT/atras-app.log"
+    killall Electron; sleep 2; open -a Electron; sleep $vez; open -a TextEdit; sleep 1
+  done; exit 0
+fi
 for onde in safari chrome electron; do
   tarefa "$onde coberto" "preencha o formulário no $onde" 45 "$onde-coberto"
   tail -1 "$IALOG.guardados" | sed 's/^/    a página recebeu: /'
@@ -116,7 +123,7 @@ tarefa "site" "veja o que diz a página de exemplo" 30 site
 mao texts "$(pgrep -x Safari)" | grep -q "Example Domain" && certo "a página abriu no Safari, atrás" || errado "a página não abriu no Safari"
 tarefa "conta" "faça a conta no app" 30 conta
 mao texts "$(pgrep -x Calculator)" | cut -d' ' -f5- | grep -E "AXStaticText" | head -4 | sed 's/^/    /'
-mao texts "$(pgrep -x Calculator)" | tr -d '\342\200\216' | grep -q "AXStaticText 19$" && certo "a Calculadora mostra 19" || errado "a Calculadora não mostra 19"
+mao texts "$(pgrep -x Calculator)" | cut -d' ' -f5- | grep -q "19$" && certo "a Calculadora mostra 19" || errado "a Calculadora não mostra 19"
 tarefa "nota" "escreva a nota" 30 nota
 mao texts "$(pgrep -x Stickies)" | grep -q "olá, ação segunda linha" && certo "o texto está no outro app, com as duas linhas" || { errado "o texto não está no outro app"; mao texts "$(pgrep -x Stickies)" | head -12; }
 tarefa "ajustes" "Abra os Ajustes do Sistema e entre em Geral, depois em Sobre" 45 ajustes

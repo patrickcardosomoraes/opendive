@@ -105,7 +105,14 @@ fn ask_for_pages(pid: i32, how: &str, again: bool) {
     }
     let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
     unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4) };
-    app.turn_on(how);
+    let said = app.turn_on(how);
+    if std::env::var_os("OPENDIVE_DIAG").is_some() {
+        eprintln!("diag {:?} pedi {how} a {pid} de novo={again}: {said}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
+    }
+    if said == CANNOT_COMPLETE {
+        // Too busy to hear it. The next look asks again.
+        asked.retain(|(p, _)| *p != pid);
+    }
 }
 
 /// Browsers open behind other windows are asked ahead of time: the two seconds pass while the
@@ -142,7 +149,7 @@ impl Element {
         (status == 0 && !out.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(out) })
     }
 
-    pub(super) fn turn_on(&self, name: &str) {
+    pub(super) fn turn_on(&self, name: &str) -> i32 {
         let name = CFString::new(name);
         unsafe {
             AXUIElementSetAttributeValue(
@@ -150,7 +157,7 @@ impl Element {
                 name.as_concrete_TypeRef(),
                 CFBoolean::true_value().as_CFTypeRef(),
             )
-        };
+        }
     }
 
     /// Every property in one message.
@@ -608,6 +615,9 @@ pub fn inspect(max_elements: usize, target: Option<i32>) -> Result<Inspection, S
             .map(|w| read_window(w, max_elements, bundle_id == SYSTEM_SETTINGS))
             .unwrap_or_default();
     if max_elements > 0 && page.is_none() {
+        if std::env::var_os("OPENDIVE_DIAG").is_some() {
+            eprintln!("diag sem página em {bundle_id}: {} controles, janelas {}", elements.len(), children(app.attribute("AXWindows").as_ref()).len());
+        }
         ask_for_pages(pid, if is_chromium(&bundle_id) { BROWSER } else { ELECTRON }, true);
     }
     Ok(Inspection {

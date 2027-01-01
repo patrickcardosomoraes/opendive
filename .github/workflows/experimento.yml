@@ -28,6 +28,6 @@ jobs:
           ditto $A "$RUNNER_TEMP/OpenDive.app"
       - run: |
           nohup ./scripts/fotos-no-mac/vigia.sh "$RUNNER_TEMP/fotos" >/dev/null 2>&1 &
-          ./scripts/fotos-no-mac/atras.sh "$RUNNER_TEMP/OpenDive.app" "$RUNNER_TEMP/fotos" 2>&1
+          SO_ELECTRON=1 OPENDIVE_DIAG=1 ./scripts/fotos-no-mac/atras.sh "$RUNNER_TEMP/OpenDive.app" "$RUNNER_TEMP/fotos" 2>&1
       - if: always()
         run: tail -c 9000 "$RUNNER_TEMP/fotos/ia-atras.log"; tail -40 "$RUNNER_TEMP/fotos/vigia-atras.log"; cat "$RUNNER_TEMP/fotos/vigia.log"

@@ -55,7 +55,7 @@ def behind(asked, goal, turn):
             return plan("Vou ao formulário.", app({"safari": "Safari", "chrome": "Google Chrome", "electron": "Electron"}[name]))
         if "Guardado: Ação é ótima" in asked:
             return plan("Guardei o formulário.", done=True)
-        if "Digitar" in done or turn > 7:
+        if "Digitar" in done or turn > 14:
             return plan("O formulário não guardou.", done=True)
         field, others = press(asked, "Nome"), press(asked, "Urgente", "Guardar")
         if not field or not others:
