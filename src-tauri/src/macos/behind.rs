@@ -169,13 +169,14 @@ fn until(wait: Duration, done: impl Fn() -> bool) -> bool {
     }
 }
 
-/// Leaves the focus in a field. Asked only for the focus, Safari jumps to the front, so there a click comes first.
+/// Leaves the focus in a field. Asked for the focus, Safari takes the keyboard from the person, so there only a click
+/// serves, and a page that has just opened can take a second to show it.
 /// Chrome and the apps made with Electron are the other way around: the click shows the field as in use, but the
 /// letters do not reach it.
 fn enter(field: &Element, in_page: bool) -> bool {
     let by_chromium = field.attribute("ChromeAXNodeId").is_some();
-    if in_page && !by_chromium && perform(field, "AXPress") && until(Duration::from_millis(300), || has_focus(field)) {
-        return true;
+    if in_page && !by_chromium {
+        return (0..2).any(|_| perform(field, "AXPress") && until(Duration::from_millis(1200), || has_focus(field)));
     }
     (0..2).any(|_| turn(field, "AXFocused") && until(Duration::from_millis(500), || has_focus(field)))
 }

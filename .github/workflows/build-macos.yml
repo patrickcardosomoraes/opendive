@@ -151,7 +151,7 @@ jobs:
       # Someone writes in TextEdit while tasks run in the apps behind it. Nothing of theirs may change.
       - name: Working behind another app on this Mac
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 14
         run: ./scripts/fotos-no-mac/atras.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
       - name: Alerts closed during the checks

@@ -118,6 +118,12 @@ JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)
 mostra Safari; tarefa "safari à vista" "preencha o formulário no safari" 45 safari-a-vista; recebeu
 mostra Electron; tarefa "electron à vista" "preencha o formulário no electron" 45 electron-a-vista; recebeu
 
+echo "== com o Safari recém-aberto, quando a página ainda demora a responder"
+for v in 1 2 3; do
+  killall Safari; sleep 1.5; open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 1.5
+  mostra Safari; tarefa "safari frio $v" "preencha o formulário no safari" 45 "safari-frio-$v"; recebeu
+done
+
 echo "== com a janela da pessoa cobrindo tudo"
 JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); sleep 0.5
 open -a TextEdit; sleep 1
