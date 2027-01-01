@@ -1,5 +1,6 @@
 // Em um app universal, o Tauri junta as metades (Apple Silicon e Intel) só do programa principal.
-// Aqui entra a da ponte, `opendive-mcp`. Em qualquer outra montagem, não há o que juntar.
+// Aqui entra a da ponte, `opendive-mcp`. Ela também é assinada antes do app, que não aceita uma parte sem
+// assinatura: o compilador só assina sozinho a metade Apple Silicon.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,4 +13,12 @@ if (existsSync(built('universal-apple-darwin', 'opendive')) && halves.every(exis
   const whole = built('universal-apple-darwin', 'opendive-mcp');
   execFileSync('lipo', ['-create', '-output', whole, ...halves], { stdio: 'inherit' });
   console.log(`Ponte universal: ${whole}`);
+}
+
+if (process.platform === 'darwin') {
+  const identity = process.env.APPLE_SIGNING_IDENTITY || '-';
+  const bridges = [built('universal-apple-darwin', 'opendive-mcp'), join(target, 'release', 'opendive-mcp')];
+  for (const bridge of bridges.filter(existsSync)) {
+    execFileSync('codesign', ['--force', '--sign', identity, '--identifier', 'dev.opendive.mcp', bridge], { stdio: 'inherit' });
+  }
 }
