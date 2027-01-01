@@ -17,6 +17,9 @@ pub struct SimulatedMacController {
     clicks_felt: std::sync::atomic::AtomicU32,
     #[cfg(test)]
     pub ignores_clicks: std::sync::atomic::AtomicBool,
+    /// How many presses of the button that throws the document away are lost.
+    #[cfg(test)]
+    pub loses_presses: std::sync::atomic::AtomicU32,
     /// How many looks at an app that was just opened find its window still empty.
     #[cfg(test)]
     pub empty_after_opening: std::sync::atomic::AtomicU32,
@@ -104,6 +107,8 @@ impl SimulatedMacController {
             clicks_felt: Default::default(),
             #[cfg(test)]
             ignores_clicks: Default::default(),
+            #[cfg(test)]
+            loses_presses: Default::default(),
             #[cfg(test)]
             empty_after_opening: Default::default(),
             #[cfg(test)]
@@ -208,6 +213,11 @@ impl SimulatedMacController {
             },
             ("TextEdit", AgentAction::TypeText { text, .. }) => typed.get_or_insert_default().push_str(text),
             ("TextEdit", AgentAction::Click { target_label: Some(label), .. }) if label == "Apagar" => {
+                #[cfg(test)]
+                if self.loses_presses.load(SeqCst) > 0 {
+                    self.loses_presses.fetch_sub(1, SeqCst);
+                    return;
+                }
                 *typed = None;
                 close();
             }

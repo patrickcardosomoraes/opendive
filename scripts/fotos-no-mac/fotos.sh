@@ -99,7 +99,7 @@ for look in claro escuro; do
   aviso
   mao click "$X" "$Y"; sleep 0.6
   mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 3
-  aperta "Clicar"; sleep 3; foto "$look-9-fechado"
+  aperta "Clicar"; for _ in $(seq 1 12); do sleep 0.5; [ -n "$(acha "Fechei")" ] && break; done; foto "$look-9-fechado"
   tem "Fechei" "o sim vale na primeira vez:"
   segue TextEdit "depois do sim"
   fecha
