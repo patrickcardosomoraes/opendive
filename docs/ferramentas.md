@@ -31,9 +31,11 @@ Ele não escreve texto. Recebe opções e devolve qual escolher e com que confia
 
 **Para ligar:** em **Ajustes**, **IA**, cole a chave em **Chave do Jev**, clique em **Salvar chave** e ligue **Deixar o Jev escolher o próximo botão**. A chave fica nas Chaves do macOS, como as outras.
 
-**O que vai para a TypeSafe:** o seu pedido, o que já foi feito na tarefa, o nome do app e os nomes dos botões da tela. **O que não vai:** a imagem da tela, o texto das páginas, o título da janela e o que você digita nos apps. Um pedido com e-mail ou número longo não é enviado, e um botão com isso no nome fica de fora.
+**O que vai para a TypeSafe:** o seu pedido, o que já foi feito na tarefa, o nome do app e os nomes dos botões da tela. Nos Ajustes do Sistema, vão também os nomes das seções da lista lateral, como Geral e Tela, menos a linha com o seu nome. **O que não vai:** a imagem da tela, o texto das páginas, o título da janela e o que você digita nos apps. Um pedido com e-mail ou número longo não é enviado, e um botão com isso no nome fica de fora.
 
-**Quando ele decide:** só do segundo passo em diante, em tarefas de fazer. Ele precisa ter 85% de certeza do botão. Na dúvida, se demorar mais de 1,5 segundo ou se der erro, quem decide é a IA principal.
+**Quando ele decide:** só do segundo passo em diante, em tarefas de fazer, e quando falta escolher um clique. Se a IA principal já planejou vários cliques de uma vez, ele não é consultado. Ele precisa ter 85% de certeza do botão. Na dúvida, se demorar mais de 2,5 segundos ou se der erro, quem decide é a IA principal.
+
+**Como saber:** o passo que ele escolheu mostra **Jev** na nota. Quando ele não escolhe, o **Histórico** diz o motivo, sem citar o que estava na tela.
 
 A escolha do Jev passa pelas mesmas conferências de qualquer outra: a sua autorização, a lista de bloqueio e a prova de que o clique deu certo.
 

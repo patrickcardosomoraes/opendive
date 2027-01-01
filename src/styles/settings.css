@@ -395,6 +395,13 @@ select {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+.history li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.history .state {
+  white-space: nowrap;
+}
 .history small {
   display: block;
   color: var(--ink-2);

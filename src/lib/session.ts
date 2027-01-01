@@ -10,6 +10,7 @@ export interface StepItem {
   /** 'asking' espera o sim: ainda não aconteceu e, com um não, some da conversa. */
   state: 'asking' | 'doing' | 'done' | 'stopped' | 'failed';
   output: string | null;
+  byJev?: boolean;
 }
 
 export type ChatItem =
@@ -165,6 +166,7 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
         action: ev.action,
         state: 'doing',
         output: null,
+        byJev: ev.by_jev,
       };
       return { ...next, items: put(state.items, step) };
     }

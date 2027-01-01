@@ -9,6 +9,8 @@ interface HistorySettingsProps {
 const OUTCOMES: Record<string, { label: string; tone: 'ok' | 'stop' }> = {
   completed: { label: 'Concluído', tone: 'ok' },
   executed: { label: 'Feito', tone: 'ok' },
+  jev_skipped: { label: 'IA principal', tone: 'ok' },
+  page_read: { label: 'Lida', tone: 'ok' },
   overlay_drawn: { label: 'Mostrado', tone: 'ok' },
   awaiting_user_input: { label: 'Perguntou', tone: 'ok' },
   blocked_privacy: { label: 'Não olhou', tone: 'stop' },
@@ -68,7 +70,7 @@ export function HistorySettings({ entries, onClear }: HistorySettingsProps) {
                     <small>
                       {entry.activeApp}
                       {seconds(entry)}
-                      {entry.providerId === 'Jev' && ' · escolhido pelo Jev'}
+                      {entry.providerId === 'Jev' && entry.outcome !== 'jev_skipped' && ' · escolhido pelo Jev'}
                     </small>
                   </span>
                   <span className="state" data-ready={outcome.tone === 'ok'}>

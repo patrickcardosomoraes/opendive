@@ -81,6 +81,12 @@ pub(crate) fn is_model_refusal(detail: &str) -> bool {
     })
 }
 
+/// What Jev needs to pick the next button, and where it says why it did not.
+pub struct Choosing<'a> {
+    pub done: Vec<String>,
+    pub why_not: &'a std::sync::Mutex<Option<String>>,
+}
+
 /// Everything the model needs for one answer.
 pub struct PlanRequest<'a> {
     pub goal: &'a str,
@@ -91,7 +97,7 @@ pub struct PlanRequest<'a> {
     /// The fast model already failed in this task.
     pub needs_main_model: bool,
     /// What was done so far, when this step may be just the choice of the next button.
-    pub choosing: Option<Vec<String>>,
+    pub choosing: Option<Choosing<'a>>,
 }
 
 #[async_trait]
@@ -318,11 +324,14 @@ impl ModelPlanner for MultiLlmRouter {
         let primary = find(&config.active_provider_id)
             .ok_or_else(|| "Escolha uma IA em Ajustes, IA.".to_string())?;
 
-        if let Some(done) = request.choosing.as_ref().filter(|_| config.jev.enabled) {
-            if let Some(key) = self.config_store.get_api_key(jev::KEY) {
-                if let Some(plan) = self.jev.choose(&key, request.goal, done, request.context).await {
-                    return Ok((plan, jev::NAME.to_string()));
-                }
+        if let Some(choosing) = request.choosing.as_ref().filter(|_| config.jev.enabled) {
+            let picked = match self.config_store.get_api_key(jev::KEY) {
+                Some(key) => self.jev.choose(&key, request.goal, &choosing.done, request.context).await,
+                None => Err("a chave não está nas Chaves do macOS".to_string()),
+            };
+            match picked {
+                Ok(plan) => return Ok((plan, jev::NAME.to_string())),
+                Err(why) => *choosing.why_not.lock().unwrap() = Some(why),
             }
         }
 

@@ -3,7 +3,7 @@ use crate::models::{
     AgentAction, AgentMode, AppConfig, ApprovalRequest, ModelPlan, ScreenContext, SessionEvent, StepTiming, Turn,
 };
 use crate::providers::prompt::unreadable_answer;
-use crate::providers::{jev, ModelPlanner, PlanRequest};
+use crate::providers::{jev, Choosing, ModelPlanner, PlanRequest};
 use crate::quick::{app_file_name, follow_up, quick_plan};
 use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
@@ -56,8 +56,24 @@ const THIN_PAGE: usize = 200;
 /// A page that is still loading but already says this much, and stopped changing, can be read.
 const FULL_PAGE: usize = 1500;
 const STILL_LOOKS: u32 = 5;
-/// How long a page that already has a lot of text may go on changing before it is read anyway.
-const FULL_PAGE_LIMIT: Duration = Duration::from_millis(1200);
+/// How long a page may go on loading or changing once it says something, by how much it says.
+/// Real case, Dec 31: with many tabs open, Chrome took long to answer, each look found a different
+/// amount of text, and the wait went to its end every time.
+fn patience_with(length: usize) -> Duration {
+    Duration::from_millis(match length {
+        FULL_PAGE.. => 1200,
+        600..FULL_PAGE => 2000,
+        THIN_PAGE..600 => 3000,
+        _ => 4000,
+    })
+}
+
+/// A page that came to the front, as it was when the wait for it ended.
+struct OpenedPage {
+    context: ScreenContext,
+    waited: Duration,
+    looks: u32,
+}
 
 const NOT_DONE: &str = "Ainda não fiz isso: nada foi aberto nem mudado no seu Mac. Quer que eu tente de novo?";
 const NOT_SEEN: &str = "Pedi a página ao navegador, mas ela ainda não apareceu na tela.";
@@ -308,6 +324,27 @@ impl AgentRuntime {
         }
     }
 
+    /// A page that was just read only needs its picture: reading it again can take a second or more.
+    async fn look_at_opened(&self, config: &AppConfig, page: OpenedPage) -> Result<Look, String> {
+        let start = Instant::now();
+        let mut look = self.look_with(config, true, 0).await?;
+        if let Look::Seen(seen) = &mut look {
+            let now = &mut seen.context;
+            if now.active_app != page.context.active_app || now.window_title != page.context.window_title {
+                return self.look(config, true).await;
+            }
+            now.elements = page.context.elements;
+            now.page = page.context.page;
+            now.focus = page.context.focus;
+            now.work_frame = page.context.work_frame;
+            if config.safety.scan_prompt_injection {
+                seen.warnings = scan_for_prompt_injection(now);
+            }
+            seen.look_ms = elapsed_ms(start);
+        }
+        Ok(look)
+    }
+
     async fn look_with(&self, config: &AppConfig, picture: bool, controls: usize) -> Result<Look, String> {
         let start = Instant::now();
         // With a picture, the controls are read together with it, after this check.
@@ -315,7 +352,7 @@ impl AgentRuntime {
         let mut blocked = check_app_blocklist(&context, &config.safety);
         let mut hidden = has_blocked_window_on_screen(&context, &config.safety);
         if picture && blocked.is_none() && !hidden {
-            context = self.platform.capture_context(true, MAX_ELEMENTS).await?;
+            context = self.platform.capture_context(true, controls).await?;
             blocked = check_app_blocklist(&context, &config.safety);
             hidden = has_blocked_window_on_screen(&context, &config.safety);
             if hidden {
@@ -366,9 +403,9 @@ impl AgentRuntime {
     }
 
     /// Waits for the screen to stop changing after an action, instead of a fixed pause.
-    async fn settle(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext) {
+    async fn settle(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext) -> Option<OpenedPage> {
         if config.safety.action_delay_ms == 0 {
-            return;
+            return None;
         }
         let opens_page = matches!(action, AgentAction::OpenUrl { .. });
         let expected = match action {
@@ -389,11 +426,12 @@ impl AgentRuntime {
         };
         let pause = Duration::from_millis(if opens_page { 120 } else { 80 });
         let mut last = None;
-        let mut same = 0;
-        let mut full_since: Option<Instant> = None;
+        let (mut looks, mut same) = (0, 0);
+        let mut shown_since: Option<Instant> = None;
         while start.elapsed() < limit && !self.kill_switch.is_tripped() && !self.steering.is_waiting() {
             tokio::time::sleep(pause).await;
-            let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return };
+            let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return None };
+            looks += 1;
             if brings_new_app && now.active_app == before.active_app {
                 // The first start of an app takes longer than any other change.
                 limit = limit.max(FIRST_START_LIMIT);
@@ -409,30 +447,27 @@ impl AgentRuntime {
                 last = None;
                 continue;
             }
-            let read = now.page.map(|p| (p.loading, p.text.len()));
-            // Ads and counters can keep a page "loading" long after its text is there.
-            let busy = opens_page && read.is_some_and(|(loading, length)| loading || length == 0);
-            if busy && read.is_some_and(|(_, length)| length < FULL_PAGE) {
-                last = None;
+            let read = now.page.as_ref().map(|p| (p.loading, p.cut, p.text.len()));
+            if let (true, Some((loading, cut, length))) = (opens_page, read) {
+                let waited = shown_since.get_or_insert_with(Instant::now).elapsed();
+                // Ads and counters can keep a page "loading", and a results page goes on writing for
+                // many seconds with its answer already at the top.
+                let still = last.as_ref() == Some(&(now.active_app.clone(), now.window_title.clone(), 0, read));
+                same = if still { same + 1 } else { 0 };
+                let is_ready = !cut && length > 0 && still && (!loading || length >= FULL_PAGE && same >= STILL_LOOKS);
+                if is_ready || waited >= patience_with(length) {
+                    return Some(OpenedPage { context: now, waited: start.elapsed(), looks });
+                }
+                last = Some((now.active_app, now.window_title, 0, read));
                 continue;
-            }
-            // A results page goes on writing for many seconds, with its answer already at the top.
-            if opens_page && read.is_some_and(|(_, length)| length >= FULL_PAGE)
-                && full_since.get_or_insert_with(Instant::now).elapsed() >= FULL_PAGE_LIMIT
-            {
-                return;
             }
             let shape = (now.active_app, now.window_title, now.elements.len(), read);
             if last.as_ref() == Some(&shape) {
-                same += 1;
-                if same >= if busy { STILL_LOOKS } else { 1 } {
-                    return;
-                }
-            } else {
-                same = 0;
+                return None;
             }
             last = Some(shape);
         }
+        None
     }
 
     /// A click that worked changes something: a window, a button, the text, or who has the keyboard.
@@ -443,8 +478,9 @@ impl AgentRuntime {
         }
         let control = |c: &ScreenContext| control_at(c, *x, *y);
         let target = control(before);
-        // Going to a field that already had the keyboard changes nothing, and is right.
-        if target.as_ref().is_some_and(|(role, _)| ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(&role.as_str())) {
+        // Going to a field that already had the keyboard, or to the section of the settings that is
+        // already open, changes nothing and is right.
+        if target.as_ref().is_some_and(|(role, _)| ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXRow"].contains(&role.as_str())) {
             return true;
         }
         let windows = |c: &ScreenContext| {
@@ -593,6 +629,7 @@ impl AgentRuntime {
         let mut failures = 0;
         let mut wants_picture = config.mode == AgentMode::Guide;
         let mut opened_page = false;
+        let mut just_read: Option<OpenedPage> = None;
         let mut insisted = false;
         // Asked for a picture that it already had. Twice in a row, it is going in circles.
         let mut asked_again = false;
@@ -640,6 +677,8 @@ impl AgentRuntime {
             }
             let first_look = if turn == 1 && (plain_request.is_some() || stands_alone) {
                 self.glance(&config, plain_request.as_ref().is_some_and(|p| p.done)).await
+            } else if let Some(page) = just_read.take().filter(|_| wants_picture) {
+                self.look_at_opened(&config, page).await
             } else {
                 self.look(&config, wants_picture).await
             };
@@ -691,6 +730,7 @@ impl AgentRuntime {
                     && seen.warnings.is_empty()
                     && picked_in_a_row < MOST_PICKS
                     && unsure_picks < MOST_DOUBTS;
+                let why_not = std::sync::Mutex::new(None);
                 let request = PlanRequest {
                     goal: &goal,
                     step: turn,
@@ -698,7 +738,7 @@ impl AgentRuntime {
                     conversation: &self.conversation,
                     context: &seen.context,
                     needs_main_model,
-                    choosing: may_pick.then(|| acts.iter().map(jev::told).collect()),
+                    choosing: may_pick.then(|| Choosing { done: acts.iter().map(jev::told).collect(), why_not: &why_not }),
                 };
                 let mut shown = false;
                 let answer = {
@@ -726,6 +766,17 @@ impl AgentRuntime {
                     let picked = by == jev::NAME;
                     unsure_picks += u32::from(may_pick && !picked);
                     picked_in_a_row = if picked { picked_in_a_row + 1 } else { 0 };
+                }
+                // Where the click was for Jev to pick and it did not, the history says why.
+                let why = why_not.lock().unwrap().take().or_else(|| {
+                    let reason = if wants_picture { "este passo precisava da imagem da tela" }
+                        else if needs_main_model || redirected { "este passo era difícil e ficou com a IA principal" }
+                        else if picked_in_a_row >= MOST_PICKS || unsure_picks >= MOST_DOUBTS { "a IA principal precisava conferir" }
+                        else { return None };
+                    (config.jev.enabled && does && !asks && !acts.is_empty() && !may_pick).then(|| reason.to_string())
+                });
+                if let Some(why) = why {
+                    self.audit.record(jev::NAME, config.mode, &seen.context.active_app, &format!("O Jev não escolheu: {why}"), "jev_skipped", None, None);
                 }
                 match answer {
                     None => continue,
@@ -925,7 +976,7 @@ impl AgentRuntime {
                     &plan.say,
                     "completed",
                     None,
-                    None,
+                    Some(StepTiming { look_ms: if plan.actions.is_empty() { seen.look_ms } else { 0 }, think_ms, act_ms: 0 }),
                 );
                 let summary = if opened && !self.page_appeared(&config, &seen.context).await {
                     NOT_SEEN.to_string()
@@ -940,8 +991,19 @@ impl AgentRuntime {
                 return Ok(summary);
             }
             if let Some(action) = last_action {
-                self.settle(&config, action, &seen.context).await;
+                just_read = self.settle(&config, action, &seen.context).await;
                 opened_page = matches!(action, AgentAction::OpenUrl { .. });
+                if let Some(page) = &just_read {
+                    let text = page.context.page.as_ref();
+                    let summary = format!(
+                        "Ler a página: {} letras em {} olhadas{}",
+                        text.map_or(0, |p| p.text.len()),
+                        page.looks,
+                        if text.is_some_and(|p| p.loading) { ", ainda carregando" } else { "" },
+                    );
+                    let timing = StepTiming { look_ms: page.waited.as_millis() as u64, ..Default::default() };
+                    self.audit.record(&used_provider, config.mode, &page.context.active_app, &summary, "page_read", None, Some(timing));
+                }
             }
         }
 
@@ -976,6 +1038,7 @@ impl AgentRuntime {
             thought: say.to_string(),
             action_summary: summary.clone(),
             action: action.clone(),
+            by_jev: provider == jev::NAME,
         });
 
         let mut before = None;
@@ -984,6 +1047,14 @@ impl AgentRuntime {
             SafetyVerdict::Allow => {}
             SafetyVerdict::Block { reason } => {
                 record("blocked_safety", Some(reason.clone()), None);
+                // An address of another kind, such as a shortcut into System Settings, stays closed, and
+                // there is a plain way to the same place. Real case, Dec 31: the task ended there.
+                if matches!(action, AgentAction::OpenUrl { .. }) && config.mode != AgentMode::Guide && *failures < MAX_FAILURES {
+                    *failures += 1;
+                    history.push("That address was BLOCKED and was not opened: open_url is only for http and https pages. Do not try another address of this kind. Use open_app and click your way there.".to_string());
+                    emit(SessionEvent::Failed { step, message: reason });
+                    return Step::Replan;
+                }
                 emit(SessionEvent::Blocked { reason: reason.clone() });
                 return Step::End(Ok(reason));
             }
@@ -1238,6 +1309,29 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.safety.action_delay_ms = 0;
         cfg
+    }
+
+    /// Real case, Dec 31: a shortcut into System Settings stays closed, and the task goes on by clicking.
+    #[tokio::test]
+    async fn a_closed_address_does_not_end_the_task_and_is_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        let shortcut = AgentAction::OpenUrl { url: "x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension".into(), app_name: None };
+        let script = planner(vec![shortcut.clone(), AgentAction::OpenApp { app_name: "System Settings".into() }]);
+        let audit = AuditLogger::new(dir.path().join("audit.jsonl"));
+        let runtime = AgentRuntime::new(sim.clone(), script.clone(), audit.clone(), KillSwitch::new(), Arc::new(Mutex::new(HashMap::new())));
+        runtime.run_goal(quick_config(), "Mostre os dados deste Mac nos Ajustes".into(), |_| {}).await.unwrap();
+        let acted = sim.executed_actions();
+        assert!(acted.len() == 1 && !acted[0].contains("x-apple"), "{acted:?}");
+        assert!(script.saw.lock().unwrap()[1].iter().any(|h| h.contains("BLOCKED")));
+        assert!(audit.list_recent(20).iter().any(|e| e.outcome == "blocked_safety"));
+
+        // Asking for it again and again ends the task, still without opening it.
+        let sim = Arc::new(SimulatedMacController::new());
+        let runtime = AgentRuntime::new(sim.clone(), planner(vec![shortcut; 6]), audit, KillSwitch::new(), Arc::new(Mutex::new(HashMap::new())));
+        let mut blocked = false;
+        runtime.run_goal(quick_config(), "Mostre os dados deste Mac nos Ajustes".into(), |ev| blocked |= matches!(ev, SessionEvent::Blocked { .. })).await.unwrap();
+        assert!(blocked && sim.executed_actions().is_empty());
     }
 
     #[tokio::test]
@@ -1682,7 +1776,7 @@ mod tests {
     }
 
     fn page(text: &str, loading: bool) -> crate::models::WebPage {
-        crate::models::WebPage { text: text.into(), loading }
+        crate::models::WebPage { text: text.into(), loading, cut: false }
     }
 
     async fn read_with(sim: Arc<SimulatedMacController>, answers: Vec<ModelPlan>) -> (Vec<String>, String) {
@@ -1763,6 +1857,30 @@ mod tests {
         .await;
         assert!(seen[1].starts_with(&forecast));
         assert!(start.elapsed() < Duration::from_millis(2500), "{:?}", start.elapsed());
+    }
+
+    /// Real case, Dec 31: Chrome with many tabs answers slowly. Each look ends for lack of time with a
+    /// different amount of text, never the whole page, and the wait used to take all of its 8 s.
+    #[tokio::test]
+    async fn a_browser_that_answers_slowly_does_not_hold_the_answer() {
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_active_window("Google Chrome", "tempo - Pesquisa Google - Google Chrome: Perfil");
+        let forecast = "Campinas sáb. 29° tempestades\n".repeat(25);
+        let slow = (0..400).map(|i| crate::models::WebPage { text: format!("{forecast}{}", "x".repeat(i % 7 * 40)), loading: true, cut: true });
+        sim.set_pages([page("antes", false), page("antes", false)].into_iter().chain(slow));
+        let open = AgentAction::OpenUrl { url: "https://tempo.exemplo/campinas".into(), app_name: Some("Google Chrome".into()) };
+        let start = Instant::now();
+        let (seen, answer) = read_with(
+            sim.clone(),
+            vec![
+                ModelPlan { say: "Vou ver".into(), actions: vec![open], ..Default::default() },
+                ModelPlan { say: "29°, com tempestades".into(), done: true, ..Default::default() },
+            ],
+        )
+        .await;
+        assert!(seen[1].starts_with(&forecast));
+        assert_eq!((answer.as_str(), sim.screenshots_taken()), ("29°, com tempestades", 1));
+        assert!(start.elapsed() < Duration::from_millis(3200), "{:?}", start.elapsed());
     }
 
     #[tokio::test]
