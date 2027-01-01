@@ -180,6 +180,17 @@ fn enter(field: &Element, in_page: bool) -> bool {
     (0..2).any(|_| turn(field, "AXFocused") && until(Duration::from_millis(500), || has_focus(field)))
 }
 
+/// Chooses a row of a list. Busy with the one before, the Finder takes the choice and goes back on it.
+fn select(row: &Element) -> bool {
+    let chosen = || row.attribute("AXSelected").and_then(|v| v.downcast::<CFBoolean>()).map(bool::from) == Some(true);
+    (0..4).any(|_| {
+        turn(row, "AXSelected") && until(Duration::from_millis(200), chosen) && {
+            std::thread::sleep(Duration::from_millis(350));
+            chosen()
+        }
+    })
+}
+
 /// Presses what is at a point of an app, without the mouse.
 pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
     let app = app_of(pid);
@@ -211,7 +222,7 @@ pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
             return if enter(&at, in_page) { Ok(FIELD_READY.to_string()) } else { Err(NEEDS_FRONT.to_string()) };
         } else if is_off(&at) && kind != "AXStaticText" && kind != "AXImage" {
             return Err("Este botão está desativado agora.".to_string());
-        } else if kind == "AXRow" && turn(&at, "AXSelected") {
+        } else if kind == "AXRow" && select(&at) {
             return done;
         } else if (in_page || can(&at, "AXPress")) && perform(&at, "AXPress") {
             // In a page, also what is not a button takes it, and the page gets a click like any other.
@@ -395,7 +406,12 @@ pub fn shortcut(pid: i32, code: CGKeyCode, letter: &str, flags: CGEventFlags) ->
         }
         if let Some(item) = item {
             if is_off(&item) {
-                return Err("Este comando está desativado no menu do app agora.".to_string());
+                // With no window in use, as in an app behind, macOS turns off the commands about windows.
+                let closes = wanted == 0 && letter.eq_ignore_ascii_case("w");
+                if closes && close_window(pid, &app) {
+                    return Ok("Janela fechada pelo botão dela, em segundo plano".to_string());
+                }
+                return Err(NEEDS_FRONT.to_string());
             }
             if perform(&item, "AXPress") {
                 return Ok("Comando do menu acionado, em segundo plano".to_string());
@@ -405,6 +421,19 @@ pub fn shortcut(pid: i32, code: CGKeyCode, letter: &str, flags: CGEventFlags) ->
     let single = letter.chars().count() == 1;
     send(pid, code, single.then_some(letter), flags)?;
     Ok("Teclas enviadas ao app, em segundo plano".to_string())
+}
+
+/// Presses the close button of the window. Not where ⌘W would close only one of several tabs.
+fn close_window(pid: i32, app: &Element) -> bool {
+    let has_tabs = |window: &Element| ax::children(window.attribute("AXChildren").as_ref()).iter().any(|c| role(c) == "AXTabGroup");
+    if is_browser(pid) || is_app(pid, "com.apple.Safari") {
+        return false;
+    }
+    window_of(app)
+        .filter(|window| !has_tabs(window))
+        .and_then(|window| window.attribute("AXCloseButton"))
+        .and_then(|button| Element::from_type(&button))
+        .is_some_and(|button| !is_off(&button) && perform(&button, "AXPress"))
 }
 
 fn menu_item(app: &Element, code: CGKeyCode, letter: &str, wanted: i32) -> Option<Element> {

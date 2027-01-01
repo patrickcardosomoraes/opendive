@@ -55,8 +55,9 @@ def behind(asked, goal, turn):
             return plan("Vou ao formulário.", app({"safari": "Safari", "chrome": "Google Chrome", "electron": "Electron"}[name]))
         if "Guardado: Ação é ótima" in asked:
             return plan("Guardei o formulário.", done=True)
-        if "NOT CONFIRMED" in done and turn < 14:
-            return plan("Vou conferir.", {"type": "wait", "ms": 1000})
+        if "NOT CONFIRMED" in done:
+            waited = "NOT CONFIRMED" not in done.strip().splitlines()[-1]
+            return plan("Cliquei em Guardar, mas não consegui confirmar.", done=True) if waited else plan("Vou conferir.", {"type": "wait", "ms": 1000})
         if "Digitar" in done or turn > 14:
             return plan("O formulário não guardou.", done=True)
         field, others = press(asked, "Nome"), press(asked, "Urgente", "Guardar")
@@ -179,7 +180,7 @@ FORM = """<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Pedido 
 r.textContent='Guardado: '+n+(u?', urgente':'');
 fetch('http://127.0.0.1:8897/guardar',{method:'POST',body:navigator.userAgent.replace(/.*(Electron|Chrome|Safari)\\/.*/,'$1')+' | '+n+' | '+(u?'urgente':'sem pressa')+' | clique de verdade: '+event.isTrusted});
 // A página volta ao começo sozinha, para a próxima tarefa.
-setTimeout(()=>{r.textContent='';document.querySelector('[aria-label=Nome]').value='';document.querySelector('[type=checkbox]').checked=false},15000)}</script>"""
+setTimeout(()=>{r.textContent='';document.querySelector('[aria-label=Nome]').value='';document.querySelector('[type=checkbox]').checked=false},5000)}</script>"""
 
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8897), Service).serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Service).serve_forever()
