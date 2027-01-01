@@ -78,6 +78,7 @@ impl MacOsController {
         let Some(pid) = behind::running_as(&file).await else { return };
         if let Some(place) = self.spot.lock().unwrap().as_mut() {
             place.lent &= place.target == pid;
+            place.field = place.field.filter(|_| place.target == pid);
             place.target = pid;
         }
     }
@@ -90,7 +91,15 @@ impl MacOsController {
             AgentAction::Click { button, .. } if button.eq_ignore_ascii_case("right") => Err(NEEDS_FRONT.to_string()),
             AgentAction::Click { x, y, clicks, .. } => {
                 let (x, y, clicks) = (*x, *y, *clicks);
-                tokio::task::spawn_blocking(move || behind::press(pid, x, y, clicks)).await.map_err(gone)?
+                let mut done = tokio::task::spawn_blocking(move || behind::press(pid, x, y, clicks)).await.map_err(gone)?;
+                if let Some(place) = self.spot.lock().unwrap().as_mut() {
+                    place.field = done.as_ref().is_ok_and(|d| d == behind::FIELD_READY).then_some((x, y));
+                    if done.as_ref().is_err_and(|e| e == behind::JUST_TEXT) && std::mem::replace(&mut place.refused_text, true) {
+                        // The model insists: then only the mouse can tell.
+                        done = Err(NEEDS_FRONT.to_string());
+                    }
+                }
+                done
             }
             AgentAction::TypeText { text, press_enter } => {
                 if let Some(keys) = keypad_codes(text).filter(|_| behind::is_app(pid, CALCULATOR)) {
@@ -101,7 +110,8 @@ impl MacOsController {
                     behind::type_codes(pid, clear.into_iter().chain(pad).collect()).await?;
                     return Ok(format!("Conta digitada ({} teclas), em segundo plano", text.chars().count()));
                 }
-                behind::write(pid, text.clone(), *press_enter).await
+                let last = self.spot.lock().unwrap().as_ref().and_then(|p| p.field);
+                behind::write(pid, text.clone(), *press_enter, last).await
             }
             AgentAction::PressHotkey { keys } => {
                 let (code, flags) = read_hotkey(keys)?;
@@ -401,7 +411,7 @@ impl PlatformController for MacOsController {
             AgentAction::OpenApp { app_name } => {
                 let name = crate::quick::app_file_name(app_name).unwrap_or(app_name);
                 let mut file = name.to_string();
-                let mut opened = open_with(&["-a", name], quietly).await;
+                let mut opened = quietly && behind::has_a_window(name) || open_with(&["-a", name], quietly).await;
                 if !opened {
                     if let Some(path) = app_shown_as(app_name) {
                         opened = open_with(&[path.to_string_lossy().as_ref()], quietly).await;

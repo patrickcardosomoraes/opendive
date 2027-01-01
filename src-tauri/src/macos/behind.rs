@@ -11,7 +11,7 @@ use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::number::CFNumber;
-use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
+use core_foundation::runloop::{kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop};
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, CGKeyCode, EventField,
@@ -19,6 +19,7 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ extern "C" {
 extern "C" {
     fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventTapEnable(tap: CFTypeRef, on: bool);
 }
 
 const TEXT_ROLES: [&str; 4] = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"];
@@ -144,6 +146,37 @@ fn element_at(app: &Element, x: f64, y: f64) -> Option<Element> {
     best.map(|(_, element)| element)
 }
 
+/// What `press` answers when it left the focus in a field.
+pub const FIELD_READY: &str = "Campo pronto para escrever, em segundo plano";
+/// What `press` answers when there is only a text there.
+pub const JUST_TEXT: &str = "Aí só tem um texto, que não aceita clique com o app atrás. Escolha o botão, a linha da lista ou o link.";
+
+/// A browser behind may not say which field has the focus, but the field itself does.
+fn has_focus(field: &Element) -> bool {
+    field.attribute("AXFocused").and_then(|v| v.downcast::<CFBoolean>()).map(bool::from) == Some(true)
+}
+
+fn until(wait: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Leaves the focus in a field. In a page, a click comes first: asked only for the focus, Safari jumps to the front.
+fn enter(field: &Element, in_page: bool) -> bool {
+    if in_page && perform(field, "AXPress") && until(Duration::from_millis(300), || has_focus(field)) {
+        return true;
+    }
+    (0..2).any(|_| turn(field, "AXFocused") && until(Duration::from_millis(500), || has_focus(field)))
+}
+
 /// Presses what is at a point of an app, without the mouse.
 pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
     let app = app_of(pid);
@@ -160,6 +193,7 @@ pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
     }
     let hit = element_at(&app, x, y).ok_or(NEEDS_FRONT)?;
     let in_page = page_of(&hit).is_some();
+    let just_text = !in_page && clicks <= 1 && ["AXStaticText", "AXHeading"].contains(&role(&hit).as_str());
     let mut at = hit;
     for _ in 0..8 {
         let kind = role(&at);
@@ -171,9 +205,7 @@ pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
                 return done;
             }
         } else if TEXT_ROLES.contains(&kind.as_str()) {
-            // A page may take a moment to hand the focus to the field.
-            let ready = (0..2).any(|_| turn(&at, "AXFocused") && field_in_use(&app, Duration::from_millis(600)).is_some());
-            return if ready { Ok("Campo pronto para escrever, em segundo plano".into()) } else { Err(NEEDS_FRONT.to_string()) };
+            return if enter(&at, in_page) { Ok(FIELD_READY.to_string()) } else { Err(NEEDS_FRONT.to_string()) };
         } else if is_off(&at) && kind != "AXStaticText" && kind != "AXImage" {
             return Err("Este botão está desativado agora.".to_string());
         } else if kind == "AXRow" && turn(&at, "AXSelected") {
@@ -187,7 +219,7 @@ pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
             None => break,
         }
     }
-    Err(NEEDS_FRONT.to_string())
+    Err(if just_text { JUST_TEXT } else { NEEDS_FRONT }.to_string())
 }
 
 // MARK: keys
@@ -211,16 +243,29 @@ fn focused(app: &Element) -> Option<Element> {
     app.attribute("AXFocusedUIElement").and_then(|e| Element::from_type(&e))
 }
 
-/// The field with the focus inside of the app, as soon as there is one.
-fn field_in_use(app: &Element, wait: Duration) -> Option<Element> {
-    let deadline = Instant::now() + wait;
-    loop {
-        let field = focused(app).filter(|f| TEXT_ROLES.contains(&role(f).as_str()));
-        if field.is_some() || Instant::now() > deadline {
-            return field;
+/// The field with the focus inside of the app, as soon as there is one. `last` is where the task clicked on one.
+fn field_in_use(app: &Element, last: Option<(f64, f64)>) -> Option<Element> {
+    let is_field = |e: &Element| TEXT_ROLES.contains(&role(e).as_str());
+    for _ in 0..12 {
+        if let Some(field) = focused(app).filter(is_field) {
+            return Some(field);
         }
-        std::thread::sleep(Duration::from_millis(30));
+        let mut at = last.and_then(|(x, y)| element_at(app, x, y));
+        for _ in 0..4 {
+            match at {
+                Some(e) if is_field(&e) => {
+                    if has_focus(&e) {
+                        return Some(e);
+                    }
+                    break;
+                }
+                Some(e) => at = parent(&e),
+                None => break,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    None
 }
 
 fn value(element: &Element) -> String {
@@ -228,22 +273,22 @@ fn value(element: &Element) -> String {
 }
 
 /// Writes in the field that has the focus inside of the app. Nothing goes through the clipboard.
-pub async fn write(pid: i32, text: String, press_enter: bool) -> Result<String, String> {
+pub async fn write(pid: i32, text: String, press_enter: bool, last: Option<(f64, f64)>) -> Result<String, String> {
     let written = text.chars().count();
-    let (mut done, in_page) = {
+    let (mut done, in_page, before) = {
         let app = app_of(pid);
-        let field = field_in_use(&app, Duration::from_millis(700)).ok_or("Nenhum campo está pronto para receber o texto. Clique no campo certo antes de escrever.")?;
+        let field = field_in_use(&app, last).ok_or("Nenhum campo está pronto para receber o texto. Clique no campo certo antes de escrever.")?;
         let in_page = page_of(&field).is_some();
+        let before = value(&field);
         // Apps of the Mac take the whole text at once, as if it had been pasted.
         let done = !in_page && !is_browser(pid) && {
-            let before = value(&field);
             set(&field, "AXSelectedText", CFString::new(&text).as_CFTypeRef())
                 && (0..8).any(|_| {
                     std::thread::sleep(Duration::from_millis(25));
                     value(&field) != before
                 })
         };
-        (done, in_page)
+        (done, in_page, before)
     };
     done |= text.is_empty();
     if !done {
@@ -257,6 +302,11 @@ pub async fn write(pid: i32, text: String, press_enter: bool) -> Result<String, 
                 _ => send(pid, 0, Some(&letter.to_string()), CGEventFlags::empty())?,
             }
             tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+        let app = app_of(pid);
+        let arrived = field_in_use(&app, last).is_none_or(|field| until(Duration::from_millis(800), || value(&field) != before));
+        if !arrived {
+            return Err("O texto não entrou no campo. Clique no campo de novo antes de escrever.".to_string());
         }
     }
     if press_enter {
@@ -422,6 +472,10 @@ pub struct Place {
     /// Until when the app may still come forward because of what was done in it.
     watch_until: Instant,
     ending: Option<Instant>,
+    /// The field that the task last clicked on.
+    pub field: Option<(f64, f64)>,
+    /// A click on a plain text was already refused once in this task.
+    pub refused_text: bool,
 }
 
 /// Empty while no task is behind.
@@ -490,7 +544,9 @@ fn person_went_to(pid: i32, command_at: Option<Instant>) -> bool {
 /// Only looks at where a key is going, and lets go of it. Nothing that is typed is read or kept.
 fn keep_the_keys(spot: Spot) -> Option<Watching> {
     let own = i64::from(std::process::id());
-    let (ready, is_ready) = std::sync::mpsc::channel::<Option<CFRunLoop>>();
+    let (ready, is_ready) = std::sync::mpsc::channel::<bool>();
+    let over = Arc::new(AtomicBool::new(false));
+    let is_over = over.clone();
     std::thread::spawn(move || {
         let tap = CGEventTap::new(
             // Here macOS has already said which app each key goes to.
@@ -517,17 +573,23 @@ fn keep_the_keys(spot: Spot) -> Option<Watching> {
         );
         let source = tap.as_ref().ok().and_then(|t| t.mach_port.create_runloop_source(0).ok());
         let (Ok(tap), Some(source)) = (tap, source) else {
-            let _ = ready.send(None);
+            let _ = ready.send(false);
             return;
         };
         let here = CFRunLoop::get_current();
         here.add_source(&source, unsafe { kCFRunLoopCommonModes });
         tap.enable();
-        let _ = ready.send(Some(here));
-        CFRunLoop::run_current();
+        let _ = ready.send(true);
+        let turn_for = |time: Duration| CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, time, false);
+        while !is_over.load(Ordering::Relaxed) {
+            turn_for(Duration::from_millis(100));
+        }
+        // Keys already on their way through here still have to come out: closing at once would lose them.
+        unsafe { CGEventTapEnable(tap.mach_port.as_CFTypeRef(), false) };
+        turn_for(Duration::from_millis(400));
     });
-    let running = is_ready.recv_timeout(Duration::from_secs(2)).ok().flatten()?;
-    Some(Watching::until_dropped(move || running.stop()))
+    is_ready.recv_timeout(Duration::from_secs(2)).ok().filter(|on| *on)?;
+    Some(Watching::until_dropped(move || over.store(true, Ordering::Relaxed)))
 }
 
 /// Starts a task in the app that is in use now.
@@ -540,6 +602,8 @@ pub fn start(spot: &Spot) {
         lent: false,
         watch_until: Instant::now(),
         ending: None,
+        field: None,
+        refused_text: false,
     });
     let spot = spot.clone();
     tokio::spawn(async move { keep_in_front(spot, own).await });
@@ -610,17 +674,28 @@ pub fn end(spot: &Spot) -> Option<i32> {
     (is_running(target) && !is_front(target)).then_some(target)
 }
 
+fn running_now(file: &str) -> Option<i32> {
+    let wanted = file.trim_end_matches(".app").to_lowercase();
+    let running = NSWorkspace::sharedWorkspace().runningApplications();
+    (0..running.count())
+        .map(|i| running.objectAtIndex(i))
+        .find(|app| {
+            let name = app.bundleURL().and_then(|u| u.lastPathComponent()).map(|n| n.to_string().to_lowercase());
+            app.processIdentifier() > 0 && name.is_some_and(|n| n.trim_end_matches(".app") == wanted)
+        })
+        .map(|app| app.processIdentifier())
+}
+
+/// The app is open with a window to work in. Asked to open again, Chrome jumps to the front.
+pub fn has_a_window(file: &str) -> bool {
+    let is_window = |f: &crate::models::Rect| f.width > 100.0 && f.height > 60.0;
+    running_now(file).is_some_and(|pid| ax::windows_on_screen().iter().any(|w| w.pid == pid && w.frame.as_ref().is_some_and(is_window)))
+}
+
 /// The app that `open` has just opened, by the name of its file. It can take a while the first time.
 pub async fn running_as(file: &str) -> Option<i32> {
-    let wanted = file.trim_end_matches(".app").to_lowercase();
     for _ in 0..60 {
-        let found = {
-            let running = NSWorkspace::sharedWorkspace().runningApplications();
-            (0..running.count()).map(|i| running.objectAtIndex(i)).find(|app| {
-                let name = app.bundleURL().and_then(|u| u.lastPathComponent()).map(|n| n.to_string().to_lowercase());
-                app.processIdentifier() > 0 && name.is_some_and(|n| n.trim_end_matches(".app") == wanted)
-            }).map(|app| app.processIdentifier())
-        };
+        let found = running_now(file);
         if found.is_some() {
             return found;
         }

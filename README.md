@@ -12,6 +12,10 @@ Código aberto, feito em Tauri 2 (Rust, React e TypeScript). Usa a IA que você 
 - **Fazer comigo:** faz as partes seguras e pergunta antes de rodar comandos, apagar, enviar ou pagar.
 - **Fazer sozinho:** segue sem perguntar o que é seguro. As proteções abaixo continuam valendo.
 
+## Enquanto você usa o Mac
+
+O OpenDive trabalha no app de trás enquanto você continua no seu. O mouse, o teclado e o texto que você copiou ficam com você, e uma setinha azul mostra onde ele age. Se um app só aceitar a ação na frente, ele pergunta antes de usar a tela. Onde funciona e onde não: [docs/plano.md](docs/plano.md). Para desligar: **Ajustes**, **Geral**.
+
 ## Atalhos
 
 | Atalho | O que faz |

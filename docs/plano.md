@@ -2,6 +2,31 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.9.0
+
+Trabalhar em segundo plano: a pessoa pede, continua no próprio app, e o OpenDive faz a tarefa no app de trás.
+
+- O mouse, o teclado e o texto copiado continuam com a pessoa. Uma setinha azul do OpenDive mostra onde ele age. Se a janela estiver coberta, a setinha não aparece, e a barra diz em que app ele está.
+- "Abra o Safari" e uma busca simples continuam trazendo o app para a frente, porque é isso que a pessoa quer ver.
+- No fim, a nota traz um botão para ver o app em que ele mexeu.
+- Se o app só aceitar a ação na frente, o OpenDive pergunta antes de usar a tela, e devolve no fim.
+- A lista de bloqueio vale para o app em que ele age, e não para o que está na frente. O sim antes de apagar, enviar, pagar e rodar comandos, o botão Parar e a conferência de cada passo são os mesmos.
+- Em **Ajustes**, **Geral**, dá para desligar o segundo plano e a setinha.
+
+### Como funciona
+
+Botões, links e menus são acionados pela Acessibilidade do macOS, e as letras vão direto para o app de trás. Tudo com funções públicas do sistema. Alguns apps saltam para a frente quando recebem um comando: o OpenDive devolve a tela na hora, e o que a pessoa digita nesse instante continua indo para o documento dela. Para isso ele olha só para qual app cada tecla vai, durante a tarefa, e não lê nem guarda o que foi digitado.
+
+### Onde funciona
+
+| Em segundo plano | Precisa da tela |
+| --- | --- |
+| Botões, links, caixas e campos em Safari, Chrome e apps em Electron, a base do Slack e do Notion | Botão direito, arrastar e clicar em lugar sem botão |
+| Apps do Mac: Calculadora, Notas Autoadesivas, Ajustes do Sistema, Finder | Apps que desenham a própria tela, como jogos, Blender e a área de desenho do Figma |
+| Atalhos que existem no menu do app, rolar a página | Copiar e colar, que usam o texto copiado da pessoa: atrás, só quando o pedido é sobre isso |
+
+O ensinar e repetir ainda usa o app na frente.
+
 ## Pronto na 1.7.0
 
 Ensinar uma vez e repetir, primeira etapa. A pessoa mostra a tarefa com um item, e o OpenDive repete com os outros. A IA não participa: cada passo procura na tela o que foi mostrado e confere antes e depois.

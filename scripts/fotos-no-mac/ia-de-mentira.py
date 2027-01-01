@@ -25,10 +25,12 @@ def press(asked, *names):
     """Os cliques nos controles com estes nomes, na posição em que o OpenDive disse que estão."""
     found = []
     for name in names:
-        at = re.search(r'^\w+ "%s" (-?\d+),(-?\d+) ' % re.escape(name), asked, re.M)
-        if not at:
+        there = re.findall(r'^\w+ "%s" (-?\d+),(-?\d+) ' % re.escape(name), asked, re.M)
+        if not there:
             return None
-        found.append({"type": "click", "x": int(at[1]), "y": int(at[2]), "target_label": name})
+        # Com o mesmo nome na lista lateral e no título, vale a lista.
+        x, y = min((int(x), int(y)) for x, y in there)
+        found.append({"type": "click", "x": x, "y": y, "target_label": name})
     return found
 
 

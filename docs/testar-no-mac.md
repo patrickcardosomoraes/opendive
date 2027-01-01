@@ -69,6 +69,15 @@ Deixe o app Notas ou o Editor de Texto aberto, com um documento vazio. Feche o q
 | 11c | Com o Jev ligado: "abra os Ajustes do Sistema e entre em Geral, Sobre" | Ele chega lá. A nota mostra **Jev** nos passos dele, e o **Histórico** diz o motivo quando ele não escolhe |
 | 12 | Ajustes, **Histórico** | Cada passo mostra quantos segundos levou |
 
+### Em segundo plano
+
+| # | Faça | Deve acontecer |
+| --- | --- | --- |
+| 12b | Deixe o Safari atrás, com um pedaço à vista. Com o Editor de Texto na frente, peça "no Safari, veja a previsão do tempo de Santos e me diga" e continue escrevendo | O Editor de Texto fica na frente, nenhuma letra se perde, e a resposta chega na barra |
+| 12c | Peça um clique em algo que aparece na janela de trás | A setinha azul vai até o botão. O seu mouse não sai do lugar |
+| 12d | Peça algo com o botão direito em um app de trás | Ele pergunta se pode trazer o app para a frente. Com **Agora não**, nada muda |
+| 12e | Ajustes, **Geral**, desligue **Mostrar a setinha do OpenDive** | A tarefa roda igual, sem a setinha |
+
 ### Ensinar uma vez e repetir
 
 Use as notas inventadas de `exemplos/notas-de-teste`. No Terminal, dentro da pasta do projeto, rode `python3 -m http.server 8765 --bind 127.0.0.1 --directory exemplos/notas-de-teste` e abra `http://127.0.0.1:8765/lista.html` no Safari. O endereço só funciona no seu próprio Mac, e o botão Pagar das notas não paga nada.

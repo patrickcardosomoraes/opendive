@@ -62,9 +62,17 @@ tarefa() {
     [ $n = 9 ] && foto "$4"
   done
   for i in 1 2 3 4 5 6; do n=$((n + 1)); texto="$1 $n, "; mao type "$texto"; DIGITADO="$DIGITADO$texto"; done
-  if kill -0 $p 2>/dev/null; then kill $p; pergunta stop '{}' > /dev/null; fi; wait $p 2>/dev/null
+  if kill -0 $p 2>/dev/null; then kill $p; echo "    ficou aberta; parar: $(pergunta stop '{}' | head -1 | cut -c1-160)"; contexto; fi; wait $p 2>/dev/null
   echo "    $(grep -o '"state": "[a-z_]*"\|"result": "[^"]*"\|"why": "[^"]*"' "$OUT/resposta.txt" | tr '\n' ' ')"; sleep 0.5
   confere "$de"
+}
+# O que a IA viu e o que já tinha sido feito, no último pedido.
+contexto() { python3 - "$IALOG" <<'P'
+import sys
+last = open(sys.argv[1]).read().split("TURN:")[-1]
+keep = [l for l in last.splitlines() if l.startswith(("- ", "SCREEN:", "PICTURE")) or ('"' in l and l[:1].isupper())]
+print("\n".join("    " + l[:150] for l in keep[:45]))
+P
 }
 confere() {
   local escrito; escrito="$(mao field "$TE")"
@@ -101,11 +109,7 @@ for onde in safari chrome electron; do
   tarefa "$onde coberto" "preencha o formulário no $onde" 45 "$onde-coberto"
   tail -1 "$IALOG.guardados" | sed 's/^/    a página recebeu: /'
   [ "$(grep -c "Ação é ótima | urgente" "$IALOG.guardados")" = 1 ] && certo "a página recebeu o nome e a caixa marcada" || errado "a página não recebeu o formulário"
-  python3 - "$IALOG" <<'P'
-import sys
-last = open(sys.argv[1]).read().split("DONE SO FAR:")[-1].split("SCREEN:")[0]
-print("\n".join("    " + l[:150] for l in last.strip().splitlines()))
-P
+  grep -q "Ação é ótima | urgente" "$IALOG.guardados" || contexto
   : > "$IALOG.guardados"
 done
 tarefa "site" "veja o que diz a página de exemplo" 30 site
