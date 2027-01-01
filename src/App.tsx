@@ -1,459 +1,330 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApprovalDialog } from './components/ApprovalDialog';
-import { CommandBar } from './components/CommandBar';
-import { IconCpu, IconMac, IconRadar, IconShield, IconTerminal } from './components/Icons';
-import { PermissionCheck } from './components/PermissionCheck';
-import { ProviderHub } from './components/ProviderHub';
-import { SafetyGuard } from './components/SafetyGuard';
-import { SessionTimeline } from './components/SessionTimeline';
-import {
-  captureScreenPreview,
-  checkPermissions,
-  clearAuditLog,
-  clearOverlay,
-  detectCliBridges,
-  getAuditLog,
-  getConfig,
-  openPermissionSettings,
-  resolveApproval,
-  saveApiKey,
-  saveConfig,
-  startAgentTask,
-  stopAgent,
-  subscribeFocusCommandBar,
-  subscribeSessionEvents,
-} from './lib/tauriBridge';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { ApprovalCard } from './components/ApprovalCard';
+import { Bar } from './components/Bar';
+import { Notes } from './components/Notes';
+import { Welcome } from './components/Welcome';
+import { AiSettings } from './components/settings/AiSettings';
+import { GeneralSettings } from './components/settings/GeneralSettings';
+import { HistorySettings } from './components/settings/HistorySettings';
+import { PermissionSettings } from './components/settings/PermissionSettings';
+import { SafetySettings } from './components/settings/SafetySettings';
+import { Settings } from './components/settings/Settings';
+import { activeProvider, aiCopy, aiReadiness } from './lib/ai';
+import { doingNow, exchangesOf } from './lib/notes';
+import { conversationReducer, EMPTY_CONVERSATION, isActive } from './lib/session';
+import * as bridge from './lib/tauriBridge';
+import { closeSettingsFrame, followBlocks, hideBar, openSettingsFrame, settle, workOn } from './lib/windowFrame';
 import type {
   AgentMode,
   AppConfig,
-  ApprovalRequest,
   AuditEntry,
   CliBridgeStatus,
-  NavSection,
-  OverlayAnnotation,
   PermissionStatus,
-  ScreenContext,
-  SessionEvent,
+  SettingsSection,
   ThemePreference,
 } from './types/opendive';
 
-const SECTION_TITLES: Record<NavSection, string> = {
-  command: 'Central de Comando',
-  providers: 'Provedores & Assinaturas',
-  safety: 'Privacidade & Segurança',
-  permissions: 'macOS & Permissões',
-};
+const THEME_KEY = 'opendive.theme';
+const DOUBLE_ESC_MS = 600;
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function readTheme(): ThemePreference {
+  const saved = localStorage.getItem(THEME_KEY);
+  return saved === 'light' || saved === 'dark' ? saved : 'system';
+}
 
 export function App() {
-  const [section, setSection] = useState<NavSection>('command');
-  const [theme, setTheme] = useState<ThemePreference>('system');
+  const [settings, setSettings] = useState<SettingsSection | null>(null);
+  const [theme, setTheme] = useState<ThemePreference>(readTheme);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
-  const [cliStatuses, setCliStatuses] = useState<CliBridgeStatus[]>([]);
-  const [screenContext, setScreenContext] = useState<ScreenContext | null>(null);
-  const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
-  const [events, setEvents] = useState<SessionEvent[]>([]);
-  const [isRunning, setIsRunning] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
-  const [overlayAnnotations, setOverlayAnnotations] = useState<OverlayAnnotation[]>([]);
-  const [overlayMessage, setOverlayMessage] = useState<string | null>(null);
+  const [askedPermissions, setAskedPermissions] = useState<ReadonlySet<string>>(new Set());
+  const [clis, setClis] = useState<CliBridgeStatus[] | null>(null);
+  const [history, setHistory] = useState<AuditEntry[]>([]);
+  const [chat, dispatch] = useReducer(conversationReducer, EMPTY_CONVERSATION);
+  const [hasMarks, setHasMarks] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [draft, setDraft] = useState({ text: '', id: 0 });
+  const [bootError, setBootError] = useState<string | null>(null);
 
-  const lastEscTimeRef = useRef<number>(0);
-  const mainRef = useRef<HTMLElement>(null);
+  const [emptyField, setEmptyField] = useState(false);
 
-  // Sync theme attribute on <html>
+  const stageRef = useRef<HTMLDivElement>(null);
+  const lastEsc = useRef(0);
+  const active = isActive(chat.status);
+
   useEffect(() => {
-    if (theme === 'system') {
-      delete document.documentElement.dataset.theme;
-    } else {
-      document.documentElement.dataset.theme = theme;
-    }
+    if (theme === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+    localStorage.setItem(THEME_KEY, theme);
+    void bridge.setLook(theme);
   }, [theme]);
 
-  // Keep page title synchronized with active view and reset scroll position
+  const refreshHistory = useCallback(async () => setHistory(await bridge.getAuditLog(50)), []);
+  const refreshClis = useCallback(async () => setClis(await bridge.detectCliBridges()), []);
+  const refreshPermissions = useCallback(
+    async () => setPermissions(await bridge.checkPermissions()),
+    []
+  );
+
   useEffect(() => {
-    document.title = `${SECTION_TITLES[section]} | OpenDive`;
-    if (mainRef.current) {
-      mainRef.current.scrollTop = 0;
-    }
-  }, [section]);
+    bridge.getConfig().then(setConfig, (err) => setBootError(errorText(err)));
+    // Cada leitura é independente: uma falha aqui não pode impedir a barra de abrir.
+    void Promise.allSettled([refreshClis(), refreshHistory()]);
+  }, [refreshClis, refreshHistory]);
 
-  const refreshAudit = useCallback(async () => {
-    const items = await getAuditLog(50);
-    setAuditLog(items);
-  }, []);
-
-  const refreshScreen = useCallback(async () => {
-    try {
-      const ctx = await captureScreenPreview();
-      setScreenContext(ctx);
-    } catch {
-      // Non-fatal in preview
-    }
-  }, []);
-
-  const refreshClis = useCallback(async () => {
-    const list = await detectCliBridges();
-    setCliStatuses(list);
-  }, []);
-
-  const refreshPermissions = useCallback(async () => {
-    const perms = await checkPermissions();
-    setPermissions(perms);
-  }, []);
-
-  // Initial boot load
+  // Quem volta do painel do macOS acabou de mudar uma permissão.
   useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const [cfg, perms, clis, screen, audit] = await Promise.all([
-          getConfig(),
-          checkPermissions(),
-          detectCliBridges(),
-          captureScreenPreview(),
-          getAuditLog(50),
-        ]);
-        if (!active) return;
-        setConfig(cfg);
-        setPermissions(perms);
-        setCliStatuses(clis);
-        setScreenContext(screen);
-        setAuditLog(audit);
-      } catch (err) {
-        if (active) {
-          setErrorBanner(
-            err instanceof Error ? err.message : 'Falha ao inicializar OpenDive.'
-          );
-        }
-      }
-    })();
-
-    return () => {
-      active = false;
+    const onFocus = () => {
+      void refreshPermissions();
+      // Um monitor pode ter saído ou mudado de tamanho.
+      void settle();
+      // A IA já fica aberta enquanto a pessoa escreve.
+      void bridge.prepareAi();
     };
+    onFocus();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshPermissions]);
+
+  const clearMarks = useCallback(async () => {
+    setHasMarks(false);
+    await bridge.clearOverlay();
   }, []);
 
-  // Subscribe to backend session events and global shortcut focus (StrictMode-safe)
   useEffect(() => {
     let cancelled = false;
-    let unlistenEvents: (() => void) | undefined;
-    let unlistenFocus: (() => void) | undefined;
+    const stops: (() => void)[] = [];
+    const keep = (stop: () => void) => (cancelled ? stop() : stops.push(stop));
 
-    subscribeSessionEvents((ev) => {
-      if (cancelled) return;
-      setEvents((prev) => [...prev, ev]);
-
-      if (ev.kind === 'started') {
-        setIsRunning(true);
-        setErrorBanner(null);
-      } else if (ev.kind === 'approval_needed') {
-        setPendingApproval(ev.request);
-      } else if (ev.kind === 'overlay_updated') {
-        setOverlayAnnotations(ev.annotations);
-        setOverlayMessage(ev.message ?? null);
-      } else if (
-        ev.kind === 'completed' ||
-        ev.kind === 'stopped' ||
-        ev.kind === 'blocked' ||
-        ev.kind === 'error'
-      ) {
-        setIsRunning(false);
-        setPendingApproval(null);
-        void refreshAudit();
-      }
-    }).then((fn) => {
-      if (cancelled) {
-        fn();
-      } else {
-        unlistenEvents = fn;
-      }
-    });
-
-    subscribeFocusCommandBar(() => {
-      if (cancelled) return;
-      setSection('command');
-      setFocusSignal((n) => n + 1);
-    }).then((fn) => {
-      if (cancelled) {
-        fn();
-      } else {
-        unlistenFocus = fn;
-      }
-    });
+    void bridge
+      .subscribeSessionEvents((ev) => {
+        if (cancelled) return;
+        dispatch(ev);
+        if (ev.kind === 'perceived' && ev.work_frame) workOn(ev.work_frame);
+        if (['completed', 'stopped', 'blocked', 'error'].includes(ev.kind)) workOn(null);
+        if (ev.kind === 'overlay_updated') setHasMarks(ev.annotations.length > 0);
+        if (ev.kind === 'stopped') void clearMarks();
+        if (['completed', 'stopped', 'blocked', 'error'].includes(ev.kind)) void refreshHistory();
+      })
+      .then(keep);
+    void bridge.subscribeBarRescued(() => void settle()).then(keep);
+    void bridge
+      .subscribeFocusCommandBar(() => {
+        if (cancelled) return;
+        setSettings(null);
+        setFocusSignal((n) => n + 1);
+      })
+      .then(keep);
 
     return () => {
       cancelled = true;
-      unlistenEvents?.();
-      unlistenFocus?.();
+      stops.forEach((stop) => stop());
     };
-  }, [refreshAudit]);
+  }, [refreshHistory, clearMarks]);
 
-  // Hardware-priority double-Esc kill switch inside window
+  const decide = useCallback(async (requestId: string, approved: boolean) => {
+    dispatch({ kind: 'approval_answered', approved });
+    await bridge.resolveApproval(requestId, approved);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isRunning) {
+      if (e.key !== 'Escape') return;
+      if (chat.status === 'approval' && chat.approval) {
+        void decide(chat.approval.requestId, false);
+      } else if (active) {
         const now = Date.now();
-        if (now - lastEscTimeRef.current <= 600) {
-          lastEscTimeRef.current = 0;
-          void stopAgent();
-        } else {
-          lastEscTimeRef.current = now;
-        }
+        if (now - lastEsc.current <= DOUBLE_ESC_MS) void bridge.stopAgent();
+        lastEsc.current = now;
+      } else if (settings) {
+        setSettings(null);
+      } else {
+        void hideBar();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isRunning]);
+  }, [active, chat.status, chat.approval, settings, decide]);
 
-  const handleSaveConfig = async (next: AppConfig) => {
-    const saved = await saveConfig(next);
-    setConfig(saved);
+  useLayoutEffect(() => {
+    if (settings) {
+      void openSettingsFrame();
+      return closeSettingsFrame;
+    }
+    void settle();
+    if (stageRef.current) return followBlocks(stageRef.current);
+  }, [settings, config === null]);
+  // A cada tarefa, a barra confere se ainda está na área livre: o Dock pode ter mudado de lado.
+  useEffect(() => void settle(), [active]);
+
+  const saveConfig = async (next: AppConfig) => setConfig(await bridge.saveConfig(next));
+  const saveKey = async (id: string, key: string) => setConfig(await bridge.saveApiKey(id, key));
+  const openPane = (pane: string) => {
+    setAskedPermissions((prev) => new Set(prev).add(pane));
+    void bridge.openPermissionSettings(pane).then(refreshPermissions, refreshPermissions);
   };
+  const reopen = () =>
+    void bridge.reopenApp().catch((err) => {
+      setSettings(null);
+      dispatch({ kind: 'start_failed', message: errorText(err) });
+    });
 
-  const handleSaveApiKey = async (providerId: string, apiKey: string) => {
-    const updated = await saveApiKey(providerId, apiKey);
-    setConfig(updated);
-  };
+  const install = () =>
+    void bridge.installApp().catch((err) => dispatch({ kind: 'start_failed', message: errorText(err) }));
 
-  const handleModeChange = async (mode: AgentMode) => {
-    if (!config) return;
-    await handleSaveConfig({ ...config, mode });
-  };
-
-  const handleSubmitGoal = async (goal: string) => {
-    setErrorBanner(null);
+  const send = async (text: string) => {
+    dispatch({ kind: 'person_said', text });
+    if (hasMarks) await clearMarks();
     try {
-      await startAgentTask(goal);
+      // Se a tarefa acabou nesse meio tempo, a mensagem vira o próximo pedido.
+      if (active && (await bridge.steerAgent(text))) return;
+      await bridge.startAgentTask(text);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-      setIsRunning(false);
+      dispatch({ kind: 'start_failed', message: errorText(err) });
     }
   };
 
-  const handleStop = async () => {
-    await stopAgent();
-    setIsRunning(false);
-    setPendingApproval(null);
-  };
+  if (bootError || !config) {
+    return (
+      <div className="stage" ref={stageRef}>
+        <p data-block className="bar booting" role={bootError ? 'alert' : 'status'}>
+          {bootError ? `O OpenDive não conseguiu abrir: ${bootError}` : 'Abrindo o OpenDive'}
+        </p>
+      </div>
+    );
+  }
 
-  const handleApprovalDecision = async (requestId: string, approved: boolean) => {
-    setPendingApproval(null);
-    await resolveApproval(requestId, approved);
-  };
+  const stopShortcut = permissions?.emergencyShortcut ?? true;
+  const provider = activeProvider(config);
+  const aiName = provider ? aiCopy(provider).name : 'IA';
+  // Enquanto a busca pelos CLIs não termina, não acusa que falta instalar.
+  const aiReady = provider ? clis === null || aiReadiness(provider, clis).ready : false;
 
-  const handleClearOverlay = async () => {
-    await clearOverlay();
-    setOverlayAnnotations([]);
-    setOverlayMessage(null);
-  };
+  if (settings) {
+    return (
+      <div className="stage" data-settings>
+        <Settings
+          section={settings}
+          onSectionChange={setSettings}
+          onBack={() => setSettings(null)}
+        >
+          {settings === 'ai' && (
+            <AiSettings
+              config={config}
+              clis={clis ?? []}
+              onRefreshClis={refreshClis}
+              onSave={saveConfig}
+              onSaveKey={saveKey}
+            />
+          )}
+          {settings === 'permissions' && (
+            <PermissionSettings
+              permissions={permissions}
+              asked={askedPermissions}
+              onOpenPane={openPane}
+              onReopen={reopen}
+            />
+          )}
+          {settings === 'safety' && <SafetySettings config={config} onSave={saveConfig} />}
+          {settings === 'history' && (
+            <HistorySettings
+              entries={history}
+              onClear={async () => {
+                await bridge.clearAuditLog();
+                await refreshHistory();
+              }}
+            />
+          )}
+          {settings === 'general' && (
+            <GeneralSettings
+              config={config}
+              theme={theme}
+              stopShortcut={stopShortcut}
+              onThemeChange={setTheme}
+              onSave={saveConfig}
+            />
+          )}
+        </Settings>
+      </div>
+    );
+  }
 
-  const activeProvider = config?.providers.find((p) => p.id === config.activeProviderId);
+  const startOver = () => {
+    dispatch({ kind: 'cleared' });
+    void bridge.newConversation();
+    if (hasMarks) void clearMarks();
+    setFocusSignal((n) => n + 1);
+  };
+  // Fechada a última nota, volta a aparecer o que ainda falta configurar.
+  const noNotes = !active && exchangesOf(chat).every((e) => chat.closed.includes(e.id));
+  const changeMode = (mode: AgentMode) => void saveConfig({ ...config, mode });
 
   return (
-    <div className="od-shell">
-      <aside className="od-sidebar">
-        <div className="od-brand">
-          <div className="od-brand-mark">
-            <IconRadar />
-          </div>
-          <div>
-            <div className="od-brand-title">OpenDive</div>
-            <div className="od-brand-sub">macOS · Multi-LLM</div>
-          </div>
-        </div>
-
-        <nav aria-label="Navegação principal">
-          <ul className="od-nav-list">
-            <li>
-              <button
-                type="button"
-                className="od-nav-btn"
-                aria-current={section === 'command' ? 'page' : undefined}
-                onClick={() => setSection('command')}
-              >
-                <IconTerminal />
-                <span>Comando</span>
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className="od-nav-btn"
-                aria-current={section === 'providers' ? 'page' : undefined}
-                onClick={() => setSection('providers')}
-              >
-                <IconCpu />
-                <span>Provedores</span>
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className="od-nav-btn"
-                aria-current={section === 'safety' ? 'page' : undefined}
-                onClick={() => setSection('safety')}
-              >
-                <IconShield />
-                <span>Segurança</span>
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className="od-nav-btn"
-                aria-current={section === 'permissions' ? 'page' : undefined}
-                onClick={() => setSection('permissions')}
-              >
-                <IconMac />
-                <span>macOS</span>
-              </button>
-            </li>
-          </ul>
-        </nav>
-
-        <div className="od-sidebar-footer">
-          <div className="od-shortcut-hint">
-            <span>Ativar</span>
-            <span>
-              <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Space</kbd>
-            </span>
-          </div>
-          <div className="od-shortcut-hint">
-            <span>Parar tudo</span>
-            <span>
-              <kbd>Esc</kbd> × 2
-            </span>
-          </div>
-        </div>
-      </aside>
-
-      <div className="od-workspace">
-        <header className="od-topbar">
-          <h1 className="od-page-title">{SECTION_TITLES[section]}</h1>
-
-          <div className="od-topbar-actions">
-            {activeProvider && (
-              <button
-                type="button"
-                className="od-btn od-btn-sm"
-                onClick={() => setSection('providers')}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    background: 'var(--accent-emerald)',
-                  }}
-                />
-                <span>{activeProvider.name}</span>
-              </button>
-            )}
-
-            <label htmlFor="theme-select" className="visually-hidden">
-              Tema da interface
-            </label>
-            <select
-              id="theme-select"
-              className="od-select"
-              style={{ minBlockSize: 30, fontSize: 12 }}
-              value={theme}
-              onChange={(e) => setTheme(e.target.value as ThemePreference)}
-            >
-              <option value="system">Tema: Sistema</option>
-              <option value="light">Tema: Claro</option>
-              <option value="dark">Tema: Escuro</option>
-            </select>
-          </div>
-        </header>
-
-        <main ref={mainRef} className="od-main" id="main-content">
-          {errorBanner && (
-            <div
-              role="alert"
-              className="od-panel"
-              style={{
-                borderColor: 'var(--accent-danger)',
-                background: 'var(--accent-danger-soft)',
-                padding: '12px 16px',
-              }}
-            >
-              <strong>Erro:</strong> {errorBanner}
-            </div>
-          )}
-
-          {!config ? (
-            <div className="od-panel">Carregando configuração do OpenDive...</div>
-          ) : (
-            <>
-              {section === 'command' && (
-                <>
-                  <CommandBar
-                    mode={config.mode}
-                    voiceLanguage={config.voiceLanguage}
-                    isRunning={isRunning}
-                    onModeChange={handleModeChange}
-                    onSubmitGoal={handleSubmitGoal}
-                    onStop={handleStop}
-                    focusSignal={focusSignal}
-                  />
-                  <SessionTimeline
-                    events={events}
-                    screenContext={screenContext}
-                    overlayAnnotations={overlayAnnotations}
-                    overlayMessage={overlayMessage}
-                    onRefreshScreen={refreshScreen}
-                    onClearOverlay={handleClearOverlay}
-                    onClearEvents={() => setEvents([])}
-                  />
-                </>
-              )}
-
-              {section === 'providers' && (
-                <ProviderHub
-                  config={config}
-                  cliStatuses={cliStatuses}
-                  onRefreshClis={refreshClis}
-                  onSaveConfig={handleSaveConfig}
-                  onSaveApiKey={handleSaveApiKey}
-                />
-              )}
-
-              {section === 'safety' && (
-                <SafetyGuard
-                  config={config}
-                  auditLog={auditLog}
-                  onSaveConfig={handleSaveConfig}
-                  onClearAudit={async () => {
-                    await clearAuditLog();
-                    await refreshAudit();
-                  }}
-                  onRefreshAudit={refreshAudit}
-                />
-              )}
-
-              {section === 'permissions' && (
-                <PermissionCheck
-                  permissions={permissions}
-                  onRefresh={refreshPermissions}
-                  onOpenPane={(pane) => {
-                    void openPermissionSettings(pane);
-                  }}
-                />
-              )}
-            </>
-          )}
-        </main>
-      </div>
-
-      <ApprovalDialog
-        request={pendingApproval}
-        onDecision={handleApprovalDecision}
+    <div className="stage" ref={stageRef}>
+      <Bar
+        mode={config.mode}
+        voiceLanguage={config.voiceLanguage}
+        focusSignal={focusSignal}
+        draft={draft}
+        aiName={aiName}
+        aiReady={aiReady}
+        answering={chat.status === 'question'}
+        working={active}
+        waiting={chat.status === 'approval'}
+        phase={doingNow(chat)}
+        stopShortcut={stopShortcut}
+        canStartOver={chat.items.length > 0}
+        onStop={() => void bridge.stopAgent()}
+        onModeChange={changeMode}
+        onSubmit={send}
+        onStartOver={startOver}
+        onOpenAi={() => setSettings('ai')}
+        onOpenSettings={() => setSettings('general')}
+        onHide={() => void hideBar()}
+        onEmptyChange={setEmptyField}
       />
+      {/* Fora da lista de notas, que rola: o pedido de autorização nunca sai da vista. */}
+      {chat.status === 'approval' && chat.approval && (
+        <ApprovalCard
+          key={chat.approval.requestId}
+          request={chat.approval}
+          requestedBy={chat.requestedBy}
+          onDecision={decide}
+        />
+      )}
+      {noNotes ? (
+        <Welcome
+          suggest={emptyField && chat.items.length === 0}
+          aiReady={aiReady}
+          aiName={aiName}
+          permissions={permissions}
+          onOpenAi={() => setSettings('ai')}
+          asked={askedPermissions}
+          onOpenPane={openPane}
+          onReopen={reopen}
+          onInstall={install}
+          onPickIdea={(text, mode) => {
+            if (mode !== config.mode) changeMode(mode);
+            setDraft((d) => ({ text, id: d.id + 1 }));
+          }}
+        />
+      ) : (
+        <Notes
+          chat={chat}
+          hasMarks={hasMarks}
+          onClose={(id) => dispatch({ kind: 'note_closed', id })}
+          onClearMarks={clearMarks}
+          onFix={setSettings}
+          onRetry={send}
+        />
+      )}
+      {!bridge.isTauriRuntime() && (
+        <p className="demo">Demonstração no navegador: nada acontece no seu computador.</p>
+      )}
     </div>
   );
 }

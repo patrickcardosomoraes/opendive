@@ -1,69 +1,70 @@
 # OpenDive
 
-**OpenDive** é um agente desktop open-source de controle de computador e guia visual para **macOS** construído em **Tauri v2 (Rust + React/TypeScript)** — projetado para ser multi-LLM, compatível com suas assinaturas existentes, híbrido (Accessibility Tree + AppleScript/Shell + Visão) e privado por padrão.
+Um agente para o seu Mac que cabe em uma barra. Você conversa, ele mostra onde clicar ou faz por você, aceita correção no meio e pergunta antes de qualquer coisa sensível.
 
-## Principais Diferenciais
+![O OpenDive pedindo autorização antes de rodar um comando](docs/imagens/aprovacao.png)
 
-- **Use suas assinaturas (CLIs oficiais):**
-  - **Claude Pro / Max** via Claude Code CLI (`claude login`)
-  - **ChatGPT Plus / Pro** via OpenAI Codex CLI (`codex login`)
-  - **Google AI / Gemini** via Gemini CLI (`gemini`)
-- **APIs diretas (BYOK) + Modelos Locais:**
-  - Google Gemini API, Anthropic Claude API, OpenAI API, OpenRouter (chaves armazenadas no **Keychain do macOS**).
-  - **Ollama / LM Studio / MLX** 100% offline no Apple Silicon.
-  - **Roteamento inteligente** (modelo rápido em passos simples) + **Fallback automático**.
-- **3 Modos de Operação:**
-  - **Guia Visual (Overlay):** desenha círculos, caixas e passos numerados em uma janela transparente *click-through* por cima dos seus apps — **zero cliques**.
-  - **Copiloto:** executa ações seguras e abre um diálogo nativo de confirmação antes de comandos de Terminal, exclusões, envios ou pagamentos.
-  - **Autônomo:** fluxo contínuo com *kill switch* imediato (`Esc` duas vezes).
-- **Automação Híbrida Nativa no macOS:**
-  - Leitura da **Accessibility Tree** via JXA (`System Events`) para coordenadas exatas.
-  - Cliques, atalhos e scroll nativos via **CoreGraphics (`CGEvent`)**.
-  - Digitação Unicode (acentos em português) sem erros + **AppleScript** + **Shell (`zsh`)**.
-- **Privacidade & Segurança por Design:**
-  - Lista de bloqueio automática (1Password, Keychain Access, bancos, abas anônimas) verificada *antes* da captura de tela.
-  - Scanner heurístico de **Prompt Injection** no texto visível da tela.
-  - Auditoria local em JSONL (nenhuma imagem ou áudio é retido).
+Código aberto, feito em Tauri 2 (Rust, React e TypeScript). Usa a IA que você já paga.
 
-## Rodando no macOS
+## Três modos
+
+- **Mostrar:** marca na tela onde clicar, na ordem. Não clica em nada.
+- **Fazer comigo:** faz as partes seguras e pergunta antes de rodar comandos, apagar, enviar ou pagar.
+- **Fazer sozinho:** segue sem perguntar o que é seguro. As proteções abaixo continuam valendo.
+
+## Atalhos
+
+| Atalho | O que faz |
+| --- | --- |
+| ⌘⇧Espaço | Chama o OpenDive de qualquer app |
+| ⌘⇧Esc | Para tudo, de qualquer app, mesmo no meio de uma ação |
+| Esc | Com a barra na frente: recusa um pedido ou, duas vezes, para a tarefa |
+
+## Escolha a IA
+
+- **Assinatura:** Claude Pro ou Max, ChatGPT Plus ou Pro, conta Google. Funciona pelos programas oficiais de cada um.
+- **Chave de API:** Gemini, Claude, OpenAI ou OpenRouter. A chave fica nas Chaves do macOS.
+- **No seu Mac:** Ollama, LM Studio ou MLX. Nada sai do computador.
+
+Para usar uma assinatura, instale o programa oficial e entre na sua conta:
 
 ```bash
-# 1. Instale as dependências
+npm install -g @anthropic-ai/claude-code && claude auth login   # Claude
+npm install -g @openai/codex && codex login                     # ChatGPT
+npm install -g @google/gemini-cli && gemini                     # Google
+```
+
+## Proteções
+
+- **Apps que ele nunca olha:** gerenciadores de senha, bancos e janelas anônimas. A lista é sua e é conferida antes e depois de cada captura. Se um deles estiver visível atrás de outra janela, o OpenDive trabalha sem a imagem da tela.
+- **Você vê o que autoriza:** o pedido mostra o comando, o script ou o texto exato, não só o resumo da IA. Só comandos que apenas leem ficam recolhidos em **Ver detalhes**.
+- **Texto suspeito na tela:** se uma página tentar dar ordens à IA, toda ação passa a pedir autorização, em qualquer modo.
+- **Registro só no Mac:** o histórico guarda o que foi feito. Nenhuma imagem ou áudio é guardado.
+
+O que as proteções não garantem: a imagem da tela vai para a IA que você escolheu, a não ser que ela rode no seu Mac, e a detecção de texto suspeito não pega tudo. Acompanhe a barra enquanto ele trabalha.
+
+## Rodar no Mac
+
+Precisa de macOS 13 ou mais novo, Node 20 ou mais novo, pnpm, Rust e das ferramentas de linha de comando do Xcode.
+
+```bash
 pnpm install
-
-# 2. Modo desenvolvimento (abre janela Tauri nativa no Mac)
-pnpm tauri dev
-
-# 3. Gerar instalador .dmg para macOS
-./scripts/setup-macos.sh
+pnpm tauri dev               # abre o app em modo de desenvolvimento
+./scripts/setup-macos.sh     # testa e gera o instalador .dmg
 ```
 
-### Configurando suas assinaturas (opcional)
-
-Instale e autentique o CLI oficial da assinatura que você já paga:
-
-```bash
-# Claude Pro / Max
-npm install -g @anthropic-ai/claude-code && claude login
-
-# ChatGPT Plus / Pro
-npm install -g @openai/codex && codex login
-
-# Google AI / Gemini
-npm install -g @google/gemini-cli && gemini
-```
-
-Depois clique em **Detectar CLIs** na aba **Provedores** do OpenDive.
+Quer só experimentar? Veja [como testar no Mac](docs/testar-no-mac.md).
 
 ## Testes
 
 ```bash
-# Testes frontend (Vitest + Testing Library)
 pnpm test
-
-# Build de produção frontend + verificação TypeScript
 pnpm build
-
-# Testes backend Rust (segurança, blocklist, prompt injection, parser, CLI bridges, agent runtime)
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
+
+Fora do Mac, o app abre com um computador simulado: dá para ver todas as telas, mas nenhum clique é real.
+
+## Próximos passos
+
+O [plano](docs/plano.md) traz a ordem do que vem, incluindo o MCP para o orbe, o Claude Code e o Codex usarem o OpenDive.

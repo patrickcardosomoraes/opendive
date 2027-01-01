@@ -2,141 +2,59 @@ import type { OverlayAnnotation } from '../types/opendive';
 
 interface OverlayCanvasProps {
   annotations: OverlayAnnotation[];
-  message?: string | null;
   sourceWidth?: number;
   sourceHeight?: number;
-  embedded?: boolean;
+}
+
+/** A IA costuma repetir o número no texto ("1. Clique aqui"), que já aparece no selo. */
+export function labelText(annotation: OverlayAnnotation): string {
+  return annotation.stepNumber
+    ? annotation.label.replace(/^\s*\d+\s*[.):-]\s*/, '')
+    : annotation.label;
 }
 
 /**
- * Renders animated visual guide markers (circles, highlight boxes, numbered callouts)
- * either fullscreen on the transparent click-through macOS overlay window
- * or proportionally scaled inside the main window preview stage.
- * Automatically flips label placement near right/bottom edges to prevent clipping.
+ * Marcações do modo Mostrar, na janela transparente que cobre a tela.
+ * A cor é sempre a do OpenDive: a que a IA sugere não garante contraste com o app embaixo.
  */
 export function OverlayCanvas({
   annotations,
-  message,
   sourceWidth = 1440,
   sourceHeight = 900,
-  embedded = false,
 }: OverlayCanvasProps) {
-  if (annotations.length === 0 && !message) {
-    return null;
-  }
-
   return (
-    <div
-      style={{
-        position: embedded ? 'absolute' : 'fixed',
-        inset: 0,
-        pointerEvents: 'none',
-        zIndex: 50,
-      }}
-      aria-label="Anotações do Modo Guia"
-    >
-      {annotations.map((ann, idx) => {
-        const leftPct = (ann.x / sourceWidth) * 100;
-        const topPct = (ann.y / sourceHeight) * 100;
-        const widthPct = ((ann.width ?? 120) / sourceWidth) * 100;
-        const heightPct = ((ann.height ?? 36) / sourceHeight) * 100;
-        const accent = ann.color || '#10b981';
-
-        const alignRight = leftPct > 55;
-        const placeAbove = topPct > 62;
-
+    <div className="marks">
+      {annotations.map((ann, i) => {
+        const left = (ann.x / sourceWidth) * 100;
+        const top = (ann.y / sourceHeight) * 100;
+        const v = top > 55 ? 'above' : 'below';
+        const h = left > 55 ? 'right' : 'left';
         return (
           <div
-            key={ann.id || idx}
+            key={ann.id || i}
+            className="mark-target"
+            data-shape={ann.shape}
             style={{
-              position: 'absolute',
-              left: `${leftPct}%`,
-              top: `${topPct}%`,
-              width: `${widthPct}%`,
-              height: `${heightPct}%`,
+              left: `${left}%`,
+              top: `${top}%`,
+              width: `${((ann.width ?? 120) / sourceWidth) * 100}%`,
+              height: `${((ann.height ?? 36) / sourceHeight) * 100}%`,
             }}
           >
-            <div
-              className="od-overlay-ring"
-              style={{
-                width: '100%',
-                height: '100%',
-                border: `2px solid ${accent}`,
-                borderRadius: ann.shape === 'circle' ? '999px' : '8px',
-                background: `${accent}22`,
-                boxShadow: `0 0 0 3px ${accent}20`,
-              }}
-            />
-            <div
-              style={{
-                position: 'absolute',
-                ...(placeAbove
-                  ? { bottom: 'calc(100% + 5px)' }
-                  : { top: 'calc(100% + 5px)' }),
-                ...(alignRight ? { right: 0 } : { left: 0 }),
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: embedded ? '3px 7px' : '5px 10px',
-                borderRadius: '7px',
-                background: 'rgba(17, 18, 20, 0.94)',
-                color: '#f3f4f6',
-                fontSize: embedded ? '10.5px' : '13px',
-                fontWeight: 600,
-                whiteSpace: 'nowrap',
-                border: `1px solid ${accent}`,
-                boxShadow: '0 6px 18px rgba(0, 0, 0, 0.35)',
-              }}
-            >
-              {ann.stepNumber ? (
-                <span
-                  style={{
-                    width: embedded ? '15px' : '18px',
-                    height: embedded ? '15px' : '18px',
-                    borderRadius: '999px',
-                    background: accent,
-                    color: '#111214',
-                    display: 'grid',
-                    placeItems: 'center',
-                    fontSize: embedded ? '10px' : '11px',
-                    fontWeight: 700,
-                    flexShrink: 0,
-                  }}
-                >
-                  {ann.stepNumber}
-                </span>
-              ) : null}
-              <span>{ann.label}</span>
+            {ann.shape === 'arrow' ? (
+              <svg className="mark-arrow" data-v={v} viewBox="0 0 26 44">
+                <path d="M9 2h8v22h7L13 42 2 24h7z" />
+              </svg>
+            ) : (
+              <div className="mark-ring" />
+            )}
+            <div className="mark-label" data-v={v} data-h={h} data-number={Boolean(ann.stepNumber)}>
+              {ann.stepNumber ? <b>{ann.stepNumber}</b> : null}
+              {labelText(ann)}
             </div>
           </div>
         );
       })}
-
-      {message && (
-        <div
-          style={{
-            position: 'absolute',
-            bottom: embedded ? '6px' : '32px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'rgba(17, 18, 20, 0.92)',
-            color: '#f3f4f6',
-            border: '1px solid rgba(255, 255, 255, 0.16)',
-            borderRadius: '8px',
-            padding: embedded ? '4px 10px' : '10px 16px',
-            fontSize: embedded ? '10.5px' : '14px',
-            fontWeight: 550,
-            maxWidth: '94%',
-            whiteSpace: embedded ? 'nowrap' : 'normal',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            textAlign: 'center',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.38)',
-          }}
-        >
-          {message}
-        </div>
-      )}
     </div>
   );
 }

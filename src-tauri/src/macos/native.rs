@@ -1,8 +1,14 @@
+use crate::install;
 use crate::macos::PlatformController;
-use crate::models::{AgentAction, PermissionStatus, Rect, ScreenContext, UiElement};
+use crate::safety::BROWSERS;
+use crate::models::{picture_side, AgentAction, PermissionStatus, ScreenContext};
 use async_trait::async_trait;
 use base64::Engine;
 use chrono::Utc;
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGKeyCode, CGMouseButton,
@@ -10,151 +16,118 @@ use core_graphics::event::{
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
-use serde::Deserialize;
+use std::collections::HashSet;
 use std::fs;
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::process::Command;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-pub struct MacOsController;
+const BUNDLE_ID: &str = "dev.opendive.desktop";
+
+/// An app that does not answer must not hold the task.
+const LOOK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub struct MacOsController {
+    /// Permissions already requested since the app opened.
+    asked: Mutex<HashSet<String>>,
+}
 
 impl MacOsController {
     pub fn new() -> Self {
-        Self
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct JxaContextPayload {
-    active_app: String,
-    bundle_id: String,
-    window_title: String,
-    elements: Vec<JxaElement>,
-}
-
-#[derive(Debug, Deserialize)]
-struct JxaElement {
-    role: String,
-    title: String,
-    value: Option<String>,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-const JXA_INSPECT_SCRIPT: &str = r#"
-function run(argv) {
-  const maxElements = argv.length > 0 ? parseInt(argv[0], 10) : 60;
-  const se = Application("System Events");
-  let activeApp = "Desktop";
-  let bundleId = "com.apple.finder";
-  let windowTitle = "";
-  const elements = [];
-
-  try {
-    const front = se.applicationProcesses.whose({ frontmost: true })[0];
-    if (front) {
-      activeApp = front.name() || "Unknown";
-      try { bundleId = front.bundleIdentifier() || ""; } catch (e) {}
-      const wins = front.windows();
-      if (wins && wins.length > 0) {
-        const win = wins[0];
-        try { windowTitle = win.name() || ""; } catch (e) {}
-
-        const interestingRoles = new Set([
-          "AXButton", "AXTextField", "AXTextArea", "AXLink",
-          "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
-          "AXTabButton", "AXComboBox", "AXStaticText", "AXSearchField"
-        ]);
-
-        const queue = [win];
-        let visited = 0;
-        while (queue.length > 0 && elements.length < maxElements && visited < 350) {
-          const node = queue.shift();
-          visited++;
-          try {
-            const role = node.role();
-            if (interestingRoles.has(role)) {
-              let title = "";
-              let value = null;
-              try { title = node.title() || node.description() || node.name() || ""; } catch (e) {}
-              try {
-                const rawVal = node.value();
-                if (typeof rawVal === "string" && rawVal.length > 0 && rawVal.length <= 160) {
-                  value = rawVal;
-                }
-              } catch (e) {}
-              if (title || value) {
-                const pos = node.position();
-                const sz = node.size();
-                if (pos && sz && sz[0] > 4 && sz[1] > 4) {
-                  elements.push({
-                    role: String(role),
-                    title: String(title || value || "").slice(0, 120),
-                    value: value ? String(value).slice(0, 120) : null,
-                    x: Number(pos[0]),
-                    y: Number(pos[1]),
-                    width: Number(sz[0]),
-                    height: Number(sz[1])
-                  });
-                }
-              }
-            }
-            const children = node.uiElements();
-            if (children && children.length > 0) {
-              for (let i = 0; i < Math.min(children.length, 40); i++) {
-                queue.push(children[i]);
-              }
-            }
-          } catch (e) {}
+        Self {
+            asked: Mutex::new(HashSet::new()),
         }
-      }
     }
-  } catch (e) {}
 
-  return JSON.stringify({
-    active_app: activeApp,
-    bundle_id: bundleId,
-    window_title: windowTitle,
-    elements: elements
-  });
+    /// Asks macOS for the permission, which also puts the app in the list in System Settings.
+    ///
+    /// The local signature changes with every build, so a permission given to an older version
+    /// still shows as on but is worth nothing, and macOS does not ask again while it is there.
+    /// Clearing it first is safe: this only runs on the first request since the app opened, when
+    /// the permission in the list, if any, did not work for this process.
+    async fn ask(&self, permission: &str) {
+        match permission {
+            "screen_recording" if !self.can_see_screen() => {
+                forget_permission("ScreenCapture").await;
+                unsafe { CGRequestScreenCaptureAccess() };
+            }
+            "accessibility" if !unsafe { AXIsProcessTrusted() } => {
+                forget_permission("Accessibility").await;
+                ask_accessibility();
+            }
+            _ => {}
+        }
+    }
 }
-"#;
+
+fn ask_accessibility() {
+    unsafe {
+        let prompt = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
+        let options = CFDictionary::from_CFType_pairs(&[(
+            prompt.as_CFType(),
+            CFBoolean::true_value().as_CFType(),
+        )]);
+        AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef());
+    }
+}
+
+/// Clears this app's own entry only, and only when it is the installed app that is asking.
+async fn forget_permission(service: &str) {
+    if install::app_bundle().is_some() {
+        let _ = Command::new("/usr/bin/tccutil")
+            .args(["reset", service, BUNDLE_ID])
+            .output()
+            .await;
+    }
+}
 
 #[async_trait]
 impl PlatformController for MacOsController {
     async fn check_permissions(&self) -> PermissionStatus {
         let accessibility = unsafe { AXIsProcessTrusted() };
-        let screen_recording = unsafe { CGPreflightScreenCaptureAccess() };
-
-        let automation_ok = Command::new("/usr/bin/osascript")
-            .args(["-e", "tell application \"System Events\" to get name of first process whose frontmost is true"])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let screen_recording = self.can_see_screen();
 
         PermissionStatus {
             platform: "macOS".to_string(),
             is_native_macos: true,
             screen_recording,
             accessibility,
-            automation_apple_events: automation_ok,
+            // Only scripts need it now, and macOS asks by itself the first time.
+            automation_apple_events: true,
             microphone: true, // Prompted dynamically via AVFoundation / WebView getUserMedia
+            emergency_shortcut: false, // Filled in by the check_permissions command
+            outside_applications: false, // This one too
         }
     }
 
+    fn can_see_screen(&self) -> bool {
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+
+    fn reopen_after_exit(&self) -> Result<(), String> {
+        let bundle = install::app_bundle().ok_or("Feche o OpenDive e abra de novo.")?;
+        install::open_after_exit(&bundle)
+    }
+
     async fn open_permission_pane(&self, permission: &str) -> Result<(), String> {
+        let first_time = self.asked.lock().unwrap().insert(permission.to_string());
+        if first_time {
+            self.ask(permission).await;
+        }
+
         let url = match permission {
             "screen_recording" => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -196,89 +169,34 @@ impl PlatformController for MacOsController {
         let pixel_w = display.pixels_wide().max(1) as f64;
         let scale_factor = (pixel_w / bounds.size.width.max(1.0)).clamp(1.0, 3.0);
 
-        // 1. Inspect frontmost app & Accessibility Tree via JXA
-        let jxa_out = Command::new("/usr/bin/osascript")
-            .args(["-l", "JavaScript", "-e", JXA_INSPECT_SCRIPT, &max_elements.to_string()])
-            .output()
+        let reading = tokio::task::spawn_blocking(move || super::ax::inspect(max_elements));
+        let seen = tokio::time::timeout(LOOK_LIMIT, reading)
             .await
-            .map_err(|e| format!("Falha ao consultar Accessibility Tree: {e}"))?;
+            .map_err(|_| "O app da frente demorou demais para responder. Tente de novo.".to_string())?
+            .map_err(|e| format!("Falha ao ler a tela: {e}"))??;
 
-        let parsed: JxaContextPayload = if jxa_out.status.success() {
-            serde_json::from_slice(&jxa_out.stdout).unwrap_or(JxaContextPayload {
-                active_app: "Desktop".to_string(),
-                bundle_id: "com.apple.finder".to_string(),
-                window_title: String::new(),
-                elements: Vec::new(),
-            })
+        let screenshot = if include_screenshot {
+            take_picture(picture_side(screen_width, screen_height)).await
         } else {
-            JxaContextPayload {
-                active_app: "Desktop".to_string(),
-                bundle_id: "com.apple.finder".to_string(),
-                window_title: String::new(),
-                elements: Vec::new(),
-            }
-        };
-
-        let elements: Vec<UiElement> = parsed
-            .elements
-            .into_iter()
-            .enumerate()
-            .map(|(i, el)| UiElement {
-                id: format!("ax-{}", i + 1),
-                role: el.role,
-                title: el.title,
-                value: el.value,
-                bounds: Rect {
-                    x: el.x,
-                    y: el.y,
-                    width: el.width,
-                    height: el.height,
-                },
-            })
-            .collect();
-
-        // 2. Capture compact JPEG screenshot silently via native screencapture
-        let (screenshot_base64, screenshot_mime) = if include_screenshot {
-            let tmp_path = std::env::temp_dir()
-                .join(format!("opendive-capture-{}.jpg", uuid::Uuid::new_v4()));
-            let cap_status = Command::new("/usr/sbin/screencapture")
-                .args(["-x", "-t", "jpg", "-C"])
-                .arg(&tmp_path)
-                .status()
-                .await;
-
-            match cap_status {
-                Ok(s) if s.success() => {
-                    let data = fs::read(&tmp_path).ok();
-                    let _ = fs::remove_file(&tmp_path);
-                    match data {
-                        Some(bytes) => (
-                            Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-                            Some("image/jpeg".to_string()),
-                        ),
-                        None => (None, None),
-                    }
-                }
-                _ => {
-                    let _ = fs::remove_file(&tmp_path);
-                    (None, None)
-                }
-            }
-        } else {
-            (None, None)
+            None
         };
 
         Ok(ScreenContext {
             timestamp: Utc::now(),
-            active_app: parsed.active_app,
-            bundle_id: parsed.bundle_id,
-            window_title: parsed.window_title,
+            active_app: seen.active_app,
+            bundle_id: seen.bundle_id,
+            window_title: seen.window_title,
             screen_width,
             screen_height,
             scale_factor,
-            elements,
-            screenshot_base64,
-            screenshot_mime,
+            elements: seen.elements,
+            page: seen.page,
+            visible_windows: seen.windows,
+            focus: seen.focus,
+            work_frame: seen.work_frame,
+            screenshot_mime: screenshot.as_ref().map(|_| "image/jpeg".to_string()),
+            screenshot_base64: screenshot
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
         })
     }
 
@@ -291,23 +209,35 @@ impl PlatformController for MacOsController {
                 clicks,
                 ..
             } => {
+                ensure_accessibility_trusted()?;
+                if *clicks <= 1 && !button.eq_ignore_ascii_case("right") {
+                    let (x, y) = (*x, *y);
+                    let pressed = tokio::task::spawn_blocking(move || super::ax::press_at(x, y)).await.ok().flatten();
+                    match pressed {
+                        Some(true) => return Ok(format!("Botão acionado em ({x:.0}, {y:.0})")),
+                        Some(false) => return Err("Este botão está desativado agora.".to_string()),
+                        None => {}
+                    }
+                }
+                super::ax::bring_forward(*x, *y).await;
                 perform_mouse_click(*x, *y, button, *clicks)?;
                 Ok(format!("Clique executado em ({x:.0}, {y:.0})"))
             }
             AgentAction::TypeText { text, press_enter } => {
-                // Use clipboard + Cmd+V to preserve full Unicode / Portuguese accents reliably on macOS
-                let mut child = Command::new("/usr/bin/pbcopy")
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()
-                    .map_err(|e| format!("Falha ao iniciar pbcopy: {e}"))?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    use tokio::io::AsyncWriteExt;
-                    stdin
-                        .write_all(text.as_bytes())
-                        .await
-                        .map_err(|e| format!("Falha ao escrever no clipboard: {e}"))?;
+                super::ax::hand_over_focus().await?;
+                // The Calculator takes keys, and not always a whole sum pasted at once.
+                if let Some(keys) = keypad_codes(text).filter(|_| super::ax::front_bundle().as_deref() == Some("com.apple.calculator")) {
+                    if text.contains(['+', '-', '*', '/']) {
+                        press_code(53, CGEventFlags::empty())?; // Esc clears what was there
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    for code in keys.into_iter().chain(press_enter.then_some(76)) {
+                        press_code(code, CGEventFlags::CGEventFlagNumericPad)?;
+                        tokio::time::sleep(Duration::from_millis(18)).await;
+                    }
+                    return Ok(format!("Conta digitada ({} teclas)", text.chars().count()));
                 }
-                let _ = child.wait().await;
+                copy_text(text).await?;
                 perform_hotkey(&["cmd".to_string(), "v".to_string()])?;
                 if *press_enter {
                     tokio::time::sleep(Duration::from_millis(45)).await;
@@ -316,6 +246,7 @@ impl PlatformController for MacOsController {
                 Ok(format!("Texto inserido ({} caracteres)", text.chars().count()))
             }
             AgentAction::PressHotkey { keys } => {
+                super::ax::hand_over_focus().await?;
                 perform_hotkey(keys)?;
                 Ok(format!("Atalho executado: {}", keys.join("+")))
             }
@@ -329,23 +260,44 @@ impl PlatformController for MacOsController {
                 Ok(format!("Scroll ({delta_x}, {delta_y}) em ({x:.0}, {y:.0})"))
             }
             AgentAction::OpenApp { app_name } => {
-                let status = Command::new("/usr/bin/open")
-                    .args(["-a", app_name])
-                    .status()
-                    .await
-                    .map_err(|e| format!("Falha ao abrir app {app_name}: {e}"))?;
-                if status.success() {
+                let name = crate::quick::app_file_name(app_name).unwrap_or(app_name);
+                let mut opened = open_with(&["-a", name]).await;
+                if !opened {
+                    if let Some(path) = app_shown_as(app_name) {
+                        opened = open_with(&[path.to_string_lossy().as_ref()]).await;
+                    }
+                }
+                if opened {
                     Ok(format!("Aplicativo '{app_name}' aberto/focado."))
                 } else {
                     Err(format!("Não foi possível abrir o aplicativo '{app_name}'."))
                 }
             }
+            AgentAction::OpenUrl { url, app_name } => {
+                let browser = app_name
+                    .as_deref()
+                    .and_then(|name| BROWSERS.iter().find(|b| b.eq_ignore_ascii_case(name)));
+                if let Some(browser) = browser {
+                    if open_with(&["-a", browser, url]).await {
+                        return Ok(format!("Página aberta no {browser}."));
+                    }
+                }
+                if open_with(&[url]).await {
+                    Ok("Página aberta no navegador padrão.".to_string())
+                } else {
+                    Err("Não consegui abrir esta página.".to_string())
+                }
+            }
+            AgentAction::Look => Ok(String::new()),
             AgentAction::RunAppleScript { script, .. } => {
-                let out = Command::new("/usr/bin/osascript")
-                    .args(["-e", script])
-                    .output()
-                    .await
-                    .map_err(|e| format!("Erro ao executar AppleScript: {e}"))?;
+                // The first time, macOS asks the person whether one app may control the other, and the script waits.
+                let out = tokio::time::timeout(
+                    SCRIPT_LIMIT,
+                    Command::new("/usr/bin/osascript").args(["-e", script]).kill_on_drop(true).output(),
+                )
+                .await
+                .map_err(|_| "O comando não respondeu em 60 segundos. Se o macOS perguntou se o OpenDive pode controlar o outro app, responda e peça de novo.".to_string())?
+                .map_err(|e| format!("Erro ao executar AppleScript: {e}"))?;
                 if out.status.success() {
                     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     Ok(if stdout.is_empty() {
@@ -360,7 +312,11 @@ impl PlatformController for MacOsController {
             AgentAction::RunShell { command, .. } => {
                 let out = tokio::time::timeout(
                     Duration::from_secs(20),
-                    Command::new("/bin/zsh").args(["-lc", command]).output(),
+                    Command::new("/bin/zsh")
+                        .args(["-lc", command])
+                        .env("LC_CTYPE", "UTF-8")
+                        .kill_on_drop(true)
+                        .output(),
                 )
                 .await
                 .map_err(|_| "Timeout ao executar comando no Terminal (20s).".to_string())?
@@ -394,7 +350,90 @@ impl PlatformController for MacOsController {
     }
 }
 
+pub use super::ax::keyboard_is_ours;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFURLLocalizedNameKey: CFStringRef;
+    fn CFURLCopyResourcePropertyForKey(
+        url: core_foundation::url::CFURLRef,
+        key: CFStringRef,
+        value: *mut core_foundation::base::CFTypeRef,
+        error: *mut core_foundation::base::CFTypeRef,
+    ) -> u8;
+}
+
+/// The app that the Finder shows with this name, in the language of the Mac.
+fn app_shown_as(name: &str) -> Option<std::path::PathBuf> {
+    let wanted = name.trim().to_lowercase();
+    let shown = |path: &std::path::Path| -> Option<String> {
+        let url = core_foundation::url::CFURL::from_path(path, true)?;
+        let mut value: core_foundation::base::CFTypeRef = std::ptr::null();
+        let found = unsafe {
+            CFURLCopyResourcePropertyForKey(url.as_concrete_TypeRef(), kCFURLLocalizedNameKey, &mut value, std::ptr::null_mut())
+        };
+        if found == 0 || value.is_null() {
+            return None;
+        }
+        Some(unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string())
+    };
+    let mine = dirs::home_dir().unwrap_or_default().join("Applications");
+    ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .chain([mine])
+        .filter_map(|folder| fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "app"))
+        .find(|path| {
+            shown(path).is_some_and(|label| {
+                let label = label.to_lowercase();
+                label.strip_suffix(".app").unwrap_or(&label) == wanted
+            })
+        })
+}
+
+/// Main screen, no sound, no cursor. The full-size file only lives in a private temporary folder.
+/// The address goes as one argument to `open`, never through a shell. `open` waits for the app to
+/// start, which can take long the first time: after a while the task goes on and looks at the screen.
+async fn open_with(args: &[&str]) -> bool {
+    let mut open = Command::new("/usr/bin/open");
+    open.args(args).stdin(std::process::Stdio::null()).kill_on_drop(false);
+    match tokio::time::timeout(std::time::Duration::from_secs(6), open.output()).await {
+        Ok(done) => done.is_ok_and(|o| o.status.success()),
+        Err(_) => true,
+    }
+}
+
+async fn take_picture(max_side: u32) -> Option<Vec<u8>> {
+    let file = std::env::temp_dir().join(format!("opendive-capture-{}.jpg", uuid::Uuid::new_v4()));
+    let taken = Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-m", "-t", "jpg"])
+        .arg(&file)
+        .kill_on_drop(true)
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+    let copy = file.clone();
+    let picture = tokio::task::spawn_blocking(move || super::shot::shrink(&copy, max_side))
+        .await
+        .ok()
+        .flatten();
+    let _ = fs::remove_file(&file);
+    if taken { picture } else { None }
+}
+
+fn ensure_accessibility_trusted() -> Result<(), String> {
+    if unsafe { AXIsProcessTrusted() } {
+        Ok(())
+    } else {
+        Err("Permissão de Acessibilidade pendente no macOS (Ajustes do Sistema > Privacidade e Segurança > Acessibilidade). Ative (ou remova e adicione novamente) o OpenDive para enviar cliques e atalhos.".to_string())
+    }
+}
+
 fn perform_mouse_click(x: f64, y: f64, button: &str, clicks: u32) -> Result<(), String> {
+    ensure_accessibility_trusted()?;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "Não foi possível criar CGEventSource (verifique permissão de Acessibilidade).".to_string())?;
     let pt = CGPoint::new(x, y);
@@ -445,6 +484,7 @@ fn perform_mouse_click(x: f64, y: f64, button: &str, clicks: u32) -> Result<(), 
 }
 
 fn perform_scroll(x: f64, y: f64, delta_x: i32, delta_y: i32) -> Result<(), String> {
+    ensure_accessibility_trusted()?;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "Falha ao criar CGEventSource.".to_string())?;
     if let Ok(move_ev) = CGEvent::new_mouse_event(
@@ -462,9 +502,7 @@ fn perform_scroll(x: f64, y: f64, delta_x: i32, delta_y: i32) -> Result<(), Stri
 }
 
 fn perform_hotkey(keys: &[String]) -> Result<(), String> {
-    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
-        .map_err(|_| "Falha ao criar CGEventSource.".to_string())?;
-
+    ensure_accessibility_trusted()?;
     let mut flags = CGEventFlags::empty();
     let mut main_keycode: Option<CGKeyCode> = None;
 
@@ -482,17 +520,56 @@ fn perform_hotkey(keys: &[String]) -> Result<(), String> {
 
     let code = main_keycode
         .ok_or_else(|| format!("Tecla principal não reconhecida no atalho: {:?}", keys))?;
+    press_code(code, flags)
+}
 
+/// The keys of a sum on the numeric keypad, the same on every keyboard. None when there is more in it.
+fn keypad_codes(text: &str) -> Option<Vec<CGKeyCode>> {
+    let code = |c: char| {
+        Some(match c {
+            '0'..='7' => 82 + c as CGKeyCode - '0' as CGKeyCode,
+            '8' => 91,
+            '9' => 92,
+            '*' => 67,
+            '+' => 69,
+            '/' => 75,
+            '-' => 78,
+            _ => return None,
+        })
+    };
+    let codes: Option<Vec<_>> = text.chars().filter(|c| *c != ' ').map(code).collect();
+    codes.filter(|c| !c.is_empty())
+}
+
+fn press_code(code: CGKeyCode, flags: CGEventFlags) -> Result<(), String> {
+    ensure_accessibility_trusted()?;
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|_| "Falha ao criar CGEventSource.".to_string())?;
     let down = CGEvent::new_keyboard_event(source.clone(), code, true)
         .map_err(|_| "Falha ao criar keydown.".to_string())?;
     down.set_flags(flags);
     down.post(CGEventTapLocation::HID);
 
-    let up = CGEvent::new_keyboard_event(source, code, false)
+    let up = CGEvent::new_keyboard_event(source.clone(), code, false)
         .map_err(|_| "Falha ao criar keyup.".to_string())?;
     up.set_flags(flags);
     up.post(CGEventTapLocation::HID);
 
+    // The last event says ⌘ was down, and macOS goes on believing it: the next clicks and letters
+    // would arrive as ⌘ clicks and shortcuts. Only the release of the key itself ends it.
+    for (flag, key) in [
+        (CGEventFlags::CGEventFlagCommand, 55),
+        (CGEventFlags::CGEventFlagShift, 56),
+        (CGEventFlags::CGEventFlagAlternate, 58),
+        (CGEventFlags::CGEventFlagControl, 59),
+    ] {
+        if flags.contains(flag) {
+            let release = CGEvent::new_keyboard_event(source.clone(), key, false)
+                .map_err(|_| "Falha ao soltar a tecla do atalho.".to_string())?;
+            release.set_flags(CGEventFlags::empty());
+            release.post(CGEventTapLocation::HID);
+        }
+    }
     Ok(())
 }
 
@@ -508,4 +585,349 @@ fn map_macos_keycode(key: &str) -> Option<CGKeyCode> {
         "left" => 123, "right" => 124, "down" => 125, "up" => 126,
         _ => return None,
     })
+}
+
+const SCRIPT_LIMIT: Duration = Duration::from_secs(60);
+
+/// A clipboard tool that reads and writes UTF-8. An app opened from the Finder has no language set, and
+/// then these tools use the old Mac encoding. Real case, Jan 1: "versão" was pasted as "vers√£o".
+fn clipboard(tool: &str) -> Command {
+    let mut command = Command::new(tool);
+    command.env("LC_ALL", "en_US.UTF-8");
+    command
+}
+
+/// Typing goes through the clipboard and Cmd+V, so that accents do not depend on the keyboard.
+async fn copy_text(text: &str) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let failed = |e: std::io::Error| format!("Não consegui copiar o texto para escrever: {e}");
+    let mut child = clipboard("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn().map_err(failed)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes()).await.map_err(failed)?;
+    }
+    match child.wait().await.map_err(failed)? {
+        status if status.success() => Ok(()),
+        status => Err(format!("Não consegui copiar o texto para escrever ({status}).")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// On the build machine: `cargo test types_accents -- --ignored`, in an environment with no language.
+    #[tokio::test]
+    #[ignore]
+    async fn types_accents_without_a_language_set() {
+        assert!(["LANG", "LC_ALL", "LC_CTYPE"].iter().all(|name| std::env::var_os(name).is_none()), "run it with env -u");
+        let text = "versão 1.7.0, coração, às 10h, “aspas” e ação 🙂";
+        copy_text(text).await.unwrap();
+        let out = clipboard("/usr/bin/pbpaste").output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), text);
+    }
+
+    /// How long a small script takes in another app, without the person in the way.
+    #[tokio::test]
+    #[ignore]
+    async fn measures_a_script() {
+        let mac = MacOsController::new();
+        for script in ["tell application \"TextEdit\" to make new document", "tell application \"TextEdit\" to set text of front document to \"versão\""] {
+            let start = Instant::now();
+            let result = mac.execute_action(&AgentAction::RunAppleScript { script: script.into(), summary: String::new() }).await;
+            println!("== script: {} ms, {result:?}", start.elapsed().as_millis());
+        }
+    }
+
+    /// Run by hand or on the build machine: `cargo test measures_the_screen -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn measures_the_screen() {
+        let mac = MacOsController::new();
+        println!("tela liberada: {}, acessibilidade: {}", mac.can_see_screen(), unsafe { AXIsProcessTrusted() });
+        for with_picture in [false, true] {
+            for _ in 0..4 {
+                let start = Instant::now();
+                match mac.capture_context(with_picture, 45).await {
+                    Ok(seen) => println!(
+                        "imagem={with_picture} {} ms, app={}, controles={}, imagem={} KB",
+                        start.elapsed().as_millis(),
+                        seen.active_app,
+                        seen.elements.len(),
+                        seen.screenshot_base64.map_or(0, |b| b.len() * 3 / 4096),
+                    ),
+                    Err(err) => println!("imagem={with_picture} erro: {err}"),
+                }
+            }
+        }
+    }
+
+    /// What Jev would receive from System Settings, which has no buttons in its sidebar.
+    #[tokio::test]
+    #[ignore]
+    async fn sees_the_sections_of_system_settings() {
+        let mac = MacOsController::new();
+        for _ in 0..3 {
+            let start = Instant::now();
+            let seen = mac.capture_context(false, 45).await.unwrap();
+            println!("== Ajustes: {} controles em {} ms", seen.elements.len(), start.elapsed().as_millis());
+        }
+        let seen = mac.capture_context(false, 45).await.unwrap();
+        let sections: Vec<&str> = seen.elements.iter().filter(|e| e.role == "AXRow").map(|e| e.title.as_str()).collect();
+        println!("== Ajustes: app={}, lista={sections:?}", seen.active_app);
+        println!("== Jev receberia: {:?}", crate::providers::jev::buttons_of(&seen).iter().map(|b| b.title.as_str()).collect::<Vec<_>>());
+        assert!(sections.contains(&"General"), "the sidebar was not read");
+    }
+
+    /// The whole path of a plain request on a real Mac, from the message to the page on screen.
+    #[tokio::test]
+    #[ignore]
+    async fn measures_a_plain_search() {
+        use crate::agent::AgentRuntime;
+        use crate::config::ConfigStore;
+        use crate::models::{AppConfig, SessionEvent};
+        use crate::providers::MultiLlmRouter;
+        use crate::safety::{AuditLogger, KillSwitch};
+        let dir = tempfile::tempdir().unwrap();
+        let router = MultiLlmRouter::new(ConfigStore::new(dir.path().to_path_buf()), Default::default(), std::sync::Arc::new(crate::providers::jev::Jev::new(Default::default())));
+        let runtime = AgentRuntime::new(
+            std::sync::Arc::new(MacOsController::new()),
+            std::sync::Arc::new(router),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            Default::default(),
+        );
+        for _ in 0..3 {
+            let start = Instant::now();
+            let result = runtime
+                .run_goal(AppConfig::default(), "Abra o Safari e pesquise a previsão do tempo".into(), |ev| {
+                    if let SessionEvent::Executed { .. } = ev {
+                        println!("busca aberta em {} ms", start.elapsed().as_millis());
+                    }
+                })
+                .await;
+            println!("tarefa: {} ms, {result:?}", start.elapsed().as_millis());
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            println!("na frente: {:?}", MacOsController::new().capture_context(false, 5).await.map(|c| (c.active_app, c.window_title)));
+        }
+    }
+
+    /// Opens two pages in a row in each browser and prints what the model would get after each one.
+    #[tokio::test]
+    #[ignore]
+    async fn reads_pages_in_each_browser() {
+        use crate::agent::AgentRuntime;
+        use crate::models::{AppConfig, ModelPlan};
+        use crate::providers::{ModelPlanner, PlanRequest};
+        use crate::safety::{AuditLogger, KillSwitch};
+
+        struct Script(&'static str, std::sync::Mutex<Option<Instant>>);
+        #[async_trait]
+        impl ModelPlanner for Script {
+            async fn plan_next_action(
+                &self,
+                _config: &AppConfig,
+                request: PlanRequest<'_>,
+                _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+            ) -> Result<(ModelPlan, String), String> {
+                let places = ["Guarulhos", "Curitiba", "Campinas"];
+                let turn = request.step as usize - 1;
+                if turn > 0 {
+                    let text = request.context.page.as_ref().map(|p| p.text.as_str()).unwrap_or_default();
+                    let started = self.1.lock().unwrap().take().unwrap();
+                    println!(
+                        "{} {}: {} ms, certo={}, texto={} letras, controles={}, imagem={}, titulo={:?}, inicio={:?}",
+                        self.0, places[turn - 1], started.elapsed().as_millis(), text.contains(places[turn - 1]),
+                        text.len(), request.context.elements.len(), request.context.screenshot_base64.is_some(),
+                        request.context.window_title, text.chars().take(160).collect::<String>(),
+                    );
+                }
+                *self.1.lock().unwrap() = Some(Instant::now());
+                println!("{}: rodada {}", self.0, turn + 1);
+                let actions = places.get(turn).map(|place| AgentAction::OpenUrl {
+                    // The last one is the kind of page that took 8 to 13 s on a real Mac.
+                    url: if *place == "Campinas" {
+                        "https://www.google.com/search?q=previsão+do+tempo+Campinas+sábado+2+janeiro".into()
+                    } else {
+                        format!("https://pt.wikipedia.org/wiki/{place}")
+                    },
+                    app_name: Some(self.0.into()),
+                });
+                Ok((ModelPlan { done: actions.is_none(), actions: actions.into_iter().collect(), ..Default::default() }, "Roteiro".into()))
+            }
+        }
+
+        // One at a time: without a window of its own, the test only knows the app that was in front at the start.
+        let browser: &'static str = if std::env::var("BROWSER").is_ok_and(|b| b.contains("Chrome")) { "Google Chrome" } else { "Safari" };
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let runtime = AgentRuntime::new(
+                std::sync::Arc::new(MacOsController::new()),
+                std::sync::Arc::new(Script(browser, Default::default())),
+                AuditLogger::new(dir.path().join("audit.jsonl")),
+                KillSwitch::new(),
+                Default::default(),
+            );
+            println!("{browser}: {:?}", runtime.run_goal(AppConfig::default(), "Leia as páginas".into(), |_| {}).await);
+            for line in std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap_or_default().lines() {
+                let entry: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+                if entry["outcome"] == "page_read" {
+                    println!("{browser}: {} em {} ms", entry["summary"], entry["timing"]["lookMs"]);
+                }
+            }
+        }
+    }
+
+    /// The task that failed on a real Mac: closing a document without saving, by the button of the
+    /// panel. TextEdit has to be in front when it starts.
+    #[tokio::test]
+    #[ignore]
+    async fn closes_a_document_without_saving() {
+        use crate::agent::{AgentRuntime, ApprovalMap};
+        use crate::models::{AppConfig, ModelPlan, SessionEvent};
+        use crate::providers::{ModelPlanner, PlanRequest};
+        use crate::safety::{AuditLogger, KillSwitch};
+
+        struct Closer;
+        #[async_trait]
+        impl ModelPlanner for Closer {
+            async fn plan_next_action(
+                &self,
+                _config: &AppConfig,
+                request: PlanRequest<'_>,
+                _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+            ) -> Result<(ModelPlan, String), String> {
+                let context = request.context;
+                let names: Vec<_> = context.elements.iter().map(|e| e.title.as_str()).collect();
+                println!("rodada {}: janela={:?} area={:?} controles={names:?}", request.step, context.window_title, context.work_frame);
+                println!("  historico: {:?}", request.history.last());
+                let keys = |keys: &[&str]| AgentAction::PressHotkey { keys: keys.iter().map(|k| k.to_string()).collect() };
+                let discard = context.elements.iter().find(|e| ["Delete", "Don\u{2019}t Save", "Don't Save", "Apagar"].contains(&e.title.as_str()));
+                let actions = match request.step {
+                    1 => vec![keys(&["cmd", "n"]), AgentAction::TypeText { text: "Teste do OpenDive".into(), press_enter: false }],
+                    2 => vec![keys(&["cmd", "w"])],
+                    _ => discard
+                        .map(|e| AgentAction::Click {
+                            x: e.bounds.x + e.bounds.width / 2.0,
+                            y: e.bounds.y + e.bounds.height / 2.0,
+                            button: "left".into(),
+                            clicks: 1,
+                            target_label: Some(e.title.clone()),
+                        })
+                        .into_iter()
+                        .collect(),
+                };
+                Ok((ModelPlan { done: request.step >= 4, actions, ..Default::default() }, "Roteiro".into()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let approvals: ApprovalMap = Default::default();
+        let runtime = AgentRuntime::new(
+            std::sync::Arc::new(MacOsController::new()),
+            std::sync::Arc::new(Closer),
+            AuditLogger::new(dir.path().join("audit.jsonl")),
+            KillSwitch::new(),
+            approvals.clone(),
+        );
+        let result = runtime
+            .run_goal(AppConfig::default(), "Escreva e feche sem salvar".into(), |ev| match ev {
+                SessionEvent::ApprovalNeeded { request } => {
+                    println!("  pediu o sim: {}", request.action_summary);
+                    let map = approvals.clone();
+                    tokio::spawn(async move {
+                        if let Some(yes) = map.lock().await.remove(&request.request_id) {
+                            let _ = yes.send(true);
+                        }
+                    });
+                }
+                SessionEvent::Executed { action_summary, output, .. } => println!("  feito: {action_summary} -> {output}"),
+                SessionEvent::Failed { message, .. } => println!("  falhou: {message}"),
+                _ => {}
+            })
+            .await;
+        println!("fim: {result:?}");
+    }
+
+    /// The three everyday tasks that run without the AI, from the request to the end told to the person.
+    /// APP says which one. It has to be in front before: without the main loop of an app, this
+    /// process never hears that another one came to the front.
+    #[tokio::test]
+    #[ignore]
+    async fn everyday_tasks_without_the_ai() {
+        use crate::agent::{AgentRuntime, ApprovalMap};
+        use crate::models::{AppConfig, ModelPlan, SessionEvent, Turn};
+        use crate::providers::{ModelPlanner, PlanRequest};
+        use crate::safety::{AuditLogger, KillSwitch};
+
+        struct Nobody;
+        #[async_trait]
+        impl ModelPlanner for Nobody {
+            async fn plan_next_action(
+                &self,
+                _config: &AppConfig,
+                request: PlanRequest<'_>,
+                _on_say: tokio::sync::mpsc::UnboundedSender<String>,
+            ) -> Result<(ModelPlan, String), String> {
+                let context = request.context;
+                println!("  chamou a IA: app={} ({}) janela={:?}", context.active_app, context.bundle_id, context.window_title);
+                for e in &context.elements {
+                    println!("    {} {:?} {:?}", e.role, e.title, e.value);
+                }
+                Err(format!("precisou da IA: {:?}", request.history))
+            }
+        }
+
+        let mut ends = Vec::new();
+        let goals: &[&str] = if std::env::var("APP").is_ok_and(|app| app == "Calculator") {
+            &["Abra a Calculadora e calcule 128x47", "Abra a Calculadora e calcule 144 dividido por 12"]
+        } else {
+            &["Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive. Não salve.", "Feche sem salvar"]
+        };
+        for goal in goals.iter().copied() {
+            let dir = tempfile::tempdir().unwrap();
+            let approvals: ApprovalMap = Default::default();
+            let before = Turn { from_user: true, text: "Abra o Editor de Texto".into() };
+            let runtime = AgentRuntime::new(
+                std::sync::Arc::new(MacOsController::new()),
+                std::sync::Arc::new(Nobody),
+                AuditLogger::new(dir.path().join("audit.jsonl")),
+                KillSwitch::new(),
+                approvals.clone(),
+            )
+            .in_conversation(vec![before], Default::default());
+            let start = std::time::Instant::now();
+            let end = runtime
+                .run_goal(AppConfig::default(), goal.into(), |ev| match ev {
+                    SessionEvent::ApprovalNeeded { request } => {
+                        println!("  pediu o sim: {} / {} / {:?} / {:?}", request.action_summary, request.app, request.object, request.asked_on_screen);
+                        let map = approvals.clone();
+                        tokio::spawn(async move {
+                            if let Some(yes) = map.lock().await.remove(&request.request_id) {
+                                let _ = yes.send(true);
+                            }
+                        });
+                    }
+                    SessionEvent::Executed { action_summary, output, .. } => println!("  {} ms: {action_summary}: {output}", start.elapsed().as_millis()),
+                    SessionEvent::Failed { message, .. } => println!("  falhou: {message}"),
+                    _ => {}
+                })
+                .await;
+            println!("{goal}: {} ms, {end:?}", start.elapsed().as_millis());
+            ends.push(end);
+        }
+        assert!(ends.iter().all(Result::is_ok), "{ends:?}");
+    }
+
+    #[test]
+    fn a_sum_goes_by_the_numeric_keypad() {
+        assert_eq!(keypad_codes("128*47"), Some(vec![83, 84, 91, 67, 86, 89]));
+        assert_eq!(keypad_codes("total 5"), None);
+    }
+
+    #[test]
+    fn finds_an_app_by_the_name_the_mac_shows() {
+        assert!(app_shown_as("textedit").is_some_and(|path| path.ends_with("TextEdit.app")));
+        assert_eq!(app_shown_as("Um app que não existe"), None);
+    }
 }

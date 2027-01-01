@@ -1,0 +1,140 @@
+{
+ "activeProviderId": "ollama-local",
+ "fallbackProviderId": null,
+ "smartRoutingEnabled": true,
+ "mode": "copilot",
+ "globalShortcut": "CommandOrControl+Shift+Space",
+ "voiceLanguage": "pt-BR",
+ "providers": [
+  {
+   "id": "claude-code-sub",
+   "name": "Claude Pro / Max (Claude Code CLI)",
+   "kind": "claude_code_cli",
+   "authMethod": "subscription_cli",
+   "model": "sonnet",
+   "fastModel": "haiku",
+   "cliBinary": "claude",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "Usa sua assinatura Claude Pro/Max via CLI oficial da Anthropic (`claude auth login`).",
+   "hasApiKey": false
+  },
+  {
+   "id": "codex-sub",
+   "name": "ChatGPT Plus / Pro (Codex CLI)",
+   "kind": "codex_cli",
+   "authMethod": "subscription_cli",
+   "model": "gpt-5.4",
+   "fastModel": "gpt-5.4-mini",
+   "cliBinary": "codex",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "Usa sua assinatura ChatGPT Plus/Pro via Codex CLI oficial da OpenAI (`codex login`).",
+   "hasApiKey": false
+  },
+  {
+   "id": "gemini-sub",
+   "name": "Google AI / Gemini (Gemini CLI)",
+   "kind": "gemini_cli",
+   "authMethod": "subscription_cli",
+   "model": "gemini-2.5-pro",
+   "fastModel": "gemini-2.5-flash",
+   "cliBinary": "gemini",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "Usa sua conta Google / assinatura Gemini via Gemini CLI oficial (`gemini`).",
+   "hasApiKey": false
+  },
+  {
+   "id": "gemini-api",
+   "name": "Google Gemini API (BYOK)",
+   "kind": "gemini_api",
+   "authMethod": "api_key",
+   "model": "gemini-2.5-flash",
+   "fastModel": "gemini-2.5-flash",
+   "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "API direta com visão multimodal ultrarrápida e baixíssima latência.",
+   "hasApiKey": false
+  },
+  {
+   "id": "anthropic-api",
+   "name": "Anthropic Claude API (BYOK)",
+   "kind": "anthropic_api",
+   "authMethod": "api_key",
+   "model": "claude-sonnet-4-5-20250929",
+   "fastModel": "claude-haiku-4-5-20251001",
+   "baseUrl": "https://api.anthropic.com/v1/messages",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "Excelente precisão para Computer Use, raciocínio de interface e AppleScript.",
+   "hasApiKey": false
+  },
+  {
+   "id": "openai-api",
+   "name": "OpenAI API (BYOK)",
+   "kind": "open_ai_api",
+   "authMethod": "api_key",
+   "model": "gpt-4o",
+   "fastModel": "gpt-4o-mini",
+   "baseUrl": "https://api.openai.com/v1/chat/completions",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "API direta da OpenAI compatível com visão de tela e JSON estruturado.",
+   "hasApiKey": false
+  },
+  {
+   "id": "openrouter-api",
+   "name": "OpenRouter (Multi-modelo)",
+   "kind": "open_router_api",
+   "authMethod": "api_key",
+   "model": "anthropic/claude-sonnet-4",
+   "fastModel": "google/gemini-2.5-flash",
+   "baseUrl": "https://openrouter.ai/api/v1/chat/completions",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "Uma única chave para alternar entre centenas de modelos multimodais.",
+   "hasApiKey": false
+  },
+  {
+   "id": "ollama-local",
+   "name": "Ollama / MLX Local (100% Privado)",
+   "kind": "ollama_local",
+   "authMethod": "local_server",
+   "model": "qwen2.5vl:7b",
+   "fastModel": "qwen2.5vl:3b",
+   "baseUrl": "http://127.0.0.1:11434/v1/chat/completions",
+   "enabled": true,
+   "supportsVision": true,
+   "description": "Roda 100% no seu Mac Apple Silicon sem enviar nenhum pixel para a nuvem.",
+   "hasApiKey": false
+  }
+ ],
+ "safety": {
+  "blockedApps": [
+   "1Password",
+   "Keychain Access",
+   "Bitwarden",
+   "KeePassXC",
+   "Passwords"
+  ],
+  "blockedTitleKeywords": [
+   "1Password",
+   "Keychain",
+   "Internet Banking",
+   "Nubank",
+   "Itaú",
+   "Bradesco",
+   "Stripe Dashboard",
+   "Private Browsing"
+  ],
+  "requireApprovalForShell": true,
+  "requireApprovalForDestructive": true,
+  "requireApprovalForExternalSend": true,
+  "scanPromptInjection": true,
+  "maxStepsPerTask": 15,
+  "actionDelayMs": 250,
+  "preferHybridTools": true
+ }
+}

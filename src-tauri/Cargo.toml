@@ -1,6 +1,6 @@
 [package]
 name = "opendive"
-version = "1.0.0"
+version = "1.6.6"
 description = "OpenDive — Open-source multi-LLM macOS computer-use & visual guide agent"
 authors = ["OpenDive Contributors"]
 edition = "2021"
@@ -16,7 +16,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
-tauri-plugin-shell = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -30,7 +29,15 @@ regex = "1"
 async-trait = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "NSResponder", "NSView", "NSVisualEffectView", "NSWindow", "NSPanel", "NSScreen", "NSAnimation", "NSGraphics", "objc2-core-foundation", "objc2-quartz-core", "libc"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
 core-graphics = { version = "0.24", features = ["highsierra"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release.build-override]
+debug = true

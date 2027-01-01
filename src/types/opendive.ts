@@ -27,6 +27,27 @@ export interface ProviderProfile {
   hasApiKey: boolean;
 }
 
+export interface ModelOption {
+  id: string;
+  name: string;
+}
+
+/** Um fato curto que a pessoa pediu, conferido pelo motor com a página. */
+export interface Answer {
+  headline: string;
+  detail: string;
+  source: string;
+}
+
+export interface ModelList {
+  models: ModelOption[];
+  /** Verdadeiro quando a lista veio agora do programa ou do serviço da pessoa. */
+  live: boolean;
+  problem?: string | null;
+  /** O que o OpenDive sugere. `fast` vazio é usar o principal em tudo. */
+  recommended?: { main: string; fast: string | null } | null;
+}
+
 export interface SafetyPolicy {
   blockedApps: string[];
   blockedTitleKeywords: string[];
@@ -42,12 +63,20 @@ export interface SafetyPolicy {
 export interface AppConfig {
   activeProviderId: string;
   fallbackProviderId?: string | null;
+  /** De versões antigas. Hoje cada IA diz se tem um modelo para passos simples. */
   smartRoutingEnabled: boolean;
   mode: AgentMode;
   globalShortcut: string;
   voiceLanguage: string;
   providers: ProviderProfile[];
   safety: SafetyPolicy;
+  jev: JevSettings;
+}
+
+/** O ajudante que só escolhe o próximo botão. Desligado até a pessoa ligar. */
+export interface JevSettings {
+  enabled: boolean;
+  hasApiKey: boolean;
 }
 
 export interface PermissionStatus {
@@ -57,6 +86,10 @@ export interface PermissionStatus {
   accessibility: boolean;
   automationAppleEvents: boolean;
   microphone: boolean;
+  /** Falso quando outro app já usa o atalho de parar tudo. */
+  emergencyShortcut: boolean;
+  /** Aberto de dentro do instalador, que some ao ser ejetado. */
+  outsideApplications?: boolean;
 }
 
 export interface CliBridgeStatus {
@@ -65,6 +98,9 @@ export interface CliBridgeStatus {
   binary: string;
   installed: boolean;
   version?: string | null;
+  /** A cópia mais nova deste Mac não serve para os modelos atuais. */
+  outdated?: boolean;
+  updateCommand?: string | null;
   loginCommand: string;
   installHint: string;
 }
@@ -124,6 +160,8 @@ export type AgentAction =
   | { type: 'press_hotkey'; keys: string[] }
   | { type: 'scroll'; x: number; y: number; delta_x: number; delta_y: number }
   | { type: 'open_app'; app_name: string }
+  | { type: 'open_url'; url: string; app_name?: string | null }
+  | { type: 'look' }
   | { type: 'run_applescript'; script: string; summary: string }
   | { type: 'run_shell'; command: string; summary: string }
   | { type: 'annotate_overlay'; annotations: OverlayAnnotation[]; message: string }
@@ -135,7 +173,14 @@ export type AgentAction =
 export interface ApprovalRequest {
   requestId: string;
   reason: string;
+  /** Só em 'low' o conteúdo exato pode ficar recolhido. */
   riskLevel: string;
+  /** Decidido pelo motor a partir da ação, nunca pelo que a IA diz dela. */
+  irreversible: boolean;
+  /** O app, o documento e a pergunta do macOS, lidos da tela e nunca da IA. */
+  app: string;
+  object: string | null;
+  askedOnScreen: string | null;
   actionSummary: string;
   action: AgentAction;
 }
@@ -149,6 +194,7 @@ export interface AuditEntry {
   summary: string;
   outcome: string;
   riskFlag?: string | null;
+  timing?: { lookMs: number; thinkMs: number; actMs: number } | null;
 }
 
 export type SessionEvent =
@@ -158,6 +204,8 @@ export type SessionEvent =
       goal: string;
       mode: AgentMode;
       provider_name: string;
+      /** Agente externo que pediu a tarefa. O motor ainda não envia: entra com a etapa do MCP. */
+      requested_by?: string | null;
     }
   | {
       kind: 'perceived';
@@ -166,6 +214,10 @@ export type SessionEvent =
       window_title: string;
       elements_count: number;
       injection_warnings: string[];
+      /** Não houve imagem da tela porque um app protegido está visível. */
+      picture_withheld?: boolean;
+      /** A janela em que o OpenDive está trabalhando, para a barra sair da frente. */
+      work_frame?: { x: number; y: number; width: number; height: number };
     }
   | {
       kind: 'planned';
@@ -173,9 +225,15 @@ export type SessionEvent =
       thought: string;
       action_summary: string;
       action: AgentAction;
+      /** Quem escolheu este botão foi o Jev, e não a IA principal. */
+      by_jev?: boolean;
     }
+  /** A frase da IA, reenviada inteira cada vez que cresce. */
+  | { kind: 'saying'; turn: number; text: string }
   | { kind: 'approval_needed'; request: ApprovalRequest }
   | { kind: 'executed'; step: number; action_summary: string; output: string }
+  /** A ação não funcionou e o motor vai tentar de outro jeito. */
+  | { kind: 'failed'; step: number; message: string }
   | {
       kind: 'overlay_updated';
       annotations: OverlayAnnotation[];
@@ -183,8 +241,8 @@ export type SessionEvent =
     }
   | { kind: 'blocked'; reason: string }
   | { kind: 'stopped'; reason: string }
-  | { kind: 'completed'; summary: string; steps: number }
+  | { kind: 'completed'; summary: string; steps: number; answer?: Answer | null }
   | { kind: 'error'; message: string };
 
-export type NavSection = 'command' | 'providers' | 'safety' | 'permissions';
+export type SettingsSection = 'ai' | 'permissions' | 'safety' | 'history' | 'general';
 export type ThemePreference = 'system' | 'light' | 'dark';

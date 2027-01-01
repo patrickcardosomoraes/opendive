@@ -1,0 +1,264 @@
+/*
+ * OpenDive
+ * Duas cores carregam significado e não são usadas para mais nada:
+ *   azul      o OpenDive está agindo, ou vai agir se a pessoa disser sim
+ *   vermelho  parar, falha ou algo que pode não ter volta
+ */
+
+:root {
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, 'Liberation Mono', monospace;
+
+  --surface: light-dark(#ffffff, #0e1724);
+  --surface-2: light-dark(#f1f4f8, #172334);
+  --surface-3: light-dark(#e4e9f0, #213046);
+  --ink: light-dark(#0b1a2b, #edf3fa);
+  --ink-2: light-dark(#4a5b6f, #a3b3c6);
+  --line: light-dark(rgb(11 26 43 / 0.1), rgb(210 228 255 / 0.12));
+  --edge: light-dark(rgb(11 26 43 / 0.14), rgb(210 228 255 / 0.16));
+
+  --blue: light-dark(#0a4fd6, #3f83ff);
+  --blue-ink: light-dark(#0a4fd6, #82afff);
+  --blue-wash: light-dark(rgb(10 79 214 / 0.1), rgb(63 131 255 / 0.2));
+  --yellow: #ffcb1f;
+  --yellow-ink: #1c1600;
+  --red-ink: light-dark(#bf2415, #ff8a7a);
+  --red-wash: light-dark(rgb(191 36 21 / 0.09), rgb(255 110 90 / 0.16));
+
+  --frame: 24px;
+  /* Medidas que o código da janela também usa. */
+  --wide: 470px;
+  --rest: 206px;
+  --thin: 40px;
+  --center: calc(var(--wide) / 2);
+  --room: 592px;
+
+  color-scheme: light dark;
+  accent-color: var(--blue);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* A janela é transparente: só a barra ou os ajustes têm fundo. */
+html,
+body,
+#root {
+  margin: 0;
+  background: transparent;
+}
+
+body {
+  overflow: hidden;
+  font: 14px/1.45 var(--font);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  list-style: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+svg {
+  flex-shrink: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue-ink);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/*
+ * A janela é uma folha transparente de tamanho fixo. A barra fica presa a um dos lados dela e as
+ * notas abrem para o outro, então nada sai do lugar quando uma nota aparece.
+ */
+.stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: calc(var(--wide) + var(--frame) * 2);
+  max-height: calc(var(--room) + var(--frame) * 2);
+  padding: var(--frame);
+}
+:root:not([data-side]) .stage:not([data-settings]) {
+  visibility: hidden;
+}
+:root[data-side='up'] .stage:not([data-settings]) {
+  top: auto;
+  bottom: 0;
+  flex-direction: column-reverse;
+}
+.stage[data-settings] {
+  position: static;
+  width: auto;
+  max-height: none;
+}
+.stage > * {
+  flex-shrink: 0;
+}
+
+/* Botões */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  font-weight: 560;
+  white-space: nowrap;
+  transition: background 0.12s, transform 0.12s;
+}
+.btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+.btn-small {
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.btn-stop {
+  background: var(--red-wash);
+  color: var(--red-ink);
+}
+.btn-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red-ink) 20%, transparent);
+}
+
+.link {
+  color: var(--blue-ink);
+  font-size: 13px;
+  font-weight: 540;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.quiet {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--ink-2);
+}
+.quiet:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+kbd {
+  font: 500 12px/1 var(--font);
+  letter-spacing: 0.04em;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.btn-stop kbd {
+  padding: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.75;
+}
+
+/* Seletor de opções lado a lado (modo de ajuda, aparência) */
+
+.modes {
+  display: flex;
+  gap: 2px;
+}
+.mode {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px 0 9px;
+  border-radius: 9px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.mode:hover {
+  color: var(--ink);
+}
+.mode:has(input:checked) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.mode:has(input:focus-visible) {
+  outline: 2px solid var(--blue-ink);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

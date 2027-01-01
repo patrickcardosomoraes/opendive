@@ -1,3 +1,4 @@
+use super::{connection_error, refusal};
 use crate::models::{ModelPlan, ProviderProfile, ScreenContext};
 use crate::providers::prompt::parse_model_plan;
 use reqwest::Client;
@@ -19,7 +20,7 @@ pub async fn call_gemini_api(
         .unwrap_or("https://generativelanguage.googleapis.com/v1beta")
         .trim_end_matches('/');
 
-    let url = format!("{base}/models/{model}:generateContent?key={api_key}");
+    let url = format!("{base}/models/{model}:generateContent");
 
     let mut parts: Vec<Value> = vec![json!({ "text": user_prompt })];
     if let (Some(b64), Some(mime)) = (&context.screenshot_base64, &context.screenshot_mime) {
@@ -31,7 +32,7 @@ pub async fn call_gemini_api(
         }));
     }
 
-    let payload = json!({
+    let mut payload = json!({
         "system_instruction": {
             "parts": [{ "text": system_prompt }]
         },
@@ -40,35 +41,36 @@ pub async fn call_gemini_api(
             "parts": parts
         }],
         "generationConfig": {
-            "temperature": 0.15,
             "responseMimeType": "application/json"
         }
     });
 
+    // Choosing the next click needs no long reflection. Version 2 has another setting for it.
+    if !model.starts_with("gemini-2") {
+        payload["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": "low" });
+    }
+
     let resp = client
         .post(&url)
         .timeout(Duration::from_secs(45))
+        // In the URL, the key would show up in network error messages and in the history.
+        .header("x-goog-api-key", api_key)
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("Erro de rede na API Gemini: {e}"))?;
+        .map_err(|e| connection_error("Gemini", &e))?;
 
     let status = resp.status();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Erro ao decodificar resposta Gemini: {e}"))?;
-
+    let body = resp.json::<Value>().await;
     if !status.is_success() {
-        let msg = body["error"]["message"]
-            .as_str()
-            .unwrap_or("Erro desconhecido da API Gemini");
-        return Err(format!("Gemini API ({status}): {msg}"));
+        let body = body.unwrap_or_default();
+        return Err(refusal("Gemini", status.as_u16(), body["error"]["message"].as_str()));
     }
+    let body = body.map_err(|e| connection_error("Gemini", &e))?;
 
     let text = body["candidates"][0]["content"]["parts"][0]["text"]
         .as_str()
-        .ok_or_else(|| "Gemini não retornou conteúdo de texto.".to_string())?;
+        .ok_or_else(|| "Gemini não respondeu com texto. Tente de novo.".to_string())?;
 
     parse_model_plan(text)
 }

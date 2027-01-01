@@ -1,3 +1,4 @@
+use super::{connection_error, refusal};
 use crate::models::{AuthMethod, ModelPlan, ProviderKind, ProviderProfile, ScreenContext};
 use crate::providers::prompt::parse_model_plan;
 use reqwest::Client;
@@ -43,7 +44,6 @@ pub async fn call_openai_compatible(
 
     let mut payload = json!({
         "model": model,
-        "temperature": 0.15,
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_content }
@@ -52,6 +52,11 @@ pub async fn call_openai_compatible(
 
     if profile.auth_method != AuthMethod::LocalServer {
         payload["response_format"] = json!({ "type": "json_object" });
+    }
+
+    // Choosing the next click needs no long reflection. Other services may not know this field.
+    if profile.kind == ProviderKind::OpenAiApi && !model.starts_with("gpt-4") {
+        payload["reasoning_effort"] = json!("low");
     }
 
     let mut req = client
@@ -65,32 +70,32 @@ pub async fn call_openai_compatible(
 
     if profile.kind == ProviderKind::OpenRouterApi {
         req = req
-            .header("HTTP-Referer", "https://opendive.dev")
-            .header("X-Title", "OpenDive Desktop Agent");
+            .header("HTTP-Referer", "https://github.com/patrickcardosomoraes/opendive")
+            .header("X-Title", "OpenDive");
     }
 
+    let name = match profile.kind {
+        ProviderKind::OllamaLocal => "A IA local",
+        ProviderKind::OpenRouterApi => "OpenRouter",
+        _ => "OpenAI",
+    };
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("Erro de conexão com {}: {e}", profile.name))?;
+        .map_err(|e| connection_error(name, &e))?;
 
     let status = resp.status();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Erro ao decodificar resposta de {}: {e}", profile.name))?;
-
+    let body = resp.json::<Value>().await;
     if !status.is_success() {
-        let msg = body["error"]["message"]
-            .as_str()
-            .or_else(|| body["error"].as_str())
-            .unwrap_or("Erro na API compatível com OpenAI");
-        return Err(format!("{} ({status}): {msg}", profile.name));
+        let body = body.unwrap_or_default();
+        let reason = body["error"]["message"].as_str().or_else(|| body["error"].as_str());
+        return Err(refusal(name, status.as_u16(), reason));
     }
+    let body = body.map_err(|e| connection_error(name, &e))?;
 
     let text = body["choices"][0]["message"]["content"]
         .as_str()
-        .ok_or_else(|| format!("{} não retornou texto na resposta.", profile.name))?;
+        .ok_or_else(|| format!("{name} não respondeu com texto. Tente de novo."))?;
 
     parse_model_plan(text)
 }
