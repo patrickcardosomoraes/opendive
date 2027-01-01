@@ -119,6 +119,7 @@ export function Bar(props: BarProps) {
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const voiceRef = useRef(createVoiceController());
@@ -200,15 +201,22 @@ export function Bar(props: BarProps) {
   };
   const listen = () => {
     setListening(true);
+    setVoiceNote(null);
     inputRef.current?.focus();
     voiceRef.current.start(
       voiceLanguage,
       (transcript) => setText(transcript),
-      () => setListening(false)
+      (problem) => {
+        setListening(false);
+        if (!problem) return;
+        setVoiceNote(problem);
+        openField();
+      }
     );
   };
   const dropVoice = () => {
     stopVoice();
+    setVoiceNote(null);
     setText('');
     setOpen(false);
   };
@@ -298,7 +306,10 @@ export function Bar(props: BarProps) {
           ref={inputRef}
           rows={1}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setVoiceNote(null);
+            setText(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -342,6 +353,11 @@ export function Bar(props: BarProps) {
         )}
       </div>
 
+      {state === 'write' && voiceNote && (
+        <p className="bar-note" role="alert">
+          {voiceNote}
+        </p>
+      )}
       {state === 'write' && (
         <div className="bar-foot">
           {working ? (

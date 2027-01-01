@@ -116,23 +116,9 @@ jobs:
         timeout-minutes: 9
         run: ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
-      # Teaches a task with made up invoices, rehearses it and repeats it in a real Safari.
-      - name: Teach and repeat on this Mac
+      # The Install button, requests with several clicks, corrections, stopping, the voice and a second
+      # screen, with a made up AI.
+      - name: Varied requests on this Mac
         continue-on-error: true
-        timeout-minutes: 5
-        run: ./scripts/fotos-no-mac/ensinar.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
-
-      - name: Upload the pictures
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: OpenDive-fotos
-          path: ${{ runner.temp }}/fotos
-
-      - name: Upload macOS DMG artifact
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'instalador')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: OpenDive-macOS-Universal
-          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+        timeout-minutes: 12
+        run: ./scripts/fotos-no-mac/variados.sh "$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)" "$RUNNER_TEMP/fotos"

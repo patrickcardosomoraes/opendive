@@ -12,6 +12,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use objc2_foundation::NSString;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -520,7 +521,12 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         "Não consegui ver qual app está aberto, então não olhei a tela. Tente de novo com uma janela aberta.".to_string()
     };
     let windows = windows_on_screen();
-    let pid = target_pid(&windows).ok_or_else(unknown)?;
+    // With no window open, what the person sees is the desktop, which belongs to the Finder.
+    let desktop = || {
+        let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("com.apple.finder"));
+        finder.firstObject().map(|app| app.processIdentifier()).filter(|pid| *pid > 0)
+    };
+    let pid = target_pid(&windows).or_else(desktop).ok_or_else(unknown)?;
     let running = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
     let active_app = running
         .as_ref()
