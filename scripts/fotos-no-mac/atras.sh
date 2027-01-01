@@ -107,6 +107,7 @@ mostra() {
 recebeu() {
   tail -1 "$IALOG.guardados" | sed 's/^/    a página recebeu: /'
   [ "$(grep -c "Ação é ótima | urgente" "$IALOG.guardados")" = 1 ] && certo "a página recebeu o nome e a caixa marcada" || { errado "a página não recebeu o formulário"; contexto; }
+  grep -q "Guardei o formulário" "$OUT/resposta.txt" && certo "contou o que aconteceu de verdade" || { errado "a página guardou e a resposta não diz isso"; contexto; }
   : > "$IALOG.guardados"
 }
 # As páginas já estavam abertas, como numa manhã de trabalho.

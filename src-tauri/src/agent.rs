@@ -46,6 +46,8 @@ const PAGE_LIMIT: Duration = Duration::from_secs(8);
 const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
 /// How long a click has to change something on screen.
 const FELT_LIMIT: Duration = Duration::from_millis(1500);
+/// A page covered by other windows is redrawn late.
+const FELT_BEHIND_LIMIT: Duration = Duration::from_millis(3000);
 /// How long the result of a quick task has to show on screen.
 const FIRST_START_LIMIT: Duration = Duration::from_secs(4);
 /// From the moment an app is in front until its window shows something.
@@ -524,6 +526,11 @@ impl AgentRuntime {
         None
     }
 
+    /// Whether this click lands where another window covers the app.
+    fn is_covered(&self, action: &AgentAction) -> bool {
+        matches!(action, AgentAction::Click { x, y, .. } if self.platform.is_behind() && !self.platform.is_in_sight(*x, *y))
+    }
+
     /// A click that worked changes something: a window, a button, the text, or who has the keyboard.
     async fn click_was_felt(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext) -> bool {
         let AgentAction::Click { x, y, .. } = action else { return true };
@@ -546,7 +553,8 @@ impl AgentRuntime {
             (controls, c.page.clone(), c.focus.clone())
         };
         let start = Instant::now();
-        while start.elapsed() < FELT_LIMIT && !self.kill_switch.is_tripped() {
+        let limit = if self.is_covered(action) { FELT_BEHIND_LIMIT } else { FELT_LIMIT };
+        while start.elapsed() < limit && !self.kill_switch.is_tripped() {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return true };
             if windows(&now) != windows(before) {
@@ -1428,12 +1436,19 @@ impl AgentRuntime {
             Ok(_) if !self.click_was_felt(config, action, before.as_ref().unwrap_or(context)).await => {
                 record("no_effect", None, Some(timing));
                 *failures += 1;
-                let message = "Cliquei, mas nada mudou na tela.".to_string();
+                // Behind other windows, a page may take the click and only show it later. Clicking again
+                // could send the same form twice.
+                let behind = self.is_covered(action);
+                let message = if behind { "Cliquei, mas ainda não vi o resultado." } else { "Cliquei, mas nada mudou na tela." }.to_string();
                 if *failures > MAX_FAILURES {
                     return Step::End(Err(fail(emit, format!("Não consegui: {}. Nada mudou na tela.", lower_first(&summary)))));
                 }
                 emit(SessionEvent::Failed { step, message });
-                history.push(format!("{summary}: NO EFFECT, nothing changed on screen after it. Check the picture. If it did not work, try another way, such as the keyboard, and never say that it was done."));
+                history.push(if behind {
+                    format!("{summary}: NOT CONFIRMED. The app is behind other windows and may show the result late, so the click may have worked. Do not click it again: wait and look. If it stays unclear, say that you clicked and could not confirm the result, never that it worked nor that it failed.")
+                } else {
+                    format!("{summary}: NO EFFECT, nothing changed on screen after it. Check the picture. If it did not work, try another way, such as the keyboard, and never say that it was done.")
+                });
                 Step::Unseen
             }
             Ok(output) => {
@@ -1597,6 +1612,19 @@ mod tests {
         config.behind = false;
         let ran = run_behind(config, "organize minhas notas", SimulatedMacController::new(), vec![open, click("Share", 1350.0, 70.0)], true).await;
         assert!(!ran.events.iter().any(|e| matches!(e, SessionEvent::WorkedBehind { .. } | SessionEvent::Perceived { behind: true, .. })));
+    }
+
+    /// Real case, Jan 1: a covered page saved the form, and the task said that it had not.
+    #[tokio::test]
+    async fn a_click_behind_without_a_visible_result_is_not_repeated_nor_called_a_failure() {
+        let sim = SimulatedMacController::new();
+        sim.ignores_clicks.store(true, Ordering::SeqCst);
+        let open = AgentAction::OpenApp { app_name: "Notes".into() };
+        let ran = run_behind(AppConfig::default(), "guarde o formulário", sim, vec![open, click("Guardar", 100.0, 400.0)], true).await;
+        let saw = ran.script.saw.lock().unwrap();
+        let told = saw.last().unwrap().iter().find(|h| h.contains("Clique em \"Guardar\"")).unwrap();
+        assert!(told.contains("NOT CONFIRMED") && told.contains("Do not click it again"), "{told}");
+        assert!(ran.events.iter().any(|e| matches!(e, SessionEvent::Failed { message, .. } if message.contains("ainda não vi"))));
     }
 
     #[tokio::test]

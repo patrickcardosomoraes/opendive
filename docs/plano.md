@@ -23,9 +23,10 @@ Botões, links e menus são acionados pela Acessibilidade do macOS, e as letras 
 | --- | --- |
 | Botões, links, caixas e campos em Safari, Chrome e apps em Electron, a base do Slack e do Notion | Botão direito, arrastar e clicar em lugar sem botão |
 | Apps do Mac: Calculadora, Notas Autoadesivas, Ajustes do Sistema, Finder | Apps que desenham a própria tela, como jogos, Blender e a área de desenho do Figma |
-| Atalhos que existem no menu do app, rolar a página | Copiar e colar, que usam o texto copiado da pessoa: atrás, só quando o pedido é sobre isso |
+| Atalhos que existem no menu do app, rolar a página | Página do Chrome ou app em Electron que ficou totalmente coberto desde que abriu |
+| | Copiar e colar, que usam o texto copiado da pessoa: atrás, só quando o pedido é sobre isso |
 
-Provado em um Mac do GitHub em 01/01/2027, com alguém escrevendo no Editor de Texto ao mesmo tempo e respostas prontas no lugar da IA. Safari, Chrome, um app de teste em Electron, Calculadora, Notas Autoadesivas, Ajustes do Sistema e Finder fizeram a tarefa atrás, com o mouse parado, o texto copiado intacto e nenhuma letra perdida. Só o Finder ainda salta para a frente por 0,1 a 0,2 segundo ao abrir uma janela. Jogos e apps de desenho não foram testados: o limite vem da forma como eles são feitos.
+Provado em um Mac do GitHub em 01/01/2027, com alguém escrevendo no Editor de Texto ao mesmo tempo e respostas prontas no lugar da IA. Safari, Chrome, um app de teste em Electron, Calculadora, Notas Autoadesivas, Ajustes do Sistema e Finder fizeram a tarefa atrás, com o mouse parado, o texto copiado intacto e nenhuma letra perdida. Só o Finder ainda salta para a frente por 0,1 a 0,2 segundo ao abrir uma janela. O Chrome e os apps em Electron só descrevem a página depois que a janela aparece na tela uma vez, mesmo que só um pedaço. Até lá, o OpenDive vê a imagem da janela, mas precisa pedir a tela para clicar. Jogos e apps de desenho não foram testados: o limite vem da forma como eles são feitos.
 
 O ensinar e repetir ainda usa o app na frente.
 
