@@ -39,7 +39,7 @@ abre() {
   aviso Safari
   sed "s/<body>/<body class=\"$1\">/" "$HERE/pagina.html" > "$OUT/pagina-${1:-clara}.html"
   open -a Safari "$OUT/pagina-${1:-clara}.html"; sleep 4
-  "$APP" > "$OUT/app-$2.log" 2>&1 & PID=$!
+  env -u LANG -u LC_ALL -u LC_CTYPE "$APP" > "$OUT/app-$2.log" 2>&1 & PID=$!
   sleep 5
   # A primeira leitura só acorda a página: os textos chegam um pouco depois.
   BX=""
@@ -80,10 +80,11 @@ for look in claro escuro; do
   mao key 36; sleep 2.5; foto "$look-5-resposta"
   tem "$SOMA"
   mao click "$X" "$Y"; sleep 0.6
-  mao type "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive."; sleep 0.3; mao key 36; sleep 0.5
+  mao type "Abra o Editor de Texto e escreva num documento novo: Teste da versão, com ação."; sleep 0.3; mao key 36; sleep 0.5
   foto "$look-6-trabalhando"
   sleep 6; foto "$look-7-notas"
   tem "Escrevi" "a nota conta:"
+  mao texts "$(pgrep -x TextEdit)" | grep -qF "Teste da versão, com ação" && certo "os acentos chegaram certos ao Editor de Texto" || errado "os acentos não chegaram certos"
   presas="$(mao held)"; [ -z "$presas" ] && certo "nenhuma tecla ficou presa depois do atalho" || errado "ficou presa: $presas"
   aviso
   mao click "$X" "$Y"; sleep 0.6
@@ -129,7 +130,7 @@ aparencia false
 defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 2
 abre "" palco
 mao click "$X" "$Y"; sleep 0.8
-mao type "Abra o Editor de Texto e escreva num documento novo: Teste do OpenDive."; sleep 0.3; mao key 36
+mao type "Abra o Editor de Texto e escreva num documento novo: Teste da versão, com ação."; sleep 0.3; mao key 36
 for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Escrevi")" ] && break; done
 foto "palco-1-escreveu"; tem "Escrevi" "escreveu (volta $t):"
 aviso

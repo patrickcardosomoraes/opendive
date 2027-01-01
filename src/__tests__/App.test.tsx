@@ -310,6 +310,23 @@ describe('ajustes', () => {
     return user;
   };
 
+  it('abre mesmo quando o foco sai no meio do clique', async () => {
+    render(<App />);
+    await openBar();
+    fireEvent.mouseDown(await screen.findByRole('button', { name: 'Ajustes' }));
+    fireEvent.blur(window);
+    await act(() => new Promise((done) => setTimeout(done, 120)));
+    fireEvent.click(screen.getByRole('button', { name: 'Ajustes' }));
+    expect(await screen.findByRole('button', { name: 'Voltar à barra' })).toBeInTheDocument();
+  });
+
+  it('a barra encolhe quando a pessoa vai para outro app', async () => {
+    render(<App />);
+    await openBar();
+    fireEvent.blur(window);
+    await waitFor(async () => expect(await theBar()).toHaveAttribute('data-state', 'rest'));
+  });
+
   it('troca a IA e volta para a barra', async () => {
     const user = await open('IA');
     await user.click(screen.getByRole('radio', { name: /Ollama/ }));

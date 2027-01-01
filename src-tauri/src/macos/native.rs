@@ -241,19 +241,7 @@ impl PlatformController for MacOsController {
                     }
                     return Ok(format!("Conta digitada ({} teclas)", text.chars().count()));
                 }
-                // Use clipboard + Cmd+V to preserve full Unicode / Portuguese accents reliably on macOS
-                let mut child = Command::new("/usr/bin/pbcopy")
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()
-                    .map_err(|e| format!("Falha ao iniciar pbcopy: {e}"))?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    use tokio::io::AsyncWriteExt;
-                    stdin
-                        .write_all(text.as_bytes())
-                        .await
-                        .map_err(|e| format!("Falha ao escrever no clipboard: {e}"))?;
-                }
-                let _ = child.wait().await;
+                copy_text(text).await?;
                 perform_hotkey(&["cmd".to_string(), "v".to_string()])?;
                 if *press_enter {
                     tokio::time::sleep(Duration::from_millis(45)).await;
@@ -306,12 +294,14 @@ impl PlatformController for MacOsController {
             }
             AgentAction::Look => Ok(String::new()),
             AgentAction::RunAppleScript { script, .. } => {
-                let out = Command::new("/usr/bin/osascript")
-                    .args(["-e", script])
-                    .kill_on_drop(true)
-                    .output()
-                    .await
-                    .map_err(|e| format!("Erro ao executar AppleScript: {e}"))?;
+                // The first time, macOS asks the person whether one app may control the other, and the script waits.
+                let out = tokio::time::timeout(
+                    SCRIPT_LIMIT,
+                    Command::new("/usr/bin/osascript").args(["-e", script]).kill_on_drop(true).output(),
+                )
+                .await
+                .map_err(|_| "O comando não respondeu em 60 segundos. Se o macOS perguntou se o OpenDive pode controlar o outro app, responda e peça de novo.".to_string())?
+                .map_err(|e| format!("Erro ao executar AppleScript: {e}"))?;
                 if out.status.success() {
                     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     Ok(if stdout.is_empty() {
@@ -328,6 +318,7 @@ impl PlatformController for MacOsController {
                     Duration::from_secs(20),
                     Command::new("/bin/zsh")
                         .args(["-lc", command])
+                        .env("LC_CTYPE", "UTF-8")
                         .kill_on_drop(true)
                         .output(),
                 )
@@ -600,10 +591,57 @@ fn map_macos_keycode(key: &str) -> Option<CGKeyCode> {
     })
 }
 
+const SCRIPT_LIMIT: Duration = Duration::from_secs(60);
+
+/// A clipboard tool that reads and writes UTF-8. An app opened from the Finder has no language set, and
+/// then these tools use the old Mac encoding. Real case, Jan 1: "versão" was pasted as "vers√£o".
+fn clipboard(tool: &str) -> Command {
+    let mut command = Command::new(tool);
+    command.env("LC_ALL", "en_US.UTF-8");
+    command
+}
+
+/// Typing goes through the clipboard and Cmd+V, so that accents do not depend on the keyboard.
+async fn copy_text(text: &str) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let failed = |e: std::io::Error| format!("Não consegui copiar o texto para escrever: {e}");
+    let mut child = clipboard("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn().map_err(failed)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes()).await.map_err(failed)?;
+    }
+    match child.wait().await.map_err(failed)? {
+        status if status.success() => Ok(()),
+        status => Err(format!("Não consegui copiar o texto para escrever ({status}).")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// On the build machine: `cargo test types_accents -- --ignored`, in an environment with no language.
+    #[tokio::test]
+    #[ignore]
+    async fn types_accents_without_a_language_set() {
+        assert!(["LANG", "LC_ALL", "LC_CTYPE"].iter().all(|name| std::env::var_os(name).is_none()), "run it with env -u");
+        let text = "versão 1.7.0, coração, às 10h, “aspas” e ação 🙂";
+        copy_text(text).await.unwrap();
+        let out = clipboard("/usr/bin/pbpaste").output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), text);
+    }
+
+    /// How long a small script takes in another app, without the person in the way.
+    #[tokio::test]
+    #[ignore]
+    async fn measures_a_script() {
+        let mac = MacOsController::new();
+        for script in ["tell application \"TextEdit\" to make new document", "tell application \"TextEdit\" to set text of front document to \"versão\""] {
+            let start = Instant::now();
+            let result = mac.execute_action(&AgentAction::RunAppleScript { script: script.into(), summary: String::new() }).await;
+            println!("== script: {} ms, {result:?}", start.elapsed().as_millis());
+        }
+    }
 
     /// Run by hand or on the build machine: `cargo test measures_the_screen -- --ignored --nocapture`
     #[tokio::test]
