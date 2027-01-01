@@ -67,11 +67,11 @@ def behind(asked, goal, turn):
         if turn == 1:
             return plan("Vou fazer a soma.", app("Calculator"), write("12+7", True))
         return plan("A soma está feita.", done=True)
-    if "roteiro" in goal:
+    if "a nota" in goal:
         if turn == 1:
-            return plan("Vou escrever o texto.", app("Script Editor"), keys("cmd", "n"), write("olá, ação\nsegunda linha"))
+            return plan("Vou escrever o texto.", app("Stickies"), keys("cmd", "n"), write("olá, ação\nsegunda linha"))
         return plan("Escrevi o texto.", done=True)
-    if "pasta" in goal:
+    if "janela de pasta" in goal:
         if turn == 1:
             return plan("Vou abrir uma janela.", app("Finder"), keys("cmd", "n"))
         return plan("Abri a janela.", done=True)

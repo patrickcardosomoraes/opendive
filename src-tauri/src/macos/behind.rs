@@ -6,13 +6,16 @@
 //! serves, the answer is `NEEDS_FRONT`, and nobody takes the mouse without asking.
 
 use super::ax::{self, Element, Reader, AXUIElementSetMessagingTimeout, CANNOT_COMPLETE};
-use super::NEEDS_FRONT;
+use super::{Watching, NEEDS_FRONT};
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::number::CFNumber;
+use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_foundation::string::{CFString, CFStringRef};
-use core_graphics::event::{CGEvent, CGEventFlags, CGKeyCode};
+use core_graphics::event::{
+    CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, CGKeyCode, EventField,
+};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use std::collections::VecDeque;
@@ -168,7 +171,9 @@ pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
                 return done;
             }
         } else if TEXT_ROLES.contains(&kind.as_str()) {
-            return if turn(&at, "AXFocused") { Ok("Campo pronto para escrever, em segundo plano".into()) } else { Err(NEEDS_FRONT.to_string()) };
+            // A page may take a moment to hand the focus to the field.
+            let ready = (0..2).any(|_| turn(&at, "AXFocused") && field_in_use(&app, Duration::from_millis(600)).is_some());
+            return if ready { Ok("Campo pronto para escrever, em segundo plano".into()) } else { Err(NEEDS_FRONT.to_string()) };
         } else if is_off(&at) && kind != "AXStaticText" && kind != "AXImage" {
             return Err("Este botão está desativado agora.".to_string());
         } else if kind == "AXRow" && turn(&at, "AXSelected") {
@@ -206,6 +211,18 @@ fn focused(app: &Element) -> Option<Element> {
     app.attribute("AXFocusedUIElement").and_then(|e| Element::from_type(&e))
 }
 
+/// The field with the focus inside of the app, as soon as there is one.
+fn field_in_use(app: &Element, wait: Duration) -> Option<Element> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let field = focused(app).filter(|f| TEXT_ROLES.contains(&role(f).as_str()));
+        if field.is_some() || Instant::now() > deadline {
+            return field;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 fn value(element: &Element) -> String {
     element.attribute("AXValue").and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default()
 }
@@ -215,8 +232,7 @@ pub async fn write(pid: i32, text: String, press_enter: bool) -> Result<String, 
     let written = text.chars().count();
     let (mut done, in_page) = {
         let app = app_of(pid);
-        let field = focused(&app).filter(|f| TEXT_ROLES.contains(&role(f).as_str()));
-        let field = field.ok_or("Nenhum campo está pronto para receber o texto. Clique no campo certo antes de escrever.")?;
+        let field = field_in_use(&app, Duration::from_millis(700)).ok_or("Nenhum campo está pronto para receber o texto. Clique no campo certo antes de escrever.")?;
         let in_page = page_of(&field).is_some();
         // Apps of the Mac take the whole text at once, as if it had been pasted.
         let done = !in_page && !is_browser(pid) && {
@@ -469,6 +485,51 @@ fn person_went_to(pid: i32, command_at: Option<Instant>) -> bool {
     by_the_dock || under.is_some_and(|w| w.pid == pid)
 }
 
+/// While the app behind is over the person's, what they type still goes to the document they are in.
+///
+/// Only looks at where a key is going, and lets go of it. Nothing that is typed is read or kept.
+fn keep_the_keys(spot: Spot) -> Option<Watching> {
+    let own = i64::from(std::process::id());
+    let (ready, is_ready) = std::sync::mpsc::channel::<Option<CFRunLoop>>();
+    std::thread::spawn(move || {
+        let tap = CGEventTap::new(
+            // Here macOS has already said which app each key goes to.
+            CGEventTapLocation::AnnotatedSession,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::Default,
+            vec![CGEventType::KeyDown, CGEventType::KeyUp],
+            move |_, _, event| {
+                let goes_to = event.get_integer_value_field(EventField::EVENT_TARGET_UNIX_PROCESS_ID) as i32;
+                let person = match spot.lock().unwrap().as_ref() {
+                    Some(p) if !p.lent && p.target == goes_to && p.watch_until > Instant::now() => p.person,
+                    _ => None,
+                }?;
+                let chose_it = unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, MOUSE_DOWN) } < 0.8;
+                let ours = event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) == own;
+                let command = event.get_flags().contains(CGEventFlags::CGEventFlagCommand);
+                if person == goes_to || chose_it || ours || command {
+                    return None;
+                }
+                event.post_to_pid(person);
+                event.set_type(CGEventType::Null);
+                None
+            },
+        );
+        let source = tap.as_ref().ok().and_then(|t| t.mach_port.create_runloop_source(0).ok());
+        let (Ok(tap), Some(source)) = (tap, source) else {
+            let _ = ready.send(None);
+            return;
+        };
+        let here = CFRunLoop::get_current();
+        here.add_source(&source, unsafe { kCFRunLoopCommonModes });
+        tap.enable();
+        let _ = ready.send(Some(here));
+        CFRunLoop::run_current();
+    });
+    let running = is_ready.recv_timeout(Duration::from_secs(2)).ok().flatten()?;
+    Some(Watching::until_dropped(move || running.stop()))
+}
+
 /// Starts a task in the app that is in use now.
 pub fn start(spot: &Spot) {
     let Some(target) = ax::app_in_use() else { return };
@@ -487,6 +548,7 @@ pub fn start(spot: &Spot) {
 /// The person's app stays in front: when the other one jumps over it, it goes back at once.
 async fn keep_in_front(spot: Spot, own: i32) {
     let mut command_at: Option<Instant> = None;
+    let _keys = keep_the_keys(spot.clone());
     loop {
         let alert = match spot.lock().unwrap().as_ref() {
             None => return,

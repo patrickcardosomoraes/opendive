@@ -27,9 +27,9 @@ trap 'kill $IA $PID $VIGIA 2>/dev/null' EXIT
 for k in NSAutomaticSpellingCorrectionEnabled NSAutomaticCapitalizationEnabled NSAutomaticPeriodSubstitutionEnabled NSAutomaticQuoteSubstitutionEnabled NSAutomaticDashSubstitutionEnabled NSAutomaticTextCompletionEnabled NSAutomaticInlinePredictionEnabled; do
   defaults write -g $k -bool false; defaults write com.apple.TextEdit $k -bool false
 done
-killall TextEdit Safari Calculator "Script Editor" "System Settings" 2>/dev/null; sleep 1
+killall TextEdit Safari Calculator Stickies "System Settings" 2>/dev/null; sleep 1
 python3 "$HERE/ia-de-mentira.py" "$IALOG" & IA=$!
-rm -rf /tmp/app-electron; mkdir -p /tmp/app-electron; (cd /tmp/app-electron && npm init -y >/dev/null && npm install --silent --no-fund --no-audit electron >/dev/null 2>&1)
+rm -rf /tmp/app-electron; mkdir -p /tmp/app-electron; (cd /tmp/app-electron && npm init -y >/dev/null && npm install --silent --no-fund --no-audit electron && node node_modules/electron/install.js) 2>&1 | tail -3
 if [ -d /tmp/app-electron/node_modules/electron/dist/Electron.app ]; then
   ditto /tmp/app-electron/node_modules/electron/dist/Electron.app /Applications/Electron.app
   mkdir -p /Applications/Electron.app/Contents/Resources/app
@@ -63,7 +63,7 @@ tarefa() {
   done
   for i in 1 2 3 4 5 6; do n=$((n + 1)); texto="$1 $n, "; mao type "$texto"; DIGITADO="$DIGITADO$texto"; done
   if kill -0 $p 2>/dev/null; then kill $p; pergunta stop '{}' > /dev/null; fi; wait $p 2>/dev/null
-  echo "    $(cut -c1-220 "$OUT/resposta.txt")"; sleep 0.5
+  echo "    $(grep -o '"state": "[a-z_]*"\|"result": "[^"]*"\|"why": "[^"]*"' "$OUT/resposta.txt" | tr '\n' ' ')"; sleep 0.5
   confere "$de"
 }
 confere() {
@@ -101,6 +101,11 @@ for onde in safari chrome electron; do
   tarefa "$onde coberto" "preencha o formulário no $onde" 45 "$onde-coberto"
   tail -1 "$IALOG.guardados" | sed 's/^/    a página recebeu: /'
   [ "$(grep -c "Ação é ótima | urgente" "$IALOG.guardados")" = 1 ] && certo "a página recebeu o nome e a caixa marcada" || errado "a página não recebeu o formulário"
+  python3 - "$IALOG" <<'P'
+import sys
+last = open(sys.argv[1]).read().split("DONE SO FAR:")[-1].split("SCREEN:")[0]
+print("\n".join("    " + l[:150] for l in last.strip().splitlines()))
+P
   : > "$IALOG.guardados"
 done
 tarefa "site" "veja o que diz a página de exemplo" 30 site
@@ -108,15 +113,16 @@ mao texts "$(pgrep -x Safari)" | grep -q "Example Domain" && certo "a página ab
 tarefa "conta" "faça a conta no app" 30 conta
 mao texts "$(pgrep -x Calculator)" | cut -d' ' -f5- | grep -E "AXStaticText" | head -4 | sed 's/^/    /'
 mao texts "$(pgrep -x Calculator)" | tr -d '\342\200\216' | grep -q "19" && certo "a Calculadora mostra 19" || errado "a Calculadora não mostra 19"
-tarefa "roteiro" "escreva o roteiro" 30 roteiro
-mao texts "$(pgrep -x "Script Editor")" | grep -q "olá, ação segunda linha" && certo "o texto está no outro app, com as duas linhas" || { errado "o texto não está no outro app"; mao texts "$(pgrep -x "Script Editor")" | head -12; }
-tarefa "ajustes" "mostre as informações sobre este mac" 45 ajustes
+tarefa "nota" "escreva a nota" 30 nota
+mao texts "$(pgrep -x Stickies)" | grep -q "olá, ação segunda linha" && certo "o texto está no outro app, com as duas linhas" || { errado "o texto não está no outro app"; mao texts "$(pgrep -x Stickies)" | head -12; }
+tarefa "ajustes" "Abra os Ajustes do Sistema e entre em Geral, depois em Sobre" 45 ajustes
 mao texts "$(pgrep -x "System Settings")" | cut -d' ' -f5- | grep -iE "macOS|Serial|Chip|Memory" | head -3 | sed 's/^/    /'
 mao texts "$(pgrep -x "System Settings")" | grep -qiE "Serial|Chip|Startup disk" && certo "chegou em Sobre" || errado "não chegou em Sobre"
 tarefa "pasta" "abra outra janela de pasta" 30 pasta
 
 echo "== com parte das janelas à vista, para a setinha aparecer"
 JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)); sleep 0.5
+open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 2
 tarefa "setinha" "preencha o formulário no safari" 45 setinha
 
 echo "== um app que só aceita na frente"
@@ -129,5 +135,15 @@ echo "    $(cut -c1-220 "$OUT/resposta.txt")"; sleep 1.5
 [ "$(frente)" = TextEdit ] && certo "devolveu a tela no fim" || errado "não devolveu a tela: $(frente)"
 mao key 53; sleep 0.3; [ "$(pbpaste)" = "o que eu copiei" ] && certo "a cópia continua lá" || errado "a cópia mudou"
 
-grep -o '"activeApp":"[^"]*","summary":"[^"]*","outcome":"[^"]*"' "$CASA/audit.jsonl" | tail -60 | cut -c1-170 | sed 's/^/  /'
+echo "== passos e trocas de tela, na mesma régua"
+python3 - "$CASA/audit.jsonl" "$OUT/vigia-atras.log" <<'P'
+import datetime, json, sys
+rows = []
+for line in open(sys.argv[1]):
+    e = json.loads(line); t = e.get("timing") or {}
+    rows.append((datetime.datetime.fromisoformat(e["timestamp"][:26].rstrip("Z") + "+00:00").timestamp(), f'{e["activeApp"]}: {e["summary"][:60]} [{e["outcome"]}] {t}'))
+for line in open(sys.argv[2]):
+    t, what = line.rstrip("\n").split(" ", 1); rows.append((float(t), "TELA " + what))
+for t, what in sorted(rows): print(f"  {t % 10000:.3f} {what}"[:200])
+P
 echo "Falhas: $FALHAS"
