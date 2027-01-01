@@ -232,6 +232,16 @@ pub fn show(window: &WebviewWindow) {
     take_keyboard(window);
 }
 
+/// Something needs an answer and the bar was hidden. The keyboard stays with the app in front.
+pub async fn appear(window: WebviewWindow) {
+    if window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let _ = window.show();
+    keep_in_sight(&window);
+    give_keyboard(window).await;
+}
+
 /// macOS does not tell the app that a screen was unplugged, so it looks from time to time.
 pub fn watch(app: AppHandle) {
     tauri::async_runtime::spawn(async move {

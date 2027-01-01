@@ -2,9 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AgentAction,
+  AgentsView,
   AppConfig,
   AuditEntry,
   CliBridgeStatus,
+  Knock,
   OverlayAnnotation,
   PermissionStatus,
   ScreenContext,
@@ -447,10 +449,37 @@ function recordPreview(summary: string, outcome: string, activeApp = 'Finder'): 
   });
 }
 
-/** Faz de conta, só para ver as telas fora do Mac. */
-export async function startAgentTask(goal: string): Promise<void> {
+const PREVIEW_AGENTS: AgentsView = {
+  agents: [{ id: 'a1', name: 'Claude Code', since: '2027-01-01T12:00:00Z', lastSeen: '2027-01-01T15:04:00Z', paused: false }],
+  knock: null,
+  program: '/Applications/OpenDive.app/Contents/MacOS/opendive-mcp',
+};
+
+export async function getAgents(): Promise<AgentsView> {
+  return isTauriRuntime() ? invoke<AgentsView>('get_agents') : structuredClone(PREVIEW_AGENTS);
+}
+
+/** O sim ou o não da pessoa a um agente. */
+export async function answerAgent(id: string, yes: boolean): Promise<void> {
+  if (isTauriRuntime()) await invoke('answer_agent', { id, yes });
+}
+
+export async function disconnectAgent(id: string): Promise<void> {
+  if (isTauriRuntime()) await invoke('disconnect_agent', { id });
+  else PREVIEW_AGENTS.agents = PREVIEW_AGENTS.agents.filter((a) => a.id !== id);
+}
+
+export async function subscribeKnocks(onKnock: (knock: Knock) => void): Promise<UnlistenFn> {
+  return isTauriRuntime() ? listen<Knock>('opendive://agent-knock', (e) => onKnock(e.payload)) : () => undefined;
+}
+
+/**
+ * Com `answering`, o texto responde à pergunta da última tarefa. Se ela veio de um agente, continua sendo dele.
+ * Fora do Mac é faz de conta, só para ver as telas.
+ */
+export async function startAgentTask(goal: string, answering = false): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke('start_agent_task', { goal });
+    await invoke('start_agent_task', { goal, answering });
     return;
   }
   const lower = goal.toLowerCase();

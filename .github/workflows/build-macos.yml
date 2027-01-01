@@ -109,6 +109,7 @@ jobs:
           hdiutil attach src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk"
           test "$(readlink "$RUNNER_TEMP/disk/Applications")" = /Applications
           codesign --verify --deep --strict "$RUNNER_TEMP/disk/OpenDive.app"
+          test -x "$RUNNER_TEMP/disk/OpenDive.app/Contents/MacOS/opendive-mcp"
           # The same copy that the button in the bar makes.
           ditto "$RUNNER_TEMP/disk/OpenDive.app" "$RUNNER_TEMP/installed/OpenDive.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/installed/OpenDive.app"
@@ -135,6 +136,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 12
         run: ./scripts/fotos-no-mac/variados.sh "$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)" "$RUNNER_TEMP/fotos"
+
+      # Other agents asking for things: a pretend one, and the real Claude Code and Codex with a pretend AI.
+      - name: Other agents on this Mac
+        continue-on-error: true
+        timeout-minutes: 8
+        run: ./scripts/fotos-no-mac/agentes.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
       - name: Alerts closed during the checks
         if: always()

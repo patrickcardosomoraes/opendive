@@ -209,6 +209,8 @@ Pontos a olhar com atenção:
 
 ## 2. MCP: outros agentes usando o OpenDive
 
+**Pronto na 1.8.0, menos o botão no orbe.** Falta provar no Mac do Patrick com o Claude Code, o Codex e o orbe dele.
+
 O OpenDive continua sendo um app separado. O orbe, o Claude Code e o Codex pedem coisas a ele por MCP, e o OpenDive decide o que pode.
 
 ### Como funciona
@@ -258,17 +260,30 @@ Claude Code:
 claude mcp add --transport stdio --scope user opendive -- /Applications/OpenDive.app/Contents/MacOS/opendive-mcp
 ```
 
-Codex, em `~/.codex/config.toml`. O tempo padrão dele é de 60 segundos, pouco para quem espera uma aprovação:
+Codex:
 
-```toml
-[mcp_servers.opendive]
-command = "/Applications/OpenDive.app/Contents/MacOS/opendive-mcp"
-tool_timeout_sec = 600
+```bash
+codex mcp add opendive -- /Applications/OpenDive.app/Contents/MacOS/opendive-mcp
 ```
 
-orbe: o mesmo comando, por um botão "Conectar ao OpenDive", e a tarefa em andamento lida de `task_status`. Isso é trabalho no repositório do orbe, em outro PR.
+O Codex desiste de uma ferramenta depois de 60 segundos, e isso não atrapalha: `run_task` responde em até 45, e uma tarefa mais longa continua em `task_status`.
+
+orbe: o endereço do programa já serve onde ele aceitar um servidor MCP. Depois, um botão "Conectar ao OpenDive", e a tarefa em andamento lida de `task_status`. Isso é trabalho no repositório do orbe, em outro PR.
+
+### O que foi decidido ao fazer
+
+- `see_screen` dá só nomes, e `show_on_screen` marca pelo nome: um agente nunca manda coordenadas.
+- As perguntas antes de apagar, enviar e rodar comandos ficam ligadas para os agentes, mesmo se a pessoa desligou alguma para si. Em modo Mostrar, eles também só mostram.
+- No cartão de um agente, o comando já vem à vista.
+- Depois de um não, nenhum programa volta a perguntar por cinco minutos, seja qual for o nome que use.
+- A pergunta para conectar não aparece durante uma tarefa: nada do que ela clica pode cair no cartão.
+- Um agente só vê e só para as próprias tarefas. Se a tarefa dele termina em uma pergunta, a resposta da pessoa continua a mesma tarefa, com as mesmas regras.
+- A IA de dentro do OpenDive não enxerga esta ligação, então ele não chama a si mesmo.
+- Quem já roda programas com o usuário da pessoa consegue ler os arquivos dela, inclusive a chave de um agente. A chave serve para conectar e desconectar, e não protege de um programa malicioso no próprio Mac. Por isso as autorizações não dependem dela.
 
 ### Passos
+
+Os cinco primeiros estão prontos.
 
 1. O motor recebe quem pediu (`requested_by`) e devolve o resultado para mais de um ouvinte.
 2. Socket local, com teste de permissão e de pedido malformado.

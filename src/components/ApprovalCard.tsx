@@ -5,7 +5,7 @@ import { IconAlert } from './Icons';
 import { Note } from './Notes';
 
 /** O cartão pode aparecer bem embaixo do cursor: o "sim" só vale depois deste tempo. */
-const ARM_DELAY_MS = 450;
+export const ARM_DELAY_MS = 450;
 
 interface ApprovalCardProps {
   request: ApprovalRequest;
@@ -18,7 +18,8 @@ export function ApprovalCard({ request, requestedBy, onDecision }: ApprovalCardP
   const refuseRef = useRef<HTMLButtonElement>(null);
   const text = approvalText(request);
   const canFold = request.riskLevel === 'low';
-  const [open, setOpen] = useState(!canFold);
+  // A pessoa não leu o pedido que outro programa fez: o que vai rodar já vem à vista.
+  const [open, setOpen] = useState(!canFold || requestedBy !== null);
   // Um comando com muitas linhas em branco esconderia o fim fora da área visível.
   const isLong = text.exact ? text.exact.length > 320 || text.exact.split('\n').length > 5 : false;
   const context = [requestedBy && `Pedido do ${requestedBy}`, request.app && `No ${appName(request.app)}`]

@@ -72,6 +72,10 @@ def answer(asked, goal, turn):
         return plan(f"Vou escrever para {name}.", app("TextEdit"), keys("cmd", "n"), write(f"{name}, a entrega é amanhã."))
     if "sem salvar" in goal:
         return plan("Certo, deixei o documento aberto.", done=True)
+    if "comando" in goal:
+        if turn == 1:
+            return plan("Vou criar o arquivo.", {"type": "run_shell", "command": "touch /tmp/veio-de-um-agente", "summary": "Criar um arquivo"})
+        return plan("Criei o arquivo.", done=True)
     if "demorada" in goal:
         time.sleep(25)
     return plan("Pronto.", done=True)

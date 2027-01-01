@@ -195,6 +195,31 @@ export interface AuditEntry {
   outcome: string;
   riskFlag?: string | null;
   timing?: { lookMs: number; thinkMs: number; actMs: number } | null;
+  /** O agente que pediu. Vazio quando foi a própria pessoa. */
+  requestedBy?: string | null;
+}
+
+/** Um agente quer entrar, ou voltar a pedir depois que a pessoa parou uma tarefa dele. */
+export interface Knock {
+  id: string;
+  /** Como ele mesmo se apresenta: um rótulo, não uma prova. */
+  name: string;
+  again: boolean;
+}
+
+export interface AgentCard {
+  id: string;
+  name: string;
+  since: string;
+  lastSeen: string | null;
+  paused: boolean;
+}
+
+export interface AgentsView {
+  agents: AgentCard[];
+  knock: Knock | null;
+  /** O programa que os agentes abrem para chegar aqui. Vazio enquanto o app não está em Aplicativos. */
+  program: string | null;
 }
 
 export type SessionEvent =
@@ -204,7 +229,7 @@ export type SessionEvent =
       goal: string;
       mode: AgentMode;
       provider_name: string;
-      /** Agente externo que pediu a tarefa. O motor ainda não envia: entra com a etapa do MCP. */
+      /** O agente que pediu a tarefa. Vazio quando foi a própria pessoa. */
       requested_by?: string | null;
     }
   | {
@@ -244,5 +269,5 @@ export type SessionEvent =
   | { kind: 'completed'; summary: string; steps: number; answer?: Answer | null }
   | { kind: 'error'; message: string };
 
-export type SettingsSection = 'ai' | 'permissions' | 'safety' | 'history' | 'general';
+export type SettingsSection = 'ai' | 'permissions' | 'agents' | 'safety' | 'history' | 'general';
 export type ThemePreference = 'system' | 'light' | 'dark';

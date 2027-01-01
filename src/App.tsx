@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { ApprovalCard } from './components/ApprovalCard';
+import { KnockCard } from './components/KnockCard';
 import { Bar } from './components/Bar';
 import { Notes } from './components/Notes';
 import { Teaching } from './components/Teaching';
 import { Welcome } from './components/Welcome';
+import { AgentSettings } from './components/settings/AgentSettings';
 import { AiSettings } from './components/settings/AiSettings';
 import { GeneralSettings } from './components/settings/GeneralSettings';
 import { HistorySettings } from './components/settings/HistorySettings';
@@ -19,6 +21,7 @@ import { closeSettingsFrame, followBlocks, hideBar, openSettingsFrame, settle, w
 import type {
   AgentMode,
   AppConfig,
+  AgentsView,
   AuditEntry,
   CliBridgeStatus,
   PermissionStatus,
@@ -53,6 +56,7 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
 
   const [emptyField, setEmptyField] = useState(false);
+  const [agents, setAgents] = useState<AgentsView>({ agents: [], knock: null, program: null });
 
   const stageRef = useRef<HTMLDivElement>(null);
   const lastEsc = useRef(0);
@@ -69,6 +73,7 @@ export function App() {
   }, [theme]);
 
   const refreshHistory = useCallback(async () => setHistory(await bridge.getAuditLog(50)), []);
+  const refreshAgents = useCallback(async () => setAgents(await bridge.getAgents()), []);
   const refreshClis = useCallback(async () => setClis(await bridge.detectCliBridges()), []);
   const refreshPermissions = useCallback(
     async () => setPermissions(await bridge.checkPermissions()),
@@ -78,8 +83,8 @@ export function App() {
   useEffect(() => {
     bridge.getConfig().then(setConfig, (err) => setBootError(errorText(err)));
     // Cada leitura é independente: uma falha aqui não pode impedir a barra de abrir.
-    void Promise.allSettled([refreshClis(), refreshHistory()]);
-  }, [refreshClis, refreshHistory]);
+    void Promise.allSettled([refreshClis(), refreshHistory(), refreshAgents()]);
+  }, [refreshClis, refreshHistory, refreshAgents]);
 
   // Quem volta do painel do macOS acabou de mudar uma permissão.
   useEffect(() => {
@@ -109,6 +114,8 @@ export function App() {
       .subscribeSessionEvents((ev) => {
         if (cancelled) return;
         dispatch(ev);
+        // Uma pergunta não pode ficar escondida atrás dos ajustes.
+        if (ev.kind === 'approval_needed') setSettings(null);
         if (ev.kind === 'perceived' && ev.work_frame) workOn(ev.work_frame);
         if (['completed', 'stopped', 'blocked', 'error'].includes(ev.kind)) workOn(null);
         if (ev.kind === 'overlay_updated') setHasMarks(ev.annotations.length > 0);
@@ -117,6 +124,13 @@ export function App() {
       })
       .then(keep);
     void bridge.subscribeBarRescued(() => void settle()).then(keep);
+    void bridge
+      .subscribeKnocks((knock) => {
+        if (cancelled) return;
+        setSettings(null);
+        setAgents((now) => ({ ...now, knock }));
+      })
+      .then(keep);
     void bridge
       .subscribeFocusCommandBar(() => {
         if (cancelled) return;
@@ -136,6 +150,15 @@ export function App() {
     await bridge.resolveApproval(requestId, approved);
   }, []);
 
+  const answerKnock = useCallback(
+    async (id: string, yes: boolean) => {
+      setAgents((now) => ({ ...now, knock: null }));
+      await bridge.answerAgent(id, yes);
+      await refreshAgents();
+    },
+    [refreshAgents]
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -147,6 +170,8 @@ export function App() {
         lastEsc.current = now;
       } else if (stage.at === 'teaching') {
         // Esc pode fazer parte da tarefa que a pessoa está mostrando.
+      } else if (agents.knock) {
+        void answerKnock(agents.knock.id, false);
       } else if (settings) {
         setSettings(null);
       } else {
@@ -155,7 +180,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, chat.status, chat.approval, settings, decide, repeating, stage.at]);
+  }, [active, chat.status, chat.approval, settings, decide, repeating, stage.at, agents.knock, answerKnock]);
 
   useLayoutEffect(() => {
     if (settings) {
@@ -184,13 +209,14 @@ export function App() {
     void bridge.installApp().catch((err) => dispatch({ kind: 'start_failed', message: errorText(err) }));
 
   const send = async (text: string) => {
+    const answering = chat.status === 'question';
     if (stage.at !== 'closed') teach.close();
     dispatch({ kind: 'person_said', text });
     if (hasMarks) await clearMarks();
     try {
       // Se a tarefa acabou nesse meio tempo, a mensagem vira o próximo pedido.
       if (active && (await bridge.steerAgent(text))) return;
-      await bridge.startAgentTask(text);
+      await bridge.startAgentTask(text, answering);
     } catch (err) {
       dispatch({ kind: 'start_failed', message: errorText(err) });
     }
@@ -235,6 +261,16 @@ export function App() {
               asked={askedPermissions}
               onOpenPane={openPane}
               onReopen={reopen}
+            />
+          )}
+          {settings === 'agents' && (
+            <AgentSettings
+              view={agents}
+              onOpen={refreshAgents}
+              onDisconnect={async (id) => {
+                await bridge.disconnectAgent(id);
+                await refreshAgents();
+              }}
             />
           )}
           {settings === 'safety' && <SafetySettings config={config} onSave={saveConfig} />}
@@ -316,6 +352,9 @@ export function App() {
           requestedBy={chat.requestedBy}
           onDecision={decide}
         />
+      )}
+      {chat.status !== 'approval' && agents.knock && (
+        <KnockCard key={agents.knock.id} knock={agents.knock} onAnswer={answerKnock} />
       )}
       {stage.at !== 'closed' || teach.problem ? (
         <Teaching teach={teach} />

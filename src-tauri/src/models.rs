@@ -603,6 +603,8 @@ pub struct AuditEntry {
     /// How long the step took, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<StepTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -623,6 +625,9 @@ pub enum SessionEvent {
         goal: String,
         mode: AgentMode,
         provider_name: String,
+        /// The agent that asked, by the name it gives itself. None when it was the person.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        requested_by: Option<String>,
     },
     Perceived {
         step: u32,

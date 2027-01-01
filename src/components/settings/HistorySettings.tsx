@@ -71,6 +71,7 @@ export function HistorySettings({ entries, onClear }: HistorySettingsProps) {
                       {entry.activeApp}
                       {seconds(entry)}
                       {entry.providerId === 'Jev' && entry.outcome !== 'jev_skipped' && ' · escolhido pelo Jev'}
+                      {entry.requestedBy && ` · pedido do ${entry.requestedBy}`}
                     </small>
                   </span>
                   <span className="state" data-ready={outcome.tone === 'ok'}>

@@ -1,14 +1,25 @@
 [package]
 name = "opendive"
-version = "1.7.2"
+version = "1.8.0"
 description = "OpenDive — Open-source multi-LLM macOS computer-use & visual guide agent"
 authors = ["OpenDive Contributors"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
+default-run = "opendive"
 
 [lib]
 name = "opendive_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# The app. Tauri looks for the program with the name of the package.
+[[bin]]
+name = "opendive"
+path = "src/main.rs"
+
+# Goes inside the app too, for other agents to run.
+[[bin]]
+name = "opendive-mcp"
+path = "src/bin/opendive-mcp.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -27,6 +38,7 @@ thiserror = "2"
 dirs = "6"
 regex = "1"
 async-trait = "0.1"
+rmcp = { version = "3.17", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

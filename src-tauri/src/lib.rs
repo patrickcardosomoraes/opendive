@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agents;
 pub mod behind_bar;
 pub mod config;
 pub mod install;
@@ -16,6 +17,7 @@ pub mod teach;
 
 use agent::repeat::{Answers, Choice, Receipt, Rehearsal};
 use agent::{AgentRuntime, ApprovalMap, Steering};
+use agents::{AgentCard, Agents, House, Job, Knock};
 use behind_bar::BehindBar;
 use config::ConfigStore;
 use macos::{create_platform_controller, PlatformController};
@@ -58,6 +60,7 @@ pub struct AppState {
     pub repeat_answers: Answers,
     pub last_receipt: Arc<Mutex<Option<Receipt>>>,
     pub repeating: Arc<std::sync::atomic::AtomicBool>,
+    pub agents: Arc<Agents>,
 }
 
 impl AppState {
@@ -230,6 +233,7 @@ async fn clear_audit_log(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 async fn stop_agent(app: AppHandle) -> Result<(), String> {
+    app.state::<AppState>().agents.pause_running();
     stop_everything(&app).await;
     Ok(())
 }
@@ -398,6 +402,7 @@ async fn start_agent_task(
     state: State<'_, AppState>,
     app: AppHandle,
     goal: String,
+    answering: Option<bool>,
 ) -> Result<(), String> {
     let trimmed = goal.trim().to_string();
     if trimmed.is_empty() {
@@ -407,20 +412,32 @@ async fn start_agent_task(
     state.take_turn().await?;
 
     let config = state.config_store.load();
-    let conversation = state.conversation.clone();
+    // The question came from a task of an agent, so the answer goes on with it, under its rules.
+    if let Some((job, turns)) = answering.unwrap_or(false).then(|| state.agents.resume(config.clone(), &trimmed)).flatten() {
+        launch(&app, job.config.clone(), job.goal.clone(), Arc::new(Mutex::new(turns)), Some(job));
+    } else {
+        launch(&app, config, trimmed, state.conversation.clone(), None);
+    }
+    Ok(())
+}
+
+/// Runs a request and whatever the person writes meanwhile. Who calls this has the turn already.
+fn launch(app: &AppHandle, config: AppConfig, goal: String, conversation: Arc<Mutex<Vec<models::Turn>>>, job: Option<Job>) {
+    let state = app.state::<AppState>();
     let steering = state.steering.clone();
     steering.clear();
-    let platform = state.mac_behind_bar(&app);
+    let platform = state.mac_behind_bar(app);
     let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone(), state.jev.clone()));
     let audit = state.audit.clone();
     let kill_switch = state.kill_switch.clone();
     let approvals = state.pending_approvals.clone();
     let claude = state.claude.clone();
     let running_flag = state.is_running.clone();
+    let agents = state.agents.clone();
     let app_handle = app.clone();
 
-    tokio::spawn(async move {
-        let mut goal = trimmed;
+    tauri::async_runtime::spawn(async move {
+        let mut goal = goal;
         loop {
             let earlier = conversation.lock().await.clone();
             let runtime = AgentRuntime::new(
@@ -430,7 +447,8 @@ async fn start_agent_task(
                 kill_switch.clone(),
                 approvals.clone(),
             )
-            .in_conversation(earlier, steering.clone());
+            .in_conversation(earlier, steering.clone())
+            .asked_by(job.as_ref().map(|j| j.agent.clone()));
             let result = runtime
                 .run_goal(config.clone(), goal.clone(), |ev| {
                     if let SessionEvent::OverlayUpdated {
@@ -439,6 +457,12 @@ async fn start_agent_task(
                     } = ev
                     {
                         sync_overlay_window(&app_handle, annotations, message.as_deref());
+                    }
+                    if let Some(job) = &job {
+                        agents.tasks.follow(&job.task_id, &ev);
+                        if matches!(ev, SessionEvent::ApprovalNeeded { .. }) {
+                            bring_bar(&app_handle);
+                        }
                     }
                     let _ = app_handle.emit("opendive://session-event", ev);
                 })
@@ -451,6 +475,7 @@ async fn start_agent_task(
             }
             let extra = turns.len().saturating_sub(REMEMBERED_TURNS);
             turns.drain(..extra);
+            let said = turns.clone();
             drop(turns);
 
             // Written in the last instant of the task: it becomes the next request.
@@ -458,6 +483,9 @@ async fn start_agent_task(
             let late = steering.take();
             if late.is_empty() || kill_switch.is_tripped() {
                 *running = false;
+                if let Some(job) = &job {
+                    agents.tasks.finish(&job.task_id, said);
+                }
                 break;
             }
             goal = late.join("\n");
@@ -465,8 +493,113 @@ async fn start_agent_task(
         // The next request usually comes right after this one.
         providers::prepare(&claude, &config).await;
     });
+}
 
-    Ok(())
+/// A hidden bar cannot ask anything.
+fn bring_bar(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        tauri::async_runtime::spawn(placement::appear(window));
+    }
+}
+
+/// What other programs can reach. Approvals, rules and the history are not in here.
+struct OpenApp(AppHandle);
+
+#[async_trait::async_trait]
+impl House for OpenApp {
+    fn config(&self) -> AppConfig {
+        self.0.state::<AppState>().config_store.load()
+    }
+
+    fn knock(&self, knock: Knock) {
+        let _ = self.0.emit("opendive://agent-knock", knock);
+        bring_bar(&self.0);
+    }
+
+    async fn is_busy(&self) -> bool {
+        *self.0.state::<AppState>().is_running.lock().await
+    }
+
+    async fn look(&self) -> Result<ScreenContext, String> {
+        let mac = self.0.state::<AppState>().platform.clone();
+        mac.capture_context(false, 60).await
+    }
+
+    async fn start(&self, job: Job) -> bool {
+        let state = self.0.state::<AppState>();
+        if state.take_turn().await.is_err() {
+            return false;
+        }
+        launch(&self.0, job.config.clone(), job.goal.clone(), Default::default(), Some(job));
+        true
+    }
+
+    async fn show(&self, agent: &str, marks: Vec<OverlayAnnotation>) -> bool {
+        let state = self.0.state::<AppState>();
+        if state.take_turn().await.is_err() {
+            return false;
+        }
+        sync_overlay_window(&self.0, &marks, None);
+        let places = if marks.len() == 1 { "um lugar".to_string() } else { format!("{} lugares", marks.len()) };
+        // A note in the bar says who drew on the screen, with the button to clean it.
+        for event in [
+            SessionEvent::Started {
+                session_id: uuid::Uuid::new_v4().to_string(),
+                goal: format!("Mostrar {places} na tela"),
+                mode: models::AgentMode::Guide,
+                provider_name: agent.to_string(),
+                requested_by: Some(agent.to_string()),
+            },
+            SessionEvent::OverlayUpdated { annotations: marks, message: None },
+            SessionEvent::Completed { summary: format!("Marquei {places} na tela."), steps: 0, answer: None },
+        ] {
+            let _ = self.0.emit("opendive://session-event", event);
+        }
+        *state.is_running.lock().await = false;
+        true
+    }
+
+    fn halt(&self) {
+        let app = self.0.clone();
+        app.state::<AppState>().kill_switch.trip();
+        tauri::async_runtime::spawn(async move { stop_everything(&app).await });
+    }
+
+    fn note(&self, agent: &str, app: &str, summary: &str, outcome: &str) {
+        let audit = self.0.state::<AppState>().audit.clone().asked_by(agent.to_string());
+        audit.record(agent, models::AgentMode::Guide, app, summary, outcome, None, None);
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentsView {
+    agents: Vec<AgentCard>,
+    knock: Option<Knock>,
+    /// The program that the agents run to get here. None while the app is not in its final place.
+    program: Option<String>,
+}
+
+#[tauri::command]
+fn get_agents(state: State<'_, AppState>) -> AgentsView {
+    let program = std::env::current_exe().ok().map(|exe| exe.with_file_name("opendive-mcp"))
+        .filter(|p| p.is_file() && !install::runs_outside_applications());
+    AgentsView {
+        agents: state.agents.list(),
+        knock: state.agents.knocking(),
+        program: program.map(|p| p.to_string_lossy().into_owned()),
+    }
+}
+
+/// Only the window of OpenDive calls this, when the person presses a button.
+#[tauri::command]
+fn answer_agent(state: State<'_, AppState>, id: String, yes: bool) {
+    state.agents.answer(&id, yes);
+}
+
+#[tauri::command]
+fn disconnect_agent(state: State<'_, AppState>, id: String) {
+    state.agents.disconnect(&id);
 }
 
 /// A message written while a task is running: a correction, a detail or a change of mind.
@@ -619,6 +752,7 @@ pub fn run() {
         repeat_answers: Answers::default(),
         last_receipt: Default::default(),
         repeating: Default::default(),
+        agents: Arc::new(Agents::new(agents::wire::folder())),
     };
 
     tauri::Builder::default()
@@ -629,7 +763,9 @@ pub fn run() {
                         let key_str = shortcut.into_string().to_lowercase();
                         if key_str.contains("escape") {
                             // At once, without waiting for anything else.
-                            app.state::<AppState>().kill_switch.trip();
+                            let state = app.state::<AppState>();
+                            state.kill_switch.trip();
+                            state.agents.pause_running();
                             let app = app.clone();
                             tauri::async_runtime::spawn(async move { stop_everything(&app).await });
                         } else if let Some(main_win) = app.get_webview_window("main") {
@@ -649,6 +785,18 @@ pub fn run() {
                 unsafe { macos::panel::float(ns) };
             }
             placement::watch(app.handle().clone());
+            let (agents, house) = (app.state::<AppState>().agents.clone(), Arc::new(OpenApp(app.handle().clone())));
+            tauri::async_runtime::spawn(async move {
+                let folder = agents::wire::folder();
+                let opened = async {
+                    let listener = agents::socket::listen(&folder).await?;
+                    agents::socket::open_door(listener, &folder, agents, house).await
+                };
+                // The app works as always without it: only the other agents stay out.
+                if let Err(err) = opened.await {
+                    eprintln!("[OpenDive] Outros agentes não conseguem se ligar: {err}");
+                }
+            });
             #[cfg(target_os = "macos")]
             placement::watch_mouse(app.handle().clone());
             // Configure transparent overlay window to always be click-through
@@ -707,6 +855,9 @@ pub fn run() {
             repeat_recipe,
             answer_repeat,
             undo_repeat,
+            get_agents,
+            answer_agent,
+            disconnect_agent,
         ])
         .build(tauri::generate_context!())
         .expect("error while running OpenDive")
