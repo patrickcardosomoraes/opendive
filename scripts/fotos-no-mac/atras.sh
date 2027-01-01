@@ -106,9 +106,10 @@ JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); sleep 0.5
 open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 3; open -a "Google Chrome" "http://127.0.0.1:8897/?em=chrome"; sleep 3; open -a Electron; sleep 3
 open -a TextEdit; sleep 1; foto paginas
 if [ -n "${SO_ELECTRON:-}" ]; then
-  for vez in 1 2 3 4 5; do
+  for vez in 1 2 3 4; do
+    if [ $vez = 4 ]; then JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); else JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)); fi; sleep 2
     tarefa "electron $vez" "preencha o formulário no electron" 45 "electron-$vez"
-    contexto; tail -1 "$IALOG.guardados"; grep diag "$OUT/atras-app.log" | tail -25; : > "$OUT/atras-app.log"
+    contexto; tail -1 "$IALOG.guardados"; grep -a diag "$OUT/atras-app.log" | tail -4
     killall Electron; sleep 2; open -a Electron; sleep $vez; open -a TextEdit; sleep 1
   done; exit 0
 fi

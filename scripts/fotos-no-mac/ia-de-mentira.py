@@ -58,6 +58,9 @@ def behind(asked, goal, turn):
         if "Digitar" in done or turn > 14:
             return plan("O formulário não guardou.", done=True)
         field, others = press(asked, "Nome"), press(asked, "Urgente", "Guardar")
+        if name == "electron" and not field and turn > 6:
+            # Sem os nomes, resta clicar onde a imagem mostra, e isso só vale com o app na frente.
+            return plan("Vou clicar no campo.", {"type": "click", "x": 218, "y": 298, "target_label": "Nome"})
         if not field or not others:
             return plan("Vou esperar a página.", {"type": "wait", "ms": 700})
         return plan("Vou preencher.", *field, write("Ação é ótima"), *others)
