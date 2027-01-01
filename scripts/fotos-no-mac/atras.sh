@@ -100,25 +100,28 @@ P
   [ "$(frente)" = TextEdit ] && certo "o app dela está na frente" || { errado "na frente está: $(frente)"; }
 }
 
-echo "== com a janela da pessoa cobrindo tudo"
-JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); sleep 0.5
+# mostra APP : a janela dele fica logo atrás do documento da pessoa, com a metade esquerda à vista.
+mostra() {
+  open -a "$1"; sleep 1.5; mao frame "$(pgrep -x "$1" | head -1)" 0 60 760 560; open -a TextEdit; sleep 1
+}
+recebeu() {
+  tail -1 "$IALOG.guardados" | sed 's/^/    a página recebeu: /'
+  [ "$(grep -c "Ação é ótima | urgente" "$IALOG.guardados")" = 1 ] && certo "a página recebeu o nome e a caixa marcada" || { errado "a página não recebeu o formulário"; contexto; }
+  : > "$IALOG.guardados"
+}
 # As páginas já estavam abertas, como numa manhã de trabalho.
 open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 3; open -a "Google Chrome" "http://127.0.0.1:8897/?em=chrome"; sleep 3; open -a Electron; sleep 3
-open -a TextEdit; sleep 1; foto paginas
-if [ -n "${SO_ELECTRON:-}" ]; then
-  for vez in 1 2 3 4; do
-    if [ $vez = 4 ]; then JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); else JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)); fi; sleep 2
-    tarefa "electron $vez" "preencha o formulário no electron" 45 "electron-$vez"
-    contexto; tail -1 "$IALOG.guardados"; grep -a diag "$OUT/atras-app.log" | tail -4
-    killall Electron; sleep 2; open -a Electron; sleep $vez; open -a TextEdit; sleep 1
-  done; exit 0
-fi
+echo "== com metade das janelas à vista, onde a setinha aparece"
+JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)); sleep 0.5
+mostra Safari; tarefa "safari à vista" "preencha o formulário no safari" 45 safari-a-vista; recebeu
+mostra Electron; tarefa "electron à vista" "preencha o formulário no electron" 45 electron-a-vista; recebeu
+
+echo "== com a janela da pessoa cobrindo tudo"
+JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); sleep 0.5
+open -a TextEdit; sleep 1
 for onde in safari chrome electron; do
   tarefa "$onde coberto" "preencha o formulário no $onde" 45 "$onde-coberto"
-  tail -1 "$IALOG.guardados" | sed 's/^/    a página recebeu: /'
-  [ "$(grep -c "Ação é ótima | urgente" "$IALOG.guardados")" = 1 ] && certo "a página recebeu o nome e a caixa marcada" || errado "a página não recebeu o formulário"
-  grep -q "Ação é ótima | urgente" "$IALOG.guardados" || contexto
-  : > "$IALOG.guardados"
+  recebeu
 done
 tarefa "site" "veja o que diz a página de exemplo" 30 site
 mao texts "$(pgrep -x Safari)" | grep -q "Example Domain" && certo "a página abriu no Safari, atrás" || errado "a página não abriu no Safari"
@@ -132,11 +135,6 @@ mao texts "$(pgrep -x "System Settings")" | cut -d' ' -f5- | grep -iE "macOS|Ser
 mao texts "$(pgrep -x "System Settings")" | grep -qiE "Serial|Chip|Startup disk" && certo "chegou em Sobre" || errado "não chegou em Sobre"
 tarefa "pasta" "abra outra janela de pasta" 30 pasta
 
-echo "== com parte das janelas à vista, para a setinha aparecer"
-JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)); sleep 0.5
-open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 2
-tarefa "setinha" "preencha o formulário no safari" 45 setinha
-
 echo "== um app que só aceita na frente"
 open -a TextEdit; sleep 0.8; mao click $((JX + 60)) $((JY + 90)); sleep 0.2; mao cmd 125; sleep 0.3
 pergunta run_task '{"goal":"use o botão direito na pasta"}' > "$OUT/resposta.txt" & P=$!
@@ -146,6 +144,15 @@ foto pede-a-tela; aperta "Pode trazer"; sleep 2; foto com-a-tela; wait $P
 echo "    $(cut -c1-220 "$OUT/resposta.txt")"; sleep 1.5
 [ "$(frente)" = TextEdit ] && certo "devolveu a tela no fim" || errado "não devolveu a tela: $(frente)"
 mao key 53; sleep 0.3; [ "$(pbpaste)" = "o que eu copiei" ] && certo "a cópia continua lá" || errado "a cópia mudou"
+
+echo "== um app em Electron que ainda não apareceu na tela"
+# Ele só descreve a página depois de ficar à vista uma vez. Sem isso, o OpenDive precisa pedir a tela.
+killall Electron; sleep 1.5; JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); open -g -a Electron; sleep 4; open -a TextEdit; sleep 1
+pergunta run_task '{"goal":"preencha o formulário no electron"}' > "$OUT/resposta.txt" & P=$!
+espera "para a frente?" 40 && certo "pediu a tela" || { errado "não pediu a tela"; contexto; }
+foto electron-pede; aperta "Agora não"; sleep 2; kill $P 2>/dev/null; wait $P 2>/dev/null
+[ "$(frente)" = TextEdit ] && certo "com o não, a tela ficou com a pessoa" || errado "tomou a tela depois do não: $(frente)"
+pergunta stop '{}' > /dev/null
 
 echo "== passos e trocas de tela, na mesma régua"
 python3 - "$CASA/audit.jsonl" "$OUT/vigia-atras.log" <<'P'

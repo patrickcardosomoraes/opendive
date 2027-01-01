@@ -106,9 +106,6 @@ fn ask_for_pages(pid: i32, how: &str, again: bool) {
     let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
     unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4) };
     let said = app.turn_on(how);
-    if std::env::var_os("OPENDIVE_DIAG").is_some() {
-        eprintln!("diag {:?} pedi {how} a {pid} de novo={again}: {said}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
-    }
     if said == CANNOT_COMPLETE {
         // Too busy to hear it. The next look asks again.
         asked.retain(|(p, _)| *p != pid);
@@ -116,8 +113,9 @@ fn ask_for_pages(pid: i32, how: &str, again: bool) {
 }
 
 /// Browsers open behind other windows are asked ahead of time: the two seconds pass while the
-/// person's request is still on its way to them.
-fn ask_open_browsers() {
+/// person's request is still on its way to them. A page that is fully covered only answers after it
+/// has been in sight once, which is one more reason to ask early.
+pub(super) fn ask_open_browsers() {
     let running = NSWorkspace::sharedWorkspace().runningApplications();
     for app in (0..running.count()).map(|i| running.objectAtIndex(i)) {
         let is_chromium = app.bundleIdentifier().is_some_and(|b| is_chromium(&b.to_string()));
@@ -615,9 +613,6 @@ pub fn inspect(max_elements: usize, target: Option<i32>) -> Result<Inspection, S
             .map(|w| read_window(w, max_elements, bundle_id == SYSTEM_SETTINGS))
             .unwrap_or_default();
     if max_elements > 0 && page.is_none() {
-        if std::env::var_os("OPENDIVE_DIAG").is_some() {
-            eprintln!("diag sem página em {bundle_id}: {} controles, janelas {}", elements.len(), children(app.attribute("AXWindows").as_ref()).len());
-        }
         ask_for_pages(pid, if is_chromium(&bundle_id) { BROWSER } else { ELECTRON }, true);
     }
     Ok(Inspection {

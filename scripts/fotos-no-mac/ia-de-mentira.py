@@ -175,7 +175,9 @@ FORM = """<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Pedido 
 <p><button onclick="salva()">Guardar</button></p><p id="r"></p>
 <script>function salva(){const n=document.querySelector('[aria-label=Nome]').value,u=document.querySelector('[type=checkbox]').checked;
 r.textContent='Guardado: '+n+(u?', urgente':'');
-fetch('http://127.0.0.1:8897/guardar',{method:'POST',body:navigator.userAgent.replace(/.*(Electron|Chrome|Safari)\\/.*/,'$1')+' | '+n+' | '+(u?'urgente':'sem pressa')+' | clique de verdade: '+event.isTrusted})}</script>"""
+fetch('http://127.0.0.1:8897/guardar',{method:'POST',body:navigator.userAgent.replace(/.*(Electron|Chrome|Safari)\\/.*/,'$1')+' | '+n+' | '+(u?'urgente':'sem pressa')+' | clique de verdade: '+event.isTrusted});
+// A página volta ao começo sozinha, para a próxima tarefa.
+setTimeout(()=>{r.textContent='';document.querySelector('[aria-label=Nome]').value='';document.querySelector('[type=checkbox]').checked=false},4000)}</script>"""
 
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8897), Service).serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Service).serve_forever()

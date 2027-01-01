@@ -56,6 +56,9 @@ const SLOW_JUMP: Duration = Duration::from_secs(9);
 
 impl MacOsController {
     pub fn new() -> Self {
+        if unsafe { AXIsProcessTrusted() } {
+            std::thread::spawn(super::ax::ask_open_browsers);
+        }
         Self {
             asked: Mutex::new(HashSet::new()),
             spot: Default::default(),
