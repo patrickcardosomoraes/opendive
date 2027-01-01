@@ -861,6 +861,11 @@ pub fn run() {
             #[cfg(not(target_os = "linux"))]
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let _ = overlay.set_ignore_cursor_events(true);
+                #[cfg(target_os = "macos")]
+                if let Ok(ns) = overlay.ns_window() {
+                    // SAFETY: setup runs on the main thread, and the window was just created.
+                    unsafe { macos::panel::only_to_look_at(ns) };
+                }
             }
 
             // Register global summon (Cmd+Shift+Space) and global emergency kill-switch (Cmd+Shift+Esc)

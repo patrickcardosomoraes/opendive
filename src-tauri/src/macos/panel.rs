@@ -36,6 +36,45 @@ define_class!(
     }
 );
 
+define_class!(
+    // SAFETY: adds no state of its own, and only answers questions that AppKit asks about a window.
+    #[unsafe(super(NSPanel))]
+    #[name = "OpenDiveArrow"]
+    struct ArrowPanel;
+
+    impl ArrowPanel {
+        /// The arrow is only looked at. With the keyboard, it would take letters from the person.
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
+/// Makes the window of the arrow one that never takes the keyboard nor brings the app forward.
+///
+/// # Safety
+/// `window` is a live NSWindow, on the main thread, that nothing observes by key.
+pub unsafe fn only_to_look_at(window: *mut c_void) {
+    let (Some(_), Some(object)) = (MainThreadMarker::new(), window.cast::<AnyObject>().as_ref()) else { return };
+    if NSPanel::class().instance_size() > NSWindow::class().instance_size() {
+        return;
+    }
+    AnyObject::set_class(object, ArrowPanel::class());
+    let Some(window) = window.cast::<NSWindow>().as_ref() else { return };
+    window.setStyleMask(window.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+    window.setHidesOnDeactivate(false);
+    let prevents = sel!(_setPreventsActivation:);
+    if window.respondsToSelector(prevents) {
+        let _: () = msg_send![window, _setPreventsActivation: true];
+    }
+}
+
 /// False when this macOS does not allow it, and then the bar goes on as a common window.
 ///
 /// # Safety
