@@ -110,13 +110,16 @@ case "key":
   }
 case "combo":
   // combo TECLA command shift ...
+  // As teclas de apoio descem e sobem como num teclado. Só com as marcas no evento, o Mac as dá por apertadas.
+  let held: [(String, Int, CGEventFlags)] = [("command", 55, .maskCommand), ("shift", 56, .maskShift)].filter { a.contains($0.0) }
   var flags: CGEventFlags = []
-  if a.contains("command") { flags.insert(.maskCommand) }
-  if a.contains("shift") { flags.insert(.maskShift) }
-  for down in [true, false] {
-    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)
-    e?.flags = flags; e?.post(tap: .cghidEventTap); pause(0.05)
+  func send(_ key: Int, _ down: Bool) {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: down)
+    e?.flags = flags; e?.post(tap: .cghidEventTap); pause(0.04)
   }
+  for (_, key, flag) in held { flags.insert(flag); send(key, true) }
+  send(Int(n(2)), true); send(Int(n(2)), false)
+  for (_, key, flag) in held.reversed() { flags.remove(flag); send(key, false) }
 case "field":
   // field PID: o que está escrito no campo com o teclado, no app.
   if let f = read(AXUIElementCreateApplication(pid_t(n(2))), "AXFocusedUIElement") { print(read(f as! AXUIElement, "AXValue") as? String ?? "") }

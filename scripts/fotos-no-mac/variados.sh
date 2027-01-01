@@ -28,7 +28,7 @@ aviso() {
 }
 # no APP TEXTO SEGUNDOS: espera o texto aparecer em outro app
 no() { for _ in $(seq 1 $(($3 * 3))); do mao texts "$(pgrep -x "$1" | head -1)" | grep -qF -- "$2" && return 0; sleep 0.33; done; return 1; }
-barra() { read -r X Y _ <<< "$(mao texts "$PID" | grep -F "Pergunte ou peça" | head -1)"; X=$((${X:-0} + 30)); Y=$((${Y:-0} + 11)); }
+barra() { read -r X Y _ <<< "$(mao texts "$PID" | grep -E "Pergunte ou peça| AXTextArea " | head -1)"; X=$((${X:-0} + 30)); Y=$((${Y:-0} + 11)); }
 escreve() { mao type "$1"; sleep 0.3; mao key 36; }
 # pede TEXTO: abre a barra e manda
 pede() {
@@ -77,7 +77,7 @@ pede "me responda uma coisa"
 espera "Pronto." 12 && certo "responde sem nenhuma janela aberta" || errado "recusou sem nenhuma janela aberta"
 open "$HOME/Documents"; sleep 2
 pede "Abra os Ajustes do Sistema e entre em Geral, depois em Sobre"
-espera "Abri as informações" 30 && certo "disse que abriu" || errado "não terminou"
+espera "Abri as informações" 30 && certo "disse que abriu" || { errado "não terminou"; echo "  o que a IA recebeu:"; grep -v '^$' "$OUT/ia.log" | tail -45 | cut -c1-110 | sed 's/^/    /'; }
 no "System Settings" "macOS" 5 && mao texts "$(pgrep -x "System Settings")" | grep -qE "AXStaticText (Name|Chip|Memory|Serial number)" && certo "os Ajustes estão em Sobre" || { errado "os Ajustes não estão em Sobre"; mao texts "$(pgrep -x "System Settings")" | cut -d' ' -f5- | tail -25 | cut -c1-70 | paste -sd'|' -; }
 foto "2-sobre"
 pede "No Finder, passa por Aplicativos, Documentos e Transferências"
@@ -101,7 +101,7 @@ espera "Escrevi o bilhete para Maria" 30 && certo "terminou com a correção" ||
 T="$(editor)"; echo "  documento: $T"
 case "$T" in *João*) errado "o plano antigo foi escrito";; *Maria*) certo "só o texto corrigido foi escrito";; *) errado "nada foi escrito";; esac
 foto "6-corrigido"
-pede "Feche sem salvar"; espera "Agora não" 12 && certo "pediu autorização" || errado "não pediu autorização"
+pede "Feche o documento do Editor de Texto sem salvar"; espera "Agora não" 12 && certo "pediu autorização" || errado "não pediu autorização"
 foto "7-cartao"; corrige "não, deixa aberto"
 espera "deixei o documento aberto" 15 && certo "entendeu a correção no cartão" || errado "não respondeu à correção no cartão"
 [ -z "$(todos "Agora não")" ] && certo "o cartão saiu da tela" || errado "o cartão continua na tela"
@@ -111,9 +111,10 @@ foto "7-depois"
 echo "== parar com outro app na frente"
 pede "faça uma tarefa demorada"; espera "Parar" 5; sleep 1; open -a Safari; sleep 2
 [ -n "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "estava trabalhando" || errado "a tarefa não estava em andamento"
-antes=$(date +%s); mao combo 53 command shift
+agora() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+antes=$(agora); mao combo 53 command shift; t=$(agora); mao texts "$PID" >/dev/null; echo "  ler a barra leva $(($(agora) - t)) ms"
 for _ in $(seq 1 15); do [ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && break; sleep 0.2; done
-[ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "parou em até $(($(date +%s) - antes + 1)) s" || errado "não parou"
+[ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "parou em até $(($(agora) - antes)) ms" || errado "não parou"
 echo "  teclas que ficaram apertadas: $(mao held)"
 foto "8-parou"
 
@@ -137,7 +138,7 @@ if [ "$(mao screens | wc -l)" -ge 2 ]; then
   read -r wx wy _ <<< "$(mao texts "$(pgrep -x TextEdit)" | grep AXWindow | head -1)"; open -a TextEdit; sleep 1
   mao drag $((wx + 200)) $((wy + 12)) $((SX + 400)) $((SY + 500)); sleep 1.5; echo "  Editor de Texto em $(mao texts "$(pgrep -x TextEdit)" | grep AXWindow | head -1)"
   screencapture -x "$OUT/variados-10-tela1.png" "$OUT/variados-10-tela2.png"
-  pede "Feche sem salvar"; espera "Agora não" 12 && certo "pediu autorização na segunda tela" || errado "não pediu autorização"
+  pede "Feche o documento do Editor de Texto sem salvar"; espera "Agora não" 12 && certo "pediu autorização na segunda tela" || errado "não pediu autorização"
   aperta "Clicar"; espera "Fechei" 8 && certo "fechou na segunda tela" || errado "não fechou"
   [ -z "$(editor)" ] && certo "o documento fechou de verdade" || errado "o documento continua aberto"
   kill "$TELA"; TELA=""; sleep 6; barra; echo "  telas: $(mao screens | paste -sd';' -), barra em $X $Y"
