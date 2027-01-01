@@ -1,0 +1,16 @@
+name: Experimento (temporário)
+on:
+  push:
+    branches: [claude/segundo-plano]
+permissions:
+  contents: read
+concurrency:
+  group: experimento
+  cancel-in-progress: true
+jobs:
+  atras:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: ./scripts/experimento/rodar.sh 2>&1
