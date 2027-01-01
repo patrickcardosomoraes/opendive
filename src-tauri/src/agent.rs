@@ -594,11 +594,27 @@ impl AgentRuntime {
             Some(discard) => {
                 *step += 1;
                 match self.run_action(config, provider, &say, &discard, *step, &panel, timing(&panel), history, failures, emit).await {
-                    Step::Next => {}
+                    // Pressed with their yes, whether or not the screen showed it.
+                    Step::Next | Step::Unseen => {}
                     other => return other,
                 }
-                if self.wait_until(config, |now| discard_button(now).is_none()).await.is_none() {
-                    return Step::Unseen;
+                // The panel can be gone for a moment with the document still there.
+                let closed = |now: &ScreenContext| {
+                    discard_button(now).is_none() && !(is_app(now, "textedit") && object_on_screen(now).as_ref() == Some(&document))
+                };
+                if self.wait_until(config, closed).await.is_none() {
+                    // macOS can lose the press. Their yes was for this button and this document: if both are
+                    // still there, it is pressed once more, and only once.
+                    let Ok(Look::Seen(now)) = self.look(config, false).await else { return Step::Unseen };
+                    let same = is_app(&now.context, "textedit") && object_on_screen(&now.context).as_ref() == Some(&document);
+                    let Some(again) = discard_button(&now.context).filter(|_| same) else { return Step::Unseen };
+                    if self.kill_switch.is_tripped() || self.steering.is_waiting() || self.platform.execute_action(&again).await.is_err() {
+                        return Step::Unseen;
+                    }
+                    self.audit.record(provider, config.mode, &now.context.active_app, &describe_action(&again), "executed", None, None);
+                    if self.wait_until(config, closed).await.is_none() {
+                        return Step::Unseen;
+                    }
                 }
                 format!("Fechei “{document}” sem salvar.")
             }
@@ -2290,6 +2306,21 @@ mod tests {
         assert_eq!((asked[0].app.as_str(), asked[0].object.as_deref()), ("TextEdit", Some("Sem Título")));
         assert_eq!(asked[0].asked_on_screen.as_deref(), Some("Deseja manter o novo documento “Sem Título”?"));
         assert!(asked[0].irreversible);
+    }
+
+    /// Seen on a GitHub Mac, Jan 1: the press was accepted, and the panel stayed.
+    #[tokio::test]
+    async fn a_press_that_macos_loses_is_repeated_once_under_the_same_yes() {
+        let give_up = ModelPlan { say: "Não consegui fechar.".into(), done: true, unsure: true, ..Default::default() };
+        for (lost, says) in [(1, "Fechei “Sem Título” sem salvar."), (5, "Não consegui fechar.")] {
+            let sim = Arc::new(SimulatedMacController::new());
+            run_plans(sim.clone(), "Abra o Editor de Texto e escreva: Oi mundo", vec![]).await.0.unwrap();
+            sim.loses_presses.store(lost, Ordering::SeqCst);
+            let (end, _, events) = run_plans(sim.clone(), "Feche o documento do Editor de Texto sem salvar", vec![give_up.clone(), give_up.clone()]).await;
+            assert_eq!(end.unwrap(), says);
+            assert_eq!(events.iter().filter(|e| matches!(e, SessionEvent::ApprovalNeeded { .. })).count(), 1);
+            assert_eq!(sim.executed_actions().iter().filter(|a| a.contains("Apagar")).count(), 2);
+        }
     }
 
     #[tokio::test]
