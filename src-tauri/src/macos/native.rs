@@ -363,7 +363,7 @@ impl PlatformController for MacOsController {
     }
 }
 
-pub use super::ax::keyboard_is_ours;
+pub use super::ax::{keyboard_is_ours, wake_front_window};
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {

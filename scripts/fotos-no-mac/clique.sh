@@ -25,10 +25,9 @@ tenta() {
   for c in 1 2 3; do mao click $((x + w / 2)) $((y + h / 2)); abriu $c && break; done
   [ "$2" = com ] && { kill "$PID"; wait "$PID" 2>/dev/null; }; sleep 1
 }
-tenta "sem o OpenDive" sem
-tenta "com o OpenDive, barra no lugar inicial" com
+nova() { pkill -x Safari; sleep 2; tenta "$@"; }
+open -a Safari "http://127.0.0.1:8765/lista.html"; sleep 12
+for v in 1 2 3 4; do nova "Safari recém-aberto, com o OpenDive ($v)" com; done
+nova "Safari recém-aberto, sem o OpenDive" sem
 tenta "com o OpenDive, barra no alto e no meio" com alto
-defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 3; defaults write com.apple.WindowManager GloballyEnabled -bool false; sleep 3
-tenta "depois do Organizador Visual, sem o OpenDive" sem
-tenta "depois do Organizador Visual, com o OpenDive" com
 exit 0

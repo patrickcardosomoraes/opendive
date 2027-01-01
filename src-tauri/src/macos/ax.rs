@@ -444,6 +444,35 @@ pub async fn bring_forward(x: f64, y: f64) {
     }
 }
 
+/// Wakes the window in front, so that the next click of the person already acts on what is in it.
+/// After the bar gives the keyboard back, no window has it until macOS is asked.
+pub async fn wake_front_window() {
+    let own_pid = std::process::id() as i32;
+    let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|app| app.processIdentifier());
+    let Some(pid) = front().filter(|pid| *pid != own_pid).or_else(|| windows_on_screen().first().map(|w| w.pid)) else { return };
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
+    let has_keyboard = || {
+        let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
+        unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.3) };
+        if app.attribute("AXFocusedWindow").is_some() {
+            return true;
+        }
+        if let Some(window) = app.attribute("AXMainWindow").and_then(|w| Element::from_type(&w)) {
+            let raise = CFString::new("AXRaise");
+            unsafe { AXUIElementPerformAction(window.0.as_CFTypeRef(), raise.as_concrete_TypeRef()) };
+        }
+        false
+    };
+    for _ in 0..10 {
+        if front() == Some(pid) && has_keyboard() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Typing goes to whoever has the focus. When that is the bar, hands the focus to the app behind it.
 pub async fn hand_over_focus() -> Result<(), String> {
     let own_pid = std::process::id() as i32;
