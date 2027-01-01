@@ -34,6 +34,7 @@ escreve() { mao type "$1"; sleep 0.3; mao key 36; }
 pede() {
   aviso; barra; mao click "$X" "$Y"; sleep 0.8; mao type "$1"; sleep 0.3; echo "  pedido: $1"
   # O pedido tem de estar no campo da barra antes do Enter: senão o teste provaria outra coisa.
+  for _ in 1 2 3 4 5 6; do [ "$(mao field "$PID")" = "$1" ] && break; sleep 0.3; done
   if [ "$(mao field "$PID")" != "$1" ]; then errado "o pedido não chegou ao campo (barra em $X $Y, campo: \"$(mao field "$PID")\")"; mao who "$X" "$Y"; fi
   mao key 36
 }
@@ -75,7 +76,8 @@ killall "System Settings" TextEdit Calculator Safari "Google Chrome" 2>/dev/null
 echo "  janelas abertas: $(mao windows)"
 pede "me responda uma coisa"
 espera "Pronto" 12 && certo "responde sem nenhuma janela aberta" || errado "recusou sem nenhuma janela aberta"
-open "$HOME/Documents"; sleep 2
+# As pastas do pedido estão na barra lateral do Finder, que pode vir escondida.
+defaults write com.apple.finder ShowSidebar -bool true; killall Finder; sleep 3; open "$HOME/Documents"; sleep 2
 pede "Abra os Ajustes do Sistema e entre em Geral, depois em Sobre"
 espera "Abri as informações" 30 && certo "disse que abriu" || { errado "não terminou"; recebeu; }
 no "System Settings" "macOS" 5 && mao texts "$(pgrep -x "System Settings")" | grep -qE "AXStaticText (Name|Chip|Memory|Serial number)" && certo "os Ajustes estão em Sobre" || { errado "os Ajustes não estão em Sobre"; mao texts "$(pgrep -x "System Settings")" | cut -d' ' -f5- | tail -25 | cut -c1-70 | paste -sd'|' -; }
