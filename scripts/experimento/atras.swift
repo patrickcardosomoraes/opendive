@@ -2,6 +2,12 @@
 import AppKit
 import ApplicationServices
 let pid = pid_t(CommandLine.arguments[1])!, tag = CommandLine.arguments[2], logFile = CommandLine.arguments[3]
+if CommandLine.arguments[1] == "capa" {
+  let a = AXUIElementCreateApplication(NSWorkspace.shared.runningApplications.first { $0.localizedName == "TextEdit" }!.processIdentifier); var v: CFTypeRef?
+  AXUIElementCopyAttributeValue(a, "AXWindows" as CFString, &v)
+  for w in v as? [AXUIElement] ?? [] { var p = CGPoint(x: 0, y: 30), z = CGSize(width: 1900, height: 1000)
+    AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!); AXUIElementSetAttributeValue(w, "AXSize" as CFString, AXValueCreate(.cgSize, &z)!) }
+  exit(0) }
 func nap(_ s: Double) { RunLoop.current.run(until: Date(timeIntervalSinceNow: s)) }
 func get(_ e: AXUIElement, _ n: String) -> CFTypeRef? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, n as CFString, &v) == .success ? v : nil }
 func str(_ e: AXUIElement, _ n: String) -> String { get(e, n) as? String ?? "" }
