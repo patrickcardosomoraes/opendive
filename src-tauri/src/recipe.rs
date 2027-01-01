@@ -303,7 +303,9 @@ pub fn draft(moments: &[Moment], end: &ScreenContext) -> Result<Recipe, String> 
                 let names = |s: &ScreenContext| s.elements.iter().map(|e| e.title.clone()).collect::<Vec<_>>();
                 let moved = after.window_title != screen.window_title || after.page != screen.page;
                 // A press on a text is usually the start of a selection, not a step.
-                let selects = role == "AXStaticText" && !moved && names(after) == names(screen);
+                // A page that was still loading changes by itself, so what was copied next has the last word.
+                let copies_it = matches!(moments.get(i + 1).map(|m| &m.act), Some(Act::Copied { text }) if text.contains(title.trim()) || title.contains(text.trim()));
+                let selects = role == "AXStaticText" && (copies_it || !moved && names(after) == names(screen));
                 // Pressed again because the first time did nothing: it is one step.
                 let again = !moved && moments.get(i + 1).is_some_and(|m| m.act == *act);
                 if title.trim().is_empty() || selects || again {
@@ -651,6 +653,11 @@ mod tests {
             moments.insert(1, Moment { act: Act::Click { role: "AXStaticText".into(), title: text.into() }, screen: end.clone() });
         }
         moments.insert(0, moments[0].clone());
+        assert_eq!(draft(&moments, &end).unwrap().steps.len(), 6);
+        // Real case, Jan 1: the page was still loading, so it changed by itself between the press and the copy.
+        let (mut moments, end) = shown();
+        let half = screen("Safari", "Nota fiscal 1042", "Nota fiscal 1042\nFornecedor: Tecidos Aurora", &[]);
+        moments.insert(1, Moment { act: Act::Click { role: "AXStaticText".into(), title: "Tecidos Aurora".into() }, screen: half });
         assert_eq!(draft(&moments, &end).unwrap().steps.len(), 6);
         for copied in ["Fornecedor: Tecidos Aurora", "Aurora", "Tecidos Aurora"] {
             assert_eq!(label_of(NOTE, copied), Some(("Fornecedor".into(), false)), "{copied}");
