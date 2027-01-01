@@ -108,6 +108,19 @@ case "key":
   for down in [true, false] {
     CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)?.post(tap: .cghidEventTap); pause(0.03)
   }
+case "combo":
+  // combo TECLA command shift ...
+  var flags: CGEventFlags = []
+  if a.contains("command") { flags.insert(.maskCommand) }
+  if a.contains("shift") { flags.insert(.maskShift) }
+  for down in [true, false] {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)
+    e?.flags = flags; e?.post(tap: .cghidEventTap); pause(0.05)
+  }
+case "screens":
+  var ids = [CGDirectDisplayID](repeating: 0, count: 8), count: UInt32 = 0
+  CGGetActiveDisplayList(8, &ids, &count)
+  for id in ids.prefix(Int(count)) { let b = CGDisplayBounds(id); print(Int(b.minX), Int(b.minY), Int(b.width), Int(b.height)) }
 case "held":
   // Command, shift, option e control que o Mac acredita estarem apertados.
   let f = CGEventSource.flagsState(.combinedSessionState)
