@@ -447,7 +447,10 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
         .filter(|_| max_elements > 0)
         .and_then(|w| frame(w.attribute("AXPosition").as_ref(), w.attribute("AXSize").as_ref()));
     let (elements, page, sheet) =
-        window.filter(|_| max_elements > 0).map(|w| read_window(w, max_elements)).unwrap_or_default();
+        window
+            .filter(|_| max_elements > 0)
+            .map(|w| read_window(w, max_elements, bundle_id == SYSTEM_SETTINGS))
+            .unwrap_or_default();
     if max_elements > 0 && page.is_none() && is_chromium(&bundle_id) {
         ask_for_pages(pid, true);
     }
@@ -515,15 +518,19 @@ impl Node {
     }
 }
 
-fn read_window(window: Element, max_elements: usize) -> (Vec<UiElement>, Option<WebPage>, Option<Rect>) {
+/// The names of the sections are plain text inside the rows of a list. Called rows, they can be told
+/// from the text of the window.
+const SYSTEM_SETTINGS: &str = "com.apple.systempreferences";
+
+fn read_window(window: Element, max_elements: usize, has_sections: bool) -> (Vec<UiElement>, Option<WebPage>, Option<Rect>) {
     let reader = Reader::new();
     let deadline = Instant::now() + TIME_LIMIT;
     let mut found = Vec::new();
     let mut page = None;
     let mut sheet = None;
-    let mut queue = VecDeque::from([window]);
+    let mut queue = VecDeque::from([(window, false)]);
     let mut seen = 0;
-    while let Some(element) = queue.pop_front() {
+    while let Some((element, in_list)) = queue.pop_front() {
         seen += 1;
         if found.len() >= max_elements || seen > MAX_NODES || Instant::now() > deadline {
             break;
@@ -538,11 +545,16 @@ fn read_window(window: Element, max_elements: usize) -> (Vec<UiElement>, Option<
             // Nothing else in the window answers while it is open, so its buttons come first.
             sheet = node.bounds.clone();
             found.clear();
-            queue = node.children.into_iter().collect();
+            queue = node.children.into_iter().map(|c| (c, false)).collect();
             continue;
         }
-        found.extend(node.control(found.len() + 1));
-        queue.extend(node.children.into_iter().take(60));
+        let mut control = node.control(found.len() + 1);
+        if let Some(section) = control.as_mut().filter(|c| in_list && c.role == "AXStaticText") {
+            section.role = "AXRow".to_string();
+        }
+        found.extend(control);
+        let in_list = in_list || has_sections && node.role == "AXOutline";
+        queue.extend(node.children.into_iter().take(60).map(|c| (c, in_list)));
     }
     let Some((element, node)) = page.filter(|_| sheet.is_none()) else { return (found, None, sheet) };
     found.truncate(BROWSER_CONTROLS.min(max_elements));
@@ -576,9 +588,11 @@ fn read_page(
     let mut lines = PageLines::default();
     let mut stack: Vec<Element> = root.children.into_iter().rev().collect();
     let mut seen = 0;
+    let mut cut = false;
     while let Some(element) = stack.pop() {
         seen += 1;
-        if lines.is_full() || seen > PAGE_MAX_NODES || Instant::now() > deadline {
+        cut = Instant::now() > deadline;
+        if cut || lines.is_full() || seen > PAGE_MAX_NODES {
             break;
         }
         let Some(node) = reader.read(&element) else { continue };
@@ -598,7 +612,7 @@ fn read_page(
         }
         stack.extend(node.children.into_iter().take(400).rev());
     }
-    WebPage { text: lines.text, loading: loaded == Some(false) }
+    WebPage { text: lines.text, loading: loaded == Some(false), cut }
 }
 
 /// Pieces at the same height stay on one line, so "seg." stays beside its temperature.

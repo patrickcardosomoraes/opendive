@@ -21,7 +21,7 @@ pub const NAME: &str = "Jev";
 const SERVICE: &str = "https://api.typesafe.ai";
 const MODEL: &str = "jev-latest";
 /// It is only worth asking while it is much faster than the main AI.
-const PATIENCE: Duration = Duration::from_millis(1500);
+const PATIENCE: Duration = Duration::from_millis(2500);
 /// After a refusal (key, credit, limit) nothing is sent for a while.
 const REST: Duration = Duration::from_secs(300);
 
@@ -36,7 +36,7 @@ const LONGEST_NAME: usize = 60;
 const LONGEST_REQUEST: usize = 600;
 
 /// Links stay out: their names are often the content of the page, like the subject of an e-mail.
-const BUTTONS: [(&str, &str); 7] = [
+const BUTTONS: [(&str, &str); 8] = [
     ("AXButton", "button"),
     ("AXMenuItem", "menu item"),
     ("AXTabButton", "tab"),
@@ -44,6 +44,8 @@ const BUTTONS: [(&str, &str); 7] = [
     ("AXPopUpButton", "menu"),
     ("AXCheckBox", "checkbox"),
     ("AXRadioButton", "option"),
+    // The sidebar of System Settings, the only list whose rows are read with this role.
+    ("AXRow", "section"),
 ];
 
 pub struct Jev {
@@ -57,13 +59,18 @@ impl Jev {
         Self { client, service: SERVICE.into(), resting: Mutex::new(None) }
     }
 
-    /// The next click, or nothing when the main AI has to decide.
-    pub async fn choose(&self, key: &str, request: &str, done: &[String], screen: &ScreenContext) -> Option<ModelPlan> {
+    /// The next click, or why the main AI has to decide. The reason goes to the history of this Mac,
+    /// so it never says what was on screen.
+    pub async fn choose(&self, key: &str, request: &str, done: &[String], screen: &ScreenContext) -> Result<ModelPlan, String> {
         if self.resting.lock().unwrap().is_some_and(|since| since.elapsed() < REST) {
-            return None;
+            return Err("descansando depois de uma recusa da TypeSafe".into());
         }
         let buttons = buttons_of(screen);
-        let body = question(request, done, &screen.active_app, &buttons)?;
+        if buttons.is_empty() {
+            return Err("nenhum botão com nome próprio na tela".into());
+        }
+        let body = question(request, done, &screen.active_app, &buttons)
+            .ok_or("o pedido é longo demais, tem dado pessoal, ou há botões demais na tela")?;
         let sent = self
             .client
             .post(format!("{}/v1/systemone", self.service))
@@ -75,18 +82,21 @@ impl Jev {
         let answer = match sent {
             Ok(answer) => answer,
             Err(err) => {
-                eprintln!("[opendive] Jev: {}", err.without_url());
-                return None;
+                return Err(if err.is_timeout() {
+                    format!("demorou mais de {} s", PATIENCE.as_secs_f32()).replace('.', ",")
+                } else {
+                    "sem conexão com a TypeSafe".into()
+                });
             }
         };
         if !answer.status().is_success() {
-            eprintln!("[opendive] Jev: {}", answer.status());
             *self.resting.lock().unwrap() = Some(Instant::now());
-            return None;
+            return Err(format!("a TypeSafe recusou, com o código {}", answer.status().as_u16()));
         }
-        let picked = picked(&answer.json().await.ok()?, buttons.len())?;
+        let answer = answer.json().await.map_err(|_| "a resposta veio em outro formato")?;
+        let picked = picked(&answer, buttons.len()).ok_or_else(|| doubt(&answer, buttons.len()))?;
         let button = buttons[picked];
-        Some(ModelPlan {
+        Ok(ModelPlan {
             actions: vec![AgentAction::Click {
                 x: button.bounds.x + button.bounds.width / 2.0,
                 y: button.bounds.y + button.bounds.height / 2.0,
@@ -144,10 +154,13 @@ fn can_leave(text: &str) -> bool {
 }
 
 /// Only buttons with a name of their own: between two equal ones, the picture decides.
-fn buttons_of(screen: &ScreenContext) -> Vec<&UiElement> {
+pub(crate) fn buttons_of(screen: &ScreenContext) -> Vec<&UiElement> {
     let named = |e: &&UiElement| {
         let name = e.title.trim();
-        !name.is_empty() && name.chars().count() <= LONGEST_NAME && can_leave(name) && BUTTONS.iter().any(|(role, _)| *role == e.role)
+        !name.is_empty() && name.chars().count() <= LONGEST_NAME && can_leave(name)
+            // "Maria Silva, Conta Apple": the first row is the name of the person.
+            && !(e.role == "AXRow" && name.contains(','))
+            && BUTTONS.iter().any(|(role, _)| *role == e.role)
     };
     let all: Vec<&UiElement> = screen.elements.iter().filter(named).collect();
     let is_unique = |e: &&UiElement| all.iter().filter(|o| short(&o.title).eq_ignore_ascii_case(&short(&e.title))).count() == 1;
@@ -189,6 +202,17 @@ fn question(request: &str, done: &[String], app: &str, buttons: &[&UiElement]) -
     }))
 }
 
+/// How sure it was of each thing, in numbers only.
+fn doubt(answer: &Value, buttons: usize) -> String {
+    let answers = &answer["answers"];
+    let percent = |v: &Value| v.as_f64().map_or("?".to_string(), |v| format!("{:.0}%", v * 100.0));
+    let best = answers["next"]["choice"].as_str().map_or(Value::Null, |c| answers["next"]["probabilities"][c].clone());
+    format!(
+        "sem certeza entre {buttons} botões: {} de que um deles serve, {} no melhor, {} de que já acabou",
+        percent(&answers["fits"]["noul"]), percent(&best), percent(&answers["over"]["noul"]),
+    )
+}
+
 /// The place of the button in the list, only when every answer agrees that it is the next step.
 fn picked(answer: &Value, buttons: usize) -> Option<usize> {
     let answers = &answer["answers"];
@@ -211,7 +235,7 @@ mod tests {
         ScreenContext {
             active_app: "Notas".into(),
             window_title: "Extrato de dezembro".into(),
-            page: Some(WebPage { text: "Saldo R$ 12.345,00".into(), loading: false }),
+            page: Some(WebPage { text: "Saldo R$ 12.345,00".into(), loading: false, cut: false }),
             screenshot_base64: Some("FOTO".into()),
             elements: named
                 .iter()
@@ -274,13 +298,15 @@ mod tests {
             ("AXStaticText", "Texto da nota"),
             ("AXTextField", "Senha"),
             ("AXCheckBox", "Mostrar arquivadas"),
+            ("AXRow", "Maria Silva, Conta Apple"),
+            ("AXRow", "Geral"),
         ]);
         let buttons = buttons_of(&screen);
         let done = [AgentAction::TypeText { text: "segredo".into(), press_enter: true }, AgentAction::OpenUrl { url: "https://banco.exemplo/abc".into(), app_name: None }];
         let done: Vec<String> = done.iter().map(told).collect();
         let sent = question("compartilhe esta nota", &done, &screen.active_app, &buttons).unwrap().to_string();
-        assert_eq!(buttons.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["Compartilhar", "Mostrar arquivadas"]);
-        for private in ["FOTO", "Saldo", "Extrato", "valor digitado", "ana@", "1234567", "exame", "Texto da nota", "Senha", "segredo", "banco"] {
+        assert_eq!(buttons.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["Compartilhar", "Mostrar arquivadas", "Geral"]);
+        for private in ["FOTO", "Saldo", "Extrato", "valor digitado", "ana@", "1234567", "exame", "Texto da nota", "Senha", "segredo", "banco", "Maria"] {
             assert!(!sent.contains(private), "{private} went out: {sent}");
         }
         assert!(question("mande para ana@exemplo.com", &[], "Mail", &buttons).is_none());
@@ -312,11 +338,15 @@ mod tests {
     async fn after_a_refusal_it_rests_and_the_key_check_says_why() {
         let (jev, got) = service(401, json!({})).await;
         let screen = screen(&[("AXButton", "Abrir")]);
-        assert!(jev.choose("errada", "abra", &[], &screen).await.is_none());
+        assert!(jev.choose("errada", "abra", &[], &screen).await.unwrap_err().contains("401"));
         got.await.unwrap();
         assert!(jev.resting.lock().unwrap().is_some());
         // Nothing is listening any more: this only passes because nothing is sent.
-        assert!(jev.choose("errada", "abra", &[], &screen).await.is_none());
+        assert!(jev.choose("errada", "abra", &[], &screen).await.unwrap_err().contains("descansando"));
+        // A doubt is told in numbers, without the names of the buttons.
+        let (unsure, _) = service(200, answer(0.6, 0.05, "b0", 0.7)).await;
+        let why = unsure.choose("certa", "abra", &[], &screen).await.unwrap_err();
+        assert_eq!(why, "sem certeza entre 1 botões: 60% de que um deles serve, 70% no melhor, 5% de que já acabou");
         let (jev, _) = service(401, json!({})).await;
         assert!(jev.check_key("errada").await.unwrap_err().contains("não aceitou esta chave"));
         let (jev, _) = service(200, json!({ "data": [] })).await;

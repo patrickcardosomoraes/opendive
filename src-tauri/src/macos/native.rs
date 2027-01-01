@@ -624,6 +624,17 @@ mod tests {
         }
     }
 
+    /// What Jev would receive from System Settings, which has no buttons in its sidebar.
+    #[tokio::test]
+    #[ignore]
+    async fn sees_the_sections_of_system_settings() {
+        let seen = MacOsController::new().capture_context(false, 60).await.unwrap();
+        let sections: Vec<&str> = seen.elements.iter().filter(|e| e.role == "AXRow").map(|e| e.title.as_str()).collect();
+        println!("== Ajustes: app={}, lista={sections:?}", seen.active_app);
+        println!("== Jev receberia: {:?}", crate::providers::jev::buttons_of(&seen).iter().map(|b| b.title.as_str()).collect::<Vec<_>>());
+        assert!(sections.contains(&"General"), "the sidebar was not read");
+    }
+
     /// The whole path of a plain request on a real Mac, from the message to the page on screen.
     #[tokio::test]
     #[ignore]
@@ -675,7 +686,7 @@ mod tests {
                 request: PlanRequest<'_>,
                 _on_say: tokio::sync::mpsc::UnboundedSender<String>,
             ) -> Result<(ModelPlan, String), String> {
-                let places = ["Guarulhos", "Curitiba"];
+                let places = ["Guarulhos", "Curitiba", "Campinas"];
                 let turn = request.step as usize - 1;
                 if turn > 0 {
                     let text = request.context.page.as_ref().map(|p| p.text.as_str()).unwrap_or_default();
@@ -690,7 +701,12 @@ mod tests {
                 *self.1.lock().unwrap() = Some(Instant::now());
                 println!("{}: rodada {}", self.0, turn + 1);
                 let actions = places.get(turn).map(|place| AgentAction::OpenUrl {
-                    url: format!("https://pt.wikipedia.org/wiki/{place}"),
+                    // The last one is the kind of page that took 8 to 13 s on a real Mac.
+                    url: if *place == "Campinas" {
+                        "https://www.google.com/search?q=previsão+do+tempo+Campinas+sábado+2+janeiro".into()
+                    } else {
+                        format!("https://pt.wikipedia.org/wiki/{place}")
+                    },
                     app_name: Some(self.0.into()),
                 });
                 Ok((ModelPlan { done: actions.is_none(), actions: actions.into_iter().collect(), ..Default::default() }, "Roteiro".into()))
@@ -709,6 +725,12 @@ mod tests {
                 Default::default(),
             );
             println!("{browser}: {:?}", runtime.run_goal(AppConfig::default(), "Leia as páginas".into(), |_| {}).await);
+            for line in std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap_or_default().lines() {
+                let entry: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+                if entry["outcome"] == "page_read" {
+                    println!("{browser}: {} em {} ms", entry["summary"], entry["timing"]["lookMs"]);
+                }
+            }
         }
     }
 

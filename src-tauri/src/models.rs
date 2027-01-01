@@ -403,6 +403,9 @@ pub struct WebPage {
     /// What can be read, from the part on screen down.
     pub text: String,
     pub loading: bool,
+    /// The reading stopped for lack of time, and the page has more than this.
+    #[serde(default)]
+    pub cut: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -643,6 +646,9 @@ pub enum SessionEvent {
         thought: String,
         action_summary: String,
         action: AgentAction,
+        /// Jev picked this button, and not the main AI.
+        #[serde(default)]
+        by_jev: bool,
     },
     ApprovalNeeded {
         request: ApprovalRequest,

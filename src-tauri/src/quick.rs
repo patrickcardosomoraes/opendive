@@ -224,7 +224,7 @@ pub fn quick_plan(goal: &str) -> Option<ModelPlan> {
     static OPEN: OnceLock<Regex> = OnceLock::new();
     static SEARCH: OnceLock<Regex> = OnceLock::new();
     let open = OPEN.get_or_init(|| {
-        Regex::new(r"(?i)^(?:abra|abre|abrir)\s+(?:o\s+|a\s+)?(?:app\s+)?([\p{L}\s]+?)[.!]?$").unwrap()
+        Regex::new(r"(?i)^(?:abra|abre|abrir)\s+(?:[oa]s?\s+)?(?:app\s+)?([\p{L}\s]+?)[.!]?$").unwrap()
     });
     let search = SEARCH.get_or_init(|| {
         Regex::new(concat!(
@@ -239,7 +239,9 @@ pub fn quick_plan(goal: &str) -> Option<ModelPlan> {
         return Some(plan);
     }
 
-    if let Some(found) = search.captures(&goal) {
+    // "Abra o Notas e pesquise reunião" is a search inside that app, not on the web.
+    let on_the_web = |found: &regex::Captures| found.get(1).is_none_or(|name| known(&BROWSERS, &name.as_str().to_lowercase()).is_some());
+    if let Some(found) = search.captures(&goal).filter(on_the_web) {
         let browser = match found.get(1) {
             Some(name) => Some(known(&BROWSERS, &name.as_str().to_lowercase())?),
             None => None,
@@ -266,6 +268,24 @@ pub fn quick_plan(goal: &str) -> Option<ModelPlan> {
             });
         }
         return None;
+    }
+
+    // "Abra os Ajustes do Sistema e entre em Geral": the app opens at once, and the rest is decided
+    // with it on screen. Real case, Dec 31: 7 to 9 s went only into deciding to open it.
+    static OPEN_AND: OnceLock<Regex> = OnceLock::new();
+    let open_and = OPEN_AND.get_or_init(|| {
+        Regex::new(r"(?i)^(?:abra|abre|abrir)\s+(?:[oa]s?\s+)?(?:app\s+)?([\p{L}\s-]+?)(?:\s+e\s+|,\s*)(\p{L}.*)$").unwrap()
+    });
+    if let Some(found) = open_and.captures(&goal) {
+        let name = found[1].to_lowercase();
+        // A browser opens together with its page, in one step.
+        let app = known(&APPS, &name)?;
+        return Some(ModelPlan {
+            say: "Vou abrir o app primeiro.".to_string(),
+            actions: vec![AgentAction::OpenApp { app_name: app.to_string() }],
+            done: false,
+            ..Default::default()
+        });
     }
 
     let name = open.captures(&goal)?.get(1)?.as_str().to_lowercase();
@@ -357,11 +377,26 @@ mod tests {
         for goal in [
             "Abra o Safari e pesquise passagens e compre a mais barata",
             "pesquise a nota fiscal da Renner",
-            "Abra o Notas e pesquise reunião",
             "Abra o arquivo de vendas",
             "Abra o Safari e pesquise meu e-mail",
             "abra",
         ] {
+            assert!(quick_plan(goal).is_none(), "{goal}");
+        }
+    }
+
+    /// Real case, Dec 31: 7 to 9 s went into deciding to open the app that the request names.
+    #[test]
+    fn the_app_named_first_opens_at_once_and_the_rest_waits_for_the_screen() {
+        for (goal, app) in [
+            ("Abra os Ajustes do Sistema e entre em Geral, depois em Sobre", "System Settings"),
+            ("abra o Notas e pesquise reunião", "Notes"),
+        ] {
+            let plan = quick_plan(goal).unwrap_or_else(|| panic!("{goal}"));
+            assert!(matches!(&plan.actions[..], [AgentAction::OpenApp { app_name }] if app_name == app), "{goal}: {:?}", plan.actions);
+            assert!(!plan.done, "the task is not over: {goal}");
+        }
+        for goal in ["Abra o relatório e mande para a Ana", "Abra a porta e entre"] {
             assert!(quick_plan(goal).is_none(), "{goal}");
         }
     }

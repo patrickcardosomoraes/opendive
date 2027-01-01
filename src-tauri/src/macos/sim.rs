@@ -46,7 +46,7 @@ impl SimulatedMacController {
             panel: Default::default(),
             // A page to read, to see the screens of an answer without a Mac.
             pages: Mutex::new(
-                std::env::var("OPENDIVE_SIM_PAGE").map(|text| WebPage { text, loading: false }).into_iter().collect(),
+                std::env::var("OPENDIVE_SIM_PAGE").map(|text| WebPage { text, loading: false, cut: false }).into_iter().collect(),
             ),
         }
     }

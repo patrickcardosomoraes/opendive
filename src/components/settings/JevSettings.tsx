@@ -45,7 +45,8 @@ export function JevSettings({ config, onSave, onSaveKey }: JevSettingsProps) {
         </p>
       )}
       <p className="models-note">
-        Com o Jev ligado, vão para a TypeSafe, que faz o Jev: o seu pedido, os passos já feitos e os nomes dos botões da tela. Não vão a imagem da
+        Com o Jev ligado, vão para a TypeSafe, que faz o Jev: o seu pedido, os passos já feitos, o nome do app e os nomes dos botões e das
+        seções dos Ajustes do Sistema que estão na tela. Não vão a imagem da
         tela, o texto das páginas nem o que você digita nos apps. A cobrança é por uso, na sua conta de lá.
       </p>
     </fieldset>

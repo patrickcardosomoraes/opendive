@@ -2,6 +2,16 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.6.3
+
+Veio do teste da 1.6.2 no Mac, em 31/12/2026.
+
+- A página é lida assim que tem texto, mesmo quando o navegador responde devagar. Antes, cada olhada achava uma quantidade diferente de texto, e a espera ia até 8 segundos. O Histórico mostra quanto durou.
+- "Abra os Ajustes do Sistema e entre em Geral" abre o app na hora. A IA decide só o que vem depois.
+- O Jev enxerga as seções da lista lateral dos Ajustes, que são texto e não botões. A nota mostra **Jev** no passo que ele escolheu, e o Histórico diz por que ele não escolheu.
+- Um link dos Ajustes do Sistema continua bloqueado, mas a tarefa segue pelos cliques.
+- No Histórico, um endereço longo quebra a linha.
+
 ## Pronto na 1.6.2
 
 Veio do teste da 1.6.1 no Mac, em 31/12/2026.

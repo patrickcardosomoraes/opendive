@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import * as bridge from '../lib/tauriBridge';
-import type { AgentAction, ApprovalRequest, SessionEvent } from '../types/opendive';
+import { HistorySettings } from '../components/settings/HistorySettings';
+import type { AgentAction, ApprovalRequest, AuditEntry, SessionEvent } from '../types/opendive';
 
 const send = async (text: string) => {
   const user = userEvent.setup();
@@ -412,5 +413,31 @@ describe('ajustes', () => {
     vi.spyOn(bridge, 'checkPermissions').mockResolvedValue({ ...all, emergencyShortcut: false });
     await open('Geral');
     expect(await screen.findByText('Indisponível')).toBeInTheDocument();
+  });
+});
+
+describe('Jev', () => {
+  it('mostra no passo quando foi ele que escolheu', async () => {
+    const { emit } = await openWithEvents();
+    const user = await send('Entre em Geral');
+    act(() => {
+      emit(started('Entre em Geral'));
+      const click = (label: string): AgentAction => ({ type: 'click', x: 1, y: 1, button: 'left', target_label: label });
+      emit({ kind: 'planned', step: 1, thought: '', action_summary: "Clicar em 'Geral'", action: click('Geral'), by_jev: false });
+      emit({ kind: 'executed', step: 1, action_summary: "Clicar em 'Geral'", output: '' });
+      emit({ kind: 'planned', step: 2, thought: '', action_summary: "Clicar em 'Sobre'", action: click('Sobre'), by_jev: true });
+      emit({ kind: 'executed', step: 2, action_summary: "Clicar em 'Sobre'", output: '' });
+      emit({ kind: 'completed', summary: 'Abri Sobre.', steps: 2, answer: null });
+    });
+    await user.click(await screen.findByText('2 passos'));
+    expect(screen.getAllByTitle('Foi o Jev que escolheu este botão')).toHaveLength(1);
+    expect(screen.getByTitle('Foi o Jev que escolheu este botão').closest('li')).toHaveTextContent('Sobre');
+  });
+
+  it('diz no Histórico por que não escolheu, sem dizer que escolheu', () => {
+    const entry = { id: '1', timestamp: new Date().toISOString(), providerId: 'Jev', mode: 'copilot', activeApp: 'Ajustes', summary: 'O Jev não escolheu: demorou mais de 2,5 s', outcome: 'jev_skipped' };
+    render(<HistorySettings entries={[entry as unknown as AuditEntry]} onClear={async () => {}} />);
+    expect(screen.getByText(/demorou mais de 2,5 s/)).toHaveTextContent('O Jev não escolheu');
+    expect(screen.queryByText(/escolhido pelo Jev/)).not.toBeInTheDocument();
   });
 });

@@ -247,7 +247,7 @@ mod tests {
     fn weather() -> ScreenContext {
         ScreenContext {
             window_title: "previsão do tempo Guarulhos - Pesquisa Google".into(),
-            page: Some(WebPage { text: "Visão geral\nseg. 31° 19°\nChuva: 70%\nGoogle Clima\ndólar 5,4321".into(), loading: false }),
+            page: Some(WebPage { text: "Visão geral\nseg. 31° 19°\nChuva: 70%\nGoogle Clima\ndólar 5,4321".into(), loading: false, cut: false }),
             ..Default::default()
         }
     }

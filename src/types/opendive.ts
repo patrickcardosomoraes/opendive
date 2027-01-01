@@ -225,6 +225,8 @@ export type SessionEvent =
       thought: string;
       action_summary: string;
       action: AgentAction;
+      /** Quem escolheu este botão foi o Jev, e não a IA principal. */
+      by_jev?: boolean;
     }
   /** A frase da IA, reenviada inteira cada vez que cresce. */
   | { kind: 'saying'; turn: number; text: string }

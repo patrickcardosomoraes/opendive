@@ -44,6 +44,11 @@ function Step({ step }: { step: StepItem }) {
       </span>
       <span className="step-text">
         {stepText(step)}
+        {step.byJev && (
+          <span className="step-by" title="Foi o Jev que escolheu este botão">
+            Jev<span className="sr-only"> escolheu</span>
+          </span>
+        )}
         {/* Nas outras ações, o motor só repete a frase de cima. */}
         {step.output && (isCommand || step.state === 'failed') && <small>{step.output}</small>}
       </span>
