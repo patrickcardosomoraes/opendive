@@ -116,6 +116,13 @@ jobs:
         timeout-minutes: 9
         run: ./scripts/fotos-no-mac/fotos.sh "$RUNNER_TEMP/installed/OpenDive.app" "$RUNNER_TEMP/fotos"
 
+      # The Install button, requests with several clicks, corrections, stopping, the voice and a second
+      # screen, with a made up AI.
+      - name: Varied requests on this Mac
+        continue-on-error: true
+        timeout-minutes: 12
+        run: ./scripts/fotos-no-mac/variados.sh "$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)" "$RUNNER_TEMP/fotos"
+
       - name: Upload the pictures
         if: always()
         continue-on-error: true

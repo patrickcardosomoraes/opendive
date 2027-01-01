@@ -8,7 +8,10 @@ let a = CommandLine.arguments
 func n(_ i: Int) -> Double { Double(a[i]) ?? 0 }
 func pause(_ s: Double) { Thread.sleep(forTimeInterval: s) }
 func mouse(_ type: CGEventType, _ x: Double, _ y: Double) {
-  CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
+  let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)
+  // Um mouse de verdade diz que é o primeiro clique, e não um duplo.
+  if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+  e?.post(tap: .cghidEventTap)
 }
 
 func read(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -76,6 +79,13 @@ case "click":
   mouse(.mouseMoved, n(2), n(3)); pause(0.25)
   mouse(.leftMouseDown, n(2), n(3)); pause(0.06)
   mouse(.leftMouseUp, n(2), n(3))
+case "cmd":
+  // Command com a tecla deste código: 8 é C, 123 é a seta para a esquerda.
+  for down in [true, false] {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)
+    e?.flags = .maskCommand; e?.post(tap: .cghidEventTap); pause(0.04)
+  }
+  CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false)?.post(tap: .cghidEventTap)
 case "drag":
   mouse(.mouseMoved, n(2), n(3)); pause(0.25)
   mouse(.leftMouseDown, n(2), n(3)); pause(0.1)
@@ -98,11 +108,41 @@ case "key":
   for down in [true, false] {
     CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)?.post(tap: .cghidEventTap); pause(0.03)
   }
+case "combo":
+  // combo TECLA command shift ...
+  var flags: CGEventFlags = []
+  if a.contains("command") { flags.insert(.maskCommand) }
+  if a.contains("shift") { flags.insert(.maskShift) }
+  for down in [true, false] {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n(2)), keyDown: down)
+    e?.flags = flags; e?.post(tap: .cghidEventTap); pause(0.05)
+  }
+case "field":
+  // field PID: o que está escrito no campo com o teclado, no app.
+  if let f = read(AXUIElementCreateApplication(pid_t(n(2))), "AXFocusedUIElement") { print(read(f as! AXUIElement, "AXValue") as? String ?? "") }
+case "screens":
+  var ids = [CGDirectDisplayID](repeating: 0, count: 8), count: UInt32 = 0
+  CGGetActiveDisplayList(8, &ids, &count)
+  for id in ids.prefix(Int(count)) { let b = CGDisplayBounds(id); print(Int(b.minX), Int(b.minY), Int(b.width), Int(b.height)) }
+case "windows":
+  // Os apps com janela comum na tela.
+  let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  print(all.filter { ($0["kCGWindowLayer"] as? Int) == 0 }.map { "\($0["kCGWindowOwnerName"] ?? "?")" }.joined(separator: ", "))
 case "held":
   // Command, shift, option e control que o Mac acredita estarem apertados.
   let f = CGEventSource.flagsState(.combinedSessionState)
   print([(CGEventFlags.maskCommand, "command"), (.maskShift, "shift"), (.maskAlternate, "option"), (.maskControl, "control")]
     .filter { f.contains($0.0) }.map { $0.1 }.joined(separator: " "))
+case "who":
+  // As janelas sob o ponto, da frente para trás, e com quem está o teclado.
+  let here = CGPoint(x: n(2), y: n(3))
+  for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [] {
+    guard let b = w["kCGWindowBounds"] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.contains(here) else { continue }
+    print("   sob o ponto:", w["kCGWindowOwnerName"] ?? "?", "camada", w["kCGWindowLayer"] ?? "?", "alfa", w["kCGWindowAlpha"] ?? "?", Int(r.minX), Int(r.minY), Int(r.width), Int(r.height))
+  }
+  let all = AXUIElementCreateSystemWide()
+  if let f = read(all, "AXFocusedApplication") { print("   teclado:", read(f as! AXUIElement, "AXTitle") as? String ?? "?") } else { print("   teclado: ninguém") }
+  if let f = read(all, "AXFocusedUIElement") { print("   foco:", read(f as! AXUIElement, "AXRole") as? String ?? "?") }
 case "screen":
   let b = CGDisplayBounds(CGMainDisplayID()); print(Int(b.width), Int(b.height))
 default: exit(2)
