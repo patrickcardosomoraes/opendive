@@ -118,6 +118,20 @@ fn one_line(text: &str) -> String {
     if line.chars().count() > 60 { format!("{}…", line.chars().take(59).collect::<String>()) } else { line }
 }
 
+/// One line of at most `max` letters. What does not fit ends on a whole word, with the cut in sight.
+fn clean(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let start: String = line.chars().take(max - 1).collect();
+    let whole = match line.chars().nth(max - 1) {
+        Some(' ') => start.as_str(),
+        _ => start.rsplit_once(' ').map_or(start.as_str(), |(words, _)| words),
+    };
+    format!("{}…", whole.trim_end_matches([' ', ',', ';', ':', '.', '·', '-']))
+}
+
 fn numbers(text: &str) -> Vec<&str> {
     pattern!(r"\d+(?:[.,:/]\d+)*").find_iter(text).map(|m| m.as_str()).collect()
 }
@@ -168,7 +182,6 @@ pub fn checked_answer(answer: Option<Answer>, seen: &ScreenContext) -> Option<An
             answer.detail.clear();
         }
     }
-    let clean = |text: &str, max: usize| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect::<String>();
     let source = clean(&answer.source, 60);
     let named = |place: &str| place.to_lowercase().contains(&source.to_lowercase());
     let site = clean(&site_name(&seen.window_title), 40);
@@ -176,7 +189,7 @@ pub fn checked_answer(answer: Option<Answer>, seen: &ScreenContext) -> Option<An
     let is_known = named(page) && (!named(&seen.window_title) || named(&site));
     answer.source = if !source.is_empty() && is_known { source } else { site };
     answer.headline = clean(&answer.headline, 60);
-    answer.detail = clean(&answer.detail, 120);
+    answer.detail = clean(&answer.detail, 220);
     Some(answer)
 }
 
@@ -184,6 +197,16 @@ pub fn checked_answer(answer: Option<Answer>, seen: &ScreenContext) -> Option<An
 mod tests {
     use super::*;
     use crate::models::WebPage;
+
+    /// Real case, Jan 1: the note ended in "Alerta amarelo de temp".
+    #[test]
+    fn a_long_answer_never_ends_inside_a_word() {
+        let long = "Campinas, sábado 2/1 · 70% de chance de chuva · Alerta amarelo de tempestades";
+        assert_eq!(clean(long, 220), long);
+        assert_eq!(clean(long, 70), "Campinas, sábado 2/1 · 70% de chance de chuva · Alerta amarelo de…");
+        assert_eq!(clean("um dois, três", 9), "um dois…");
+        assert_eq!(clean("palavragigante", 8), "palavra…");
+    }
 
     #[test]
     fn tells_a_claim_from_an_answer() {

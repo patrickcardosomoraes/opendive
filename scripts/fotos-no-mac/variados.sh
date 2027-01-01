@@ -46,7 +46,7 @@ corrige() {
 recebeu() { echo "  o que a IA recebeu:"; grep -v '^$' "$OUT/ia.log" | tail -45 | cut -c1-110 | sed 's/^/    /'; }
 editor() { mao texts "$(pgrep -x TextEdit)" | grep AXTextArea | cut -d' ' -f6- | paste -sd'|' -; }
 fecha() { [ -n "$PID" ] && { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }; PID=""; sleep 1; }
-abre() { "$APP" > "$OUT/variados-app.log" 2>&1 & PID=$!; espera "Pergunte ou peça" 20; sleep 1; barra; }
+abre() { env -u LANG -u LC_ALL -u LC_CTYPE "$APP" > "$OUT/variados-app.log" 2>&1 & PID=$!; espera "Pergunte ou peça" 20; sleep 1; barra; }
 trap 'kill $IA $TELA $PID 2>/dev/null; hdiutil detach "$OUT/disco" -force >/dev/null 2>&1' EXIT
 python3 "$HERE/ia-de-mentira.py" "$OUT/ia.log" & IA=$!
 echo "Tela de $(mao screen)"

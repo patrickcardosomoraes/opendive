@@ -48,6 +48,8 @@ export const MODES: {
 
 /** Segundos só quando a espera já se nota. Antes disso, o número seria ruído. */
 const SHOW_SECONDS_AFTER = 4;
+/** Ao perder o foco, a barra espera um clique que já começou antes de encolher. */
+const SHRINK_AFTER = 300;
 
 function Seconds({ since }: { since: string }) {
   const [seconds, setSeconds] = useState(0);
@@ -151,9 +153,21 @@ export function Bar(props: BarProps) {
   }, []);
   // Quem foi para outro app terminou com a barra: ela volta a ser pequena.
   useEffect(() => {
-    const shrink = () => setOpen(false);
+    // O foco pode sair no meio de um clique nos botões da própria barra. Encolher na hora tiraria o
+    // botão de baixo do mouse, e o clique não chegaria a ele.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stay = () => clearTimeout(timer);
+    const shrink = () => {
+      stay();
+      timer = setTimeout(() => setOpen(false), SHRINK_AFTER);
+    };
     window.addEventListener('blur', shrink);
-    return () => window.removeEventListener('blur', shrink);
+    window.addEventListener('focus', stay);
+    return () => {
+      stay();
+      window.removeEventListener('blur', shrink);
+      window.removeEventListener('focus', stay);
+    };
   }, []);
   useEffect(() => {
     const voice = voiceRef.current;

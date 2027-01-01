@@ -48,7 +48,11 @@ jobs:
           pnpm build
 
       - name: Run Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          # As when the app is opened from the Finder: no language set.
+          printf 'versão' | env -u LANG -u LC_ALL -u LC_CTYPE pbcopy; echo "sem o conserto: $(LC_ALL=en_US.UTF-8 pbpaste)"
+          env -u LANG -u LC_ALL -u LC_CTYPE cargo test --locked --manifest-path src-tauri/Cargo.toml types_accents -- --ignored
 
       # Times on a real Mac, to notice when a change makes the app slow. Never blocks the build.
       - name: Measure on this Mac
@@ -63,6 +67,7 @@ jobs:
             cargo test --locked --manifest-path src-tauri/Cargo.toml measures_the_screen -- --ignored --nocapture
           done
           open -a TextEdit; sleep 3
+          cargo test --locked --manifest-path src-tauri/Cargo.toml measures_a_script -- --ignored --nocapture || true
           cargo test --locked --manifest-path src-tauri/Cargo.toml closes_a_document_without_saving -- --ignored --nocapture
           for app in TextEdit Calculator; do
             open -a "$app"; sleep 5
