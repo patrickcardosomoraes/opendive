@@ -113,6 +113,16 @@ case "held":
   let f = CGEventSource.flagsState(.combinedSessionState)
   print([(CGEventFlags.maskCommand, "command"), (.maskShift, "shift"), (.maskAlternate, "option"), (.maskControl, "control")]
     .filter { f.contains($0.0) }.map { $0.1 }.joined(separator: " "))
+case "who":
+  // As janelas sob o ponto, da frente para trás, e com quem está o teclado.
+  let here = CGPoint(x: n(2), y: n(3))
+  for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [] {
+    guard let b = w["kCGWindowBounds"] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.contains(here) else { continue }
+    print("   sob o ponto:", w["kCGWindowOwnerName"] ?? "?", "camada", w["kCGWindowLayer"] ?? "?", "alfa", w["kCGWindowAlpha"] ?? "?", Int(r.minX), Int(r.minY), Int(r.width), Int(r.height))
+  }
+  let all = AXUIElementCreateSystemWide()
+  if let f = read(all, "AXFocusedApplication") { print("   teclado:", read(f as! AXUIElement, "AXTitle") as? String ?? "?") } else { print("   teclado: ninguém") }
+  if let f = read(all, "AXFocusedUIElement") { print("   foco:", read(f as! AXUIElement, "AXRole") as? String ?? "?") }
 case "screen":
   let b = CGDisplayBounds(CGMainDisplayID()); print(Int(b.width), Int(b.height))
 default: exit(2)
