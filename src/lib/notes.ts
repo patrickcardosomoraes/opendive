@@ -94,14 +94,14 @@ export function stepText(step: StepItem): string {
 }
 
 /** Cabe na barra sem cortar. */
-const FITS_IN_BAR = 30;
+const FITS_IN_BAR = 24;
 
 /** O que está acontecendo agora, para a barra. */
 export function doingNow(chat: Conversation): string {
   if (chat.status === 'approval') return 'Esperando você';
   const last = chat.items.at(-1);
-  const now = last?.kind === 'step' && last.state === 'doing' ? stepText(last) : chat.phase;
+  if (last?.kind === 'step' && last.state === 'doing') return stepText(last);
   // Atrás de outra janela, só a barra diz em que app ele está.
-  const whole = chat.place ? `${now} · ${chat.place}` : now;
-  return whole.length <= FITS_IN_BAR ? whole : now;
+  const whole = chat.place ? `${chat.phase} · ${chat.place}` : chat.phase;
+  return whole.length <= FITS_IN_BAR ? whole : chat.phase;
 }

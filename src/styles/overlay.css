@@ -114,6 +114,8 @@
   left: 0;
   opacity: 0;
   pointer-events: none;
+  /* Em uma camada própria: sem isso, a janela transparente guarda um rastro dela. */
+  will-change: translate, opacity;
   transition: opacity 0.18s ease-out;
 }
 .pointer[data-shown='true'] {
@@ -124,12 +126,15 @@
 }
 .pointer svg {
   position: absolute;
-  top: -3px;
-  left: -3px;
-  overflow: visible;
-  filter: drop-shadow(0 3px 7px rgb(4 16 32 / 0.34));
+  top: -15px;
+  left: -15px;
 }
-.pointer path {
+/* A sombra é desenhada dentro da própria figura. Com "filter", a janela transparente guardava um rastro. */
+.pointer .pointer-shade {
+  fill: none;
+  stroke: rgb(4 16 32 / 0.07);
+}
+.pointer .pointer-body {
   fill: #0a4fd6;
   stroke: #ffffff;
   stroke-width: 2.4;

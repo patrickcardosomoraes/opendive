@@ -53,7 +53,7 @@ mao watch > "$OUT/vigia-atras.log" & VIGIA=$!
 tarefa() {
   echo "== $1"; open -a TextEdit; sleep 0.8
   # A pessoa clica no próprio documento e escreve sem parar.
-  mao click $((JX + 60)) $((JY + 90)); sleep 0.4
+  mao click $((JX + 60)) $((JY + 90)); sleep 0.2; mao cmd 125; sleep 0.3
   local de; de="$(python3 -c 'import time; print(time.time())')"
   pergunta run_task "{\"goal\":\"$2\"}" > "$OUT/resposta.txt" & local p=$!
   local n=0 fim=$((SECONDS + ${3:-45}))
@@ -62,7 +62,7 @@ tarefa() {
     [ $n = 9 ] && foto "$4"
   done
   for i in 1 2 3 4 5 6; do n=$((n + 1)); texto="$1 $n, "; mao type "$texto"; DIGITADO="$DIGITADO$texto"; done
-  kill $p 2>/dev/null; wait $p 2>/dev/null
+  if kill -0 $p 2>/dev/null; then kill $p; pergunta stop '{}' > /dev/null; fi; wait $p 2>/dev/null
   echo "    $(cut -c1-220 "$OUT/resposta.txt")"; sleep 0.5
   confere "$de"
 }
@@ -94,12 +94,17 @@ P
 
 echo "== com a janela da pessoa cobrindo tudo"
 JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); sleep 0.5
+# As páginas já estavam abertas, como numa manhã de trabalho.
+open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 3; open -a "Google Chrome" "http://127.0.0.1:8897/?em=chrome"; sleep 3; open -a Electron; sleep 3
+open -a TextEdit; sleep 1; foto paginas
 for onde in safari chrome electron; do
   tarefa "$onde coberto" "preencha o formulário no $onde" 45 "$onde-coberto"
   tail -1 "$IALOG.guardados" | sed 's/^/    a página recebeu: /'
   [ "$(grep -c "Ação é ótima | urgente" "$IALOG.guardados")" = 1 ] && certo "a página recebeu o nome e a caixa marcada" || errado "a página não recebeu o formulário"
   : > "$IALOG.guardados"
 done
+tarefa "site" "veja o que diz a página de exemplo" 30 site
+mao texts "$(pgrep -x Safari)" | grep -q "Example Domain" && certo "a página abriu no Safari, atrás" || errado "a página não abriu no Safari"
 tarefa "conta" "faça a conta no app" 30 conta
 mao texts "$(pgrep -x Calculator)" | cut -d' ' -f5- | grep -E "AXStaticText" | head -4 | sed 's/^/    /'
 mao texts "$(pgrep -x Calculator)" | tr -d '\342\200\216' | grep -q "19" && certo "a Calculadora mostra 19" || errado "a Calculadora não mostra 19"
@@ -115,7 +120,7 @@ JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)
 tarefa "setinha" "preencha o formulário no safari" 45 setinha
 
 echo "== um app que só aceita na frente"
-open -a TextEdit; sleep 0.8; mao click $((JX + 60)) $((JY + 90)); sleep 0.3
+open -a TextEdit; sleep 0.8; mao click $((JX + 60)) $((JY + 90)); sleep 0.2; mao cmd 125; sleep 0.3
 pergunta run_task '{"goal":"use o botão direito na pasta"}' > "$OUT/resposta.txt" & P=$!
 espera "para a frente?" 20 && certo "pediu a tela" || errado "não pediu a tela"
 [ "$(frente)" = TextEdit ] && certo "até o sim, a tela continua com a pessoa" || errado "tomou a tela sem o sim: $(frente)"

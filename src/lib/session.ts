@@ -198,10 +198,17 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
     case 'executed':
     case 'failed': {
       const id = `${state.task}-step-${ev.step}`;
+      // O app mudou, e a tela só é lida de novo no próximo passo.
+      const opened = ev.kind === 'executed' && state.lastAction;
+      const place =
+        !state.place || !opened || (opened.type !== 'open_app' && opened.type !== 'open_url')
+          ? state.place
+          : opened.type === 'open_app' ? appName(opened.app_name) : null;
       return {
         ...state,
         status: 'running',
         approval: null,
+        place,
         phase: ev.kind === 'executed' && state.lastAction?.type === 'open_url' ? READING : 'Conferindo a tela',
         items: state.items.map((i) =>
           i.kind === 'step' && i.id === id

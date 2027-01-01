@@ -39,6 +39,12 @@ describe('segundo plano', () => {
     const now = (behind: boolean) => doingNow([started, seen('Notes', behind)].reduce(conversationReducer, EMPTY_CONVERSATION));
     expect(now(true)).toBe('Pensando · Notas');
     expect(now(false)).toBe('Pensando');
+    const opened: SessionEvent[] = [
+      started, seen('Notes', true),
+      { kind: 'planned', step: 1, thought: '', action_summary: '', action: { type: 'open_app', app_name: 'Safari' } },
+      { kind: 'executed', step: 1, action_summary: '', output: '' },
+    ];
+    expect(doingNow(opened.reduce(conversationReducer, EMPTY_CONVERSATION))).toBe('Conferindo a tela');
   });
 
   it('pede a tela em vez de tomar o mouse', async () => {

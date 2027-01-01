@@ -49,10 +49,8 @@ def behind(asked, goal, turn):
     if "formulário" in goal:
         name = re.search(r"no (safari|chrome|electron)", goal)[1]
         if turn == 1:
-            if name == "electron":
-                return plan("Vou abrir o app.", app("Electron"))
-            page = {"type": "open_url", "url": f"http://127.0.0.1:8897/?em={name}", "app_name": {"safari": "Safari", "chrome": "Google Chrome"}[name]}
-            return plan("Vou abrir o formulário.", page)
+            # A página já está aberta: um endereço deste computador pediria o sim da pessoa.
+            return plan("Vou ao formulário.", app({"safari": "Safari", "chrome": "Google Chrome", "electron": "Electron"}[name]))
         if "Guardado: Ação é ótima" in asked:
             return plan("Guardei o formulário.", done=True)
         if "Digitar" in done or turn > 7:
@@ -61,6 +59,10 @@ def behind(asked, goal, turn):
         if not field or not others:
             return plan("Vou esperar a página.", {"type": "wait", "ms": 700})
         return plan("Vou preencher.", *field, write("Ação é ótima"), *others)
+    if "página de exemplo" in goal:
+        if turn == 1:
+            return plan("Vou abrir a página.", {"type": "open_url", "url": "https://example.com", "app_name": "Safari"})
+        return plan("A página fala de domínios de exemplo.", done=True)
     if "conta" in goal:
         if turn == 1:
             return plan("Vou fazer a soma.", app("Calculator"), write("12+7", True))
