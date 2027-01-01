@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::providers::prompt::unreadable_answer;
 use crate::providers::{jev, Choosing, ModelPlanner, PlanRequest};
-use crate::quick::{app_file_name, follow_up, quick_plan};
+use crate::quick::{app_file_name, corrected, follow_up, quick_plan};
 use crate::safety::{
     audit_text, cannot_undo, check_app_blocklist, describe_action, evaluate_action_in_context,
     has_blocked_window_on_screen, scan_for_prompt_injection, AuditLogger, KillSwitch, SafetyVerdict,
@@ -666,16 +666,25 @@ impl AgentRuntime {
         let mut plain_request =
             short.map(|s| s.plan).or_else(|| does.then(|| quick_plan(whole.as_ref().unwrap_or(&goal))).flatten());
         let max_turns = config.safety.max_steps_per_task.max(1);
+        let mut asked_now = whole.clone().unwrap_or_else(|| goal.clone());
 
         for turn in 1..=max_turns {
             if self.kill_switch.is_tripped() {
                 return Ok(stopped(&mut emit, STOPPED));
             }
-            for text in self.steering.take() {
+            let said = self.steering.take();
+            for text in &said {
                 history.push(format!("THE PERSON NOW SAYS, and this comes first: {text}"));
                 plain_request = None;
                 proof = None;
                 redirected = true;
+            }
+            // Another city or day for the same question: its search opens at once, as in a new request.
+            if let Some(now) = asks.then_some(&said).filter(|s| s.len() == 1).and_then(|s| corrected(&s[0], &asked_now)) {
+                history.push(format!("In full, the request is now: {now}"));
+                plain_request = quick_plan(&now);
+                asked_now = now;
+                (just_read, opened_page) = (None, false);
             }
             if !self.platform.can_see_screen() {
                 let reason = "Ainda não consigo ver a tela. Libere a Gravação de Tela para o OpenDive no macOS e reabra o app.";
@@ -688,7 +697,7 @@ impl AgentRuntime {
             if opened_page && asks {
                 wants_picture = true;
             }
-            let first_look = if turn == 1 && (plain_request.is_some() || stands_alone) {
+            let first_look = if plain_request.is_some() || turn == 1 && stands_alone {
                 self.glance(&config, plain_request.as_ref().is_some_and(|p| p.done)).await
             } else if let Some(page) = just_read.take().filter(|_| wants_picture) {
                 self.look_at_opened(&config, page).await
@@ -2160,6 +2169,34 @@ mod tests {
         assert!(sim.executed_actions()[0].contains("Guarulhos+segunda"), "{:?}", sim.executed_actions());
         let told = planner.told.lock().await;
         assert_eq!(told.len(), 1);
+        assert!(told[0].0.contains("previsão do tempo em Guarulhos segunda"));
+    }
+
+    /// Real case, Jan 1: after "Na verdade, é em Guarulhos" it took 7.9 s to open the new search.
+    #[tokio::test]
+    async fn a_corrected_city_opens_its_search_before_any_question_to_the_ai() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.set_active_window("Claude Duet", "Claude Duet");
+        sim.set_pages([page(&format!("{FORECAST}{}", "\noutros resultados".repeat(12)), false)]);
+        let planner = Arc::new(Raw { texts: vec![GOOD], told: Default::default() });
+        let steering = Steering::default();
+        let late = steering.clone();
+        let runtime = AgentRuntime::new(sim.clone(), planner.clone(), AuditLogger::new(dir.path().join("a.jsonl")), KillSwitch::new(), Default::default())
+            .in_conversation(vec![], steering);
+        let mut corrected = false;
+        runtime
+            .run_goal(quick_config(), "Qual a previsão do tempo pra Campinas na segunda-feira?".into(), move |ev| {
+                if matches!(ev, SessionEvent::Executed { .. }) && !std::mem::replace(&mut corrected, true) {
+                    late.say("Na verdade, é em Guarulhos".into());
+                }
+            })
+            .await
+            .unwrap();
+        let ran = sim.executed_actions();
+        assert!(ran.len() == 2 && ran[0].contains("Campinas") && ran[1].contains("Guarulhos+segunda"), "{ran:?}");
+        let told = planner.told.lock().await;
+        assert_eq!(told.len(), 1, "the AI was asked about the correction");
         assert!(told[0].0.contains("previsão do tempo em Guarulhos segunda"));
     }
 

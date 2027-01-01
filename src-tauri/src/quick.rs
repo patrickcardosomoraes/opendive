@@ -115,48 +115,84 @@ fn place_and_day(rest: &str) -> Option<(Option<String>, Option<String>)> {
     Some((Some(name), when))
 }
 
-/// "E em Guarulhos na segunda?" after "Qual a previsão do tempo pra Campinas no domingo" is the same
-/// question about another place and day. Without this, the AI would be asked only to understand it.
-pub fn follow_up(goal: &str, conversation: &[Turn]) -> Option<String> {
+fn forecast_asked(said: &str) -> Option<Forecast> {
     static TOPIC: OnceLock<Regex> = OnceLock::new();
-    static NEXT: OnceLock<Regex> = OnceLock::new();
     let topic = TOPIC.get_or_init(|| {
         Regex::new(r"(?i)\b(previs[aã]o\s+do\s+tempo|vai\s+chover|vai\s+fazer\s+(?:sol|frio|calor))\b(.*)$").unwrap()
     });
-    let next = NEXT.get_or_init(|| Regex::new(r"(?i)^(?:mas\s+)?e\s+(?:a\s+(?:previs[aã]o\s+)?(?:de|para|pra)\s+(?:n[oa]\s+)?)?(.+)$").unwrap());
-    let clean = |text: &str| {
-        text.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['?', '!', '.', ' ']).to_string()
-    };
-    let change = |goal: &str, before: &Forecast| -> Option<Forecast> {
-        let said = next.captures(goal)?.get(1)?.as_str().to_string();
-        let (place, when) = place_and_day(&said)?;
+    let found = topic.captures(said)?;
+    let (place, day) = place_and_day(found[2].trim())?;
+    Some(Forecast { topic: found[1].to_lowercase(), place, day })
+}
+
+impl Forecast {
+    /// The same question with the place or the day that was just said. None when it says something else.
+    fn about(&self, said: &str) -> Option<Forecast> {
+        let (place, when) = place_and_day(said)?;
         if place.is_none() && when.is_none() {
             return None;
         }
         Some(Forecast {
-            topic: before.topic.clone(),
-            place: place.or_else(|| before.place.clone()),
-            day: when.or_else(|| before.day.clone()),
+            topic: self.topic.clone(),
+            place: place.or_else(|| self.place.clone()),
+            day: when.or_else(|| self.day.clone()),
         })
-    };
+    }
+
+    fn in_full(self) -> String {
+        let mut whole = self.topic;
+        if let Some(place) = self.place {
+            whole.push_str(&format!(" em {place}"));
+        }
+        if let Some(day) = self.day {
+            whole.push_str(&format!(" {day}"));
+        }
+        whole
+    }
+}
+
+fn without_the_end(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['?', '!', '.', ' ']).to_string()
+}
+
+/// "Na verdade, é em Guarulhos", written while the forecast for Campinas is being read. Real case, Jan 1:
+/// the AI took 7.9 s only to understand it. Only when the whole sentence is a place or a day: "não é em
+/// Campinas" says where it is not, and goes to the AI.
+pub fn corrected(said: &str, asked: &str) -> Option<String> {
+    static FIX: OnceLock<Regex> = OnceLock::new();
+    let fix = FIX.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)^(?:(?:(?:n[aã]o|ops|opa|desculp[ae]|espera|ali[aá]s|corrigindo)\s*[,.:!]|na\s+verdade|ou\s+melhor|melhor|digo|",
+            r"(?:eu\s+)?(?:quis|quero|queria)(?:\s+dizer)?|quer\s+dizer|tro(?:ca|que)|mud[ae])[\s,.:]*)*(?:(?:é|era|seria)\s+)?(.+)$"
+        ))
+        .unwrap()
+    });
+    // "no Climatempo", "no Safari" and "em inglês" are also corrections, and none of them is a city.
+    static A_CITY: OnceLock<Regex> = OnceLock::new();
+    let a_city = A_CITY.get_or_init(|| Regex::new(r"^(?i:em|para|pra)\s+\p{Lu}").unwrap());
+    let said = without_the_end(said);
+    let rest = fix.captures(&said)?.get(1)?.as_str();
+    let only_place = day().replace(rest, " ");
+    let only_place = only_place.trim();
+    let is_scale = ["celsius", "fahrenheit"].iter().any(|s| only_place.to_lowercase().ends_with(s));
+    if !only_place.is_empty() && (is_scale || !a_city.is_match(only_place)) {
+        return None;
+    }
+    Some(forecast_asked(&without_the_end(asked))?.about(rest)?.in_full())
+}
+
+/// "E em Guarulhos na segunda?" after "Qual a previsão do tempo pra Campinas no domingo" is the same
+/// question about another place and day. Without this, the AI would be asked only to understand it.
+pub fn follow_up(goal: &str, conversation: &[Turn]) -> Option<String> {
+    static NEXT: OnceLock<Regex> = OnceLock::new();
+    let next = NEXT.get_or_init(|| Regex::new(r"(?i)^(?:mas\s+)?e\s+(?:a\s+(?:previs[aã]o\s+)?(?:de|para|pra)\s+(?:n[oa]\s+)?)?(.+)$").unwrap());
+    let change = |goal: &str, before: &Forecast| before.about(next.captures(goal)?.get(1)?.as_str());
     let mut last: Option<Forecast> = None;
     for turn in conversation.iter().filter(|t| t.from_user) {
-        let said = clean(&turn.text);
-        last = if let Some(found) = topic.captures(&said) {
-            place_and_day(found[2].trim()).map(|(place, day)| Forecast { topic: found[1].to_lowercase(), place, day })
-        } else {
-            last.as_ref().and_then(|before| change(&said, before))
-        };
+        let said = without_the_end(&turn.text);
+        last = forecast_asked(&said).or_else(|| last.as_ref().and_then(|before| change(&said, before)));
     }
-    let now = change(&clean(goal), last.as_ref()?)?;
-    let mut whole = now.topic;
-    if let Some(place) = now.place {
-        whole.push_str(&format!(" em {place}"));
-    }
-    if let Some(day) = now.day {
-        whole.push_str(&format!(" {day}"));
-    }
-    Some(whole)
+    Some(change(&without_the_end(goal), last.as_ref()?)?.in_full())
 }
 
 /// "domingo" and "amanhã" become a full date, so the page that opens is about the right day.
@@ -340,6 +376,30 @@ mod tests {
         for goal in ["Qual a previsão do tempo e o que tenho na agenda", "Qual a previsão de vendas", "previsão do tempo no próximo mês"] {
             assert!(live_question(goal, thursday).is_none(), "{goal}");
         }
+    }
+
+    #[test]
+    fn a_correction_of_place_or_day_needs_no_ai() {
+        let asked = "Qual a previsão do tempo pra Campinas amanhã?";
+        for (said, whole) in [
+            ("Na verdade, é em Guarulhos", "previsão do tempo em Guarulhos amanhã"),
+            ("não, em Santos", "previsão do tempo em Santos amanhã"),
+            ("Não, quis dizer no domingo.", "previsão do tempo em Campinas domingo"),
+            ("troca para Guarulhos no domingo", "previsão do tempo em Guarulhos domingo"),
+            ("ops, pra São Paulo", "previsão do tempo em São Paulo amanhã"),
+            ("em Guarulhos", "previsão do tempo em Guarulhos amanhã"),
+        ] {
+            assert_eq!(corrected(said, asked).as_deref(), Some(whole), "{said}");
+            assert!(quick_plan(whole).is_some(), "{whole}");
+        }
+        for said in [
+            "não é em Campinas", "não em Campinas", "não", "pare", "na verdade, quero a cotação do dólar", "não é em Campinas, é em Guarulhos",
+            "em Guarulhos e no Rio", "na verdade é em Guarulhos e mande para a Maria", "use o Chrome", "no Chrome, não no Safari", "no Google Chrome",
+            "no Climatempo", "em inglês", "em Fahrenheit", "para o Climatempo",
+        ] {
+            assert_eq!(corrected(said, asked), None, "{said}");
+        }
+        assert_eq!(corrected("Na verdade, é em Guarulhos", "Procure um hotel em Campinas"), None);
     }
 
     #[test]
