@@ -1,0 +1,22 @@
+name: Experimento (temporário)
+on:
+  push:
+    branches: [claude/ensinar-e-repetir]
+permissions:
+  contents: read
+concurrency:
+  group: experimento
+  cancel-in-progress: true
+jobs:
+  finder:
+    runs-on: macos-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          swiftc -O scripts/fotos-no-mac/olhos.swift -o /tmp/olhos
+          F=com.apple.finder
+          osascript -e 'tell application "Finder" to close every window' || true
+          echo "== sem janela, Finder aberto"; open -a TextEdit; sleep 3; open -a Finder; /tmp/olhos $F
+          open "$HOME/Documents"; sleep 2; open -a "System Settings"; sleep 5
+          for i in 1 2 3; do echo "== com Documentos atrás, vez $i"; open -a Finder; /tmp/olhos $F; open -a "System Settings"; sleep 2; done
