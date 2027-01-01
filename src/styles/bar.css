@@ -644,6 +644,8 @@ ol.steps {
   color: var(--ink);
 }
 .ideas svg {
+  width: 16px;
+  height: 16px;
   color: var(--blue-ink);
 }
 

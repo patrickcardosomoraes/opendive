@@ -7,11 +7,14 @@ pub mod models;
 pub mod providers;
 pub mod placement;
 pub mod quick;
+pub mod recipe;
 pub mod truth;
 pub mod safety;
 pub mod sheet;
 pub mod shortcuts;
+pub mod teach;
 
+use agent::repeat::{Answers, Choice, Receipt, Rehearsal};
 use agent::{AgentRuntime, ApprovalMap, Steering};
 use behind_bar::BehindBar;
 use config::ConfigStore;
@@ -21,6 +24,7 @@ use models::{
     SessionEvent,
 };
 use providers::catalog::{self, ModelList};
+use recipe::{Recipe, RecipeStore};
 use sheet::{Block, Sheet};
 use providers::cli_bridges::detect_all_cli_bridges;
 use providers::claude_session::ClaudePool;
@@ -47,6 +51,77 @@ pub struct AppState {
     pub kill_switch: KillSwitch,
     pub pending_approvals: ApprovalMap,
     pub is_running: Arc<Mutex<bool>>,
+    pub recipes: RecipeStore,
+    pub teaching: Mutex<Option<teach::Teaching>>,
+    /// The last one, which is the only one that can be approved, and only once.
+    pub rehearsal: Mutex<Option<Rehearsal>>,
+    pub repeat_answers: Answers,
+    pub last_receipt: Arc<Mutex<Option<Receipt>>>,
+    pub repeating: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl AppState {
+    /// One thing at a time touches the Mac.
+    async fn take_turn(&self) -> Result<(), String> {
+        // A task that was just stopped may still be putting its things away.
+        for _ in 0..30 {
+            let mut running = self.is_running.lock().await;
+            if !*running {
+                *running = true;
+                return Ok(());
+            }
+            drop(running);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Err("Já existe uma tarefa em execução. Pare a atual primeiro.".to_string())
+    }
+
+    /// Clicks go through the bar to the app behind it.
+    fn mac_behind_bar(&self, app: &AppHandle) -> Arc<dyn PlatformController> {
+        let window = app.get_webview_window("main");
+        let typing_window = window.clone();
+        Arc::new(BehindBar::new(
+            self.platform.clone(),
+            Arc::new(move |on| {
+                let Some(window) = &window else { return };
+                window.state::<Sheet>().pass_clicks(on);
+                // On Linux (simulator) this call crashes the event loop while the window is hidden.
+                #[cfg(not(target_os = "linux"))]
+                let _ = window.set_ignore_cursor_events(on);
+            }),
+            Arc::new(move || {
+                let window = typing_window.clone();
+                Box::pin(async move {
+                    if let Some(window) = window {
+                        placement::give_keyboard(window).await;
+                    }
+                })
+            }),
+        ))
+    }
+
+    fn runtime(&self, mac: Arc<dyn PlatformController>) -> AgentRuntime {
+        AgentRuntime::new(
+            mac,
+            Arc::new(MultiLlmRouter::new(self.config_store.clone(), self.claude.clone(), self.jev.clone())),
+            self.audit.clone(),
+            self.kill_switch.clone(),
+            self.pending_approvals.clone(),
+        )
+    }
+}
+
+/// The button and the emergency shortcut end anything that is running.
+async fn stop_everything(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.kill_switch.trip();
+    for (_, tx) in state.pending_approvals.lock().await.drain() {
+        let _ = tx.send(false);
+    }
+    // A repetition tells its own end, with the receipt of what was done until there.
+    if !state.repeating.load(std::sync::atomic::Ordering::SeqCst) {
+        let _ = app.emit("opendive://session-event", SessionEvent::Stopped { reason: "Parei.".to_string() });
+    }
 }
 
 #[tauri::command]
@@ -154,19 +229,140 @@ async fn clear_audit_log(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn stop_agent(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
-    state.kill_switch.trip();
-    let mut map = state.pending_approvals.lock().await;
-    for (_, tx) in map.drain() {
-        let _ = tx.send(false);
-    }
-    let _ = app.emit(
-        "opendive://session-event",
-        SessionEvent::Stopped {
-            reason: "Parei.".to_string(),
-        },
-    );
+async fn stop_agent(app: AppHandle) -> Result<(), String> {
+    stop_everything(&app).await;
     Ok(())
+}
+
+/// From here on, what the person does becomes steps, until they finish or give up.
+#[tauri::command]
+async fn teach_start(state: State<'_, AppState>, app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    state.take_turn().await?;
+    // While the bar has the keyboard, the first click on the other app only wakes its window up.
+    placement::give_keyboard(window).await;
+    #[cfg(target_os = "macos")]
+    macos::native::wake_front_window().await;
+    let policy = state.config_store.load().safety;
+    let started = teach::start(state.platform.clone(), policy, move |event| {
+        let _ = app.emit("opendive://teach-event", event);
+    });
+    match started {
+        Ok(teaching) => {
+            *state.teaching.lock().await = Some(teaching);
+            Ok(())
+        }
+        Err(err) => {
+            *state.is_running.lock().await = false;
+            Err(err)
+        }
+    }
+}
+
+/// The steps for the person to look at. Nothing is saved yet.
+#[tauri::command]
+async fn teach_finish(state: State<'_, AppState>) -> Result<Recipe, String> {
+    let teaching = state.teaching.lock().await.take().ok_or("Nenhuma demonstração em andamento.")?;
+    let recipe = teaching.finish().await;
+    *state.is_running.lock().await = false;
+    recipe
+}
+
+#[tauri::command]
+async fn teach_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    if state.teaching.lock().await.take().is_some() {
+        *state.is_running.lock().await = false;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_recipes(state: State<'_, AppState>) -> Vec<Recipe> {
+    state.recipes.list()
+}
+
+#[tauri::command]
+fn save_recipe(state: State<'_, AppState>, mut recipe: Recipe) -> Result<Recipe, String> {
+    recipe.check()?;
+    state.recipes.save(&recipe)?;
+    Ok(recipe)
+}
+
+#[tauri::command]
+fn delete_recipe(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.recipes.delete(&id)
+}
+
+/// Says what would happen, without touching anything.
+#[tauri::command]
+async fn rehearse_recipe(state: State<'_, AppState>, id: String) -> Result<Rehearsal, String> {
+    let recipe = state.recipes.load(&id)?;
+    state.take_turn().await?;
+    let plan = state.runtime(state.platform.clone()).rehearse(&state.config_store.load(), &recipe).await;
+    *state.is_running.lock().await = false;
+    let plan = plan?;
+    *state.rehearsal.lock().await = Some(plan.clone());
+    Ok(plan)
+}
+
+/// The person's yes is for one rehearsal: a changed recipe has to be rehearsed again.
+#[tauri::command]
+async fn repeat_recipe(state: State<'_, AppState>, app: AppHandle, rehearsal_id: String) -> Result<(), String> {
+    let plan = {
+        let mut last = state.rehearsal.lock().await;
+        last.take_if(|p| p.id == rehearsal_id).ok_or("Ensaie de novo antes de repetir.")?
+    };
+    if state.recipes.load(&plan.recipe.id).ok().as_ref() != Some(&plan.recipe) {
+        return Err("A tarefa mudou depois do ensaio. Ensaie de novo antes de repetir.".into());
+    }
+    state.take_turn().await?;
+    state.repeating.store(true, std::sync::atomic::Ordering::SeqCst);
+    let runtime = state.runtime(state.mac_behind_bar(&app));
+    let config = state.config_store.load();
+    let answers = state.repeat_answers.clone();
+    let recipes = state.recipes.clone();
+    let (running, repeating) = (state.is_running.clone(), state.repeating.clone());
+    let last_receipt = state.last_receipt.clone();
+    tokio::spawn(async move {
+        let window = app.clone();
+        let ended = runtime.repeat(&config, plan, &answers, move |event| {
+            let _ = window.emit("opendive://repeat-event", event);
+        });
+        match ended.await {
+            Ok(receipt) => {
+                if let Err(err) = recipes.save_receipt(&receipt.id, &receipt) {
+                    eprintln!("[OpenDive] {err}");
+                }
+                *last_receipt.lock().await = Some(receipt);
+            }
+            Err(message) => {
+                let _ = app.emit("opendive://repeat-event", serde_json::json!({ "kind": "failed", "message": message }));
+            }
+        }
+        repeating.store(false, std::sync::atomic::Ordering::SeqCst);
+        *running.lock().await = false;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn answer_repeat(state: State<'_, AppState>, id: String, choice: Choice) -> Result<(), String> {
+    if let Some(tx) = state.repeat_answers.lock().await.remove(&id) {
+        let _ = tx.send(choice);
+    }
+    Ok(())
+}
+
+/// Only for the last repetition, and only what it wrote.
+#[tauri::command]
+async fn undo_repeat(state: State<'_, AppState>, app: AppHandle) -> Result<String, String> {
+    state.take_turn().await?;
+    let mut last = state.last_receipt.lock().await;
+    let result = match last.as_mut() {
+        Some(receipt) => state.runtime(state.mac_behind_bar(&app)).undo(&state.config_store.load(), receipt).await,
+        None => Err("Não há repetição para desfazer.".to_string()),
+    };
+    *state.is_running.lock().await = false;
+    result
 }
 
 #[tauri::command]
@@ -208,46 +404,13 @@ async fn start_agent_task(
         return Err("Digite ou fale uma instrução antes de iniciar.".to_string());
     }
 
-    // A task that was just stopped may still be putting its things away.
-    let mut waited = 0;
-    loop {
-        let mut running = state.is_running.lock().await;
-        if !*running {
-            *running = true;
-            break;
-        }
-        drop(running);
-        if waited >= 30 {
-            return Err("Já existe uma tarefa em execução. Pare a atual primeiro.".to_string());
-        }
-        waited += 1;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    state.take_turn().await?;
 
     let config = state.config_store.load();
     let conversation = state.conversation.clone();
     let steering = state.steering.clone();
     steering.clear();
-    let window = app.get_webview_window("main");
-    let typing_window = window.clone();
-    let platform = Arc::new(BehindBar::new(
-        state.platform.clone(),
-        Arc::new(move |on| {
-            let Some(window) = &window else { return };
-            window.state::<Sheet>().pass_clicks(on);
-            // On Linux (simulator) this call crashes the event loop while the window is hidden.
-            #[cfg(not(target_os = "linux"))]
-            let _ = window.set_ignore_cursor_events(on);
-        }),
-        Arc::new(move || {
-            let window = typing_window.clone();
-            Box::pin(async move {
-                if let Some(window) = window {
-                    placement::give_keyboard(window).await;
-                }
-            })
-        }),
-    ));
+    let platform = state.mac_behind_bar(&app);
     let planner = Arc::new(MultiLlmRouter::new(state.config_store.clone(), state.claude.clone(), state.jev.clone()));
     let audit = state.audit.clone();
     let kill_switch = state.kill_switch.clone();
@@ -450,6 +613,12 @@ pub fn run() {
         kill_switch,
         pending_approvals,
         is_running: Arc::new(Mutex::new(false)),
+        recipes: RecipeStore::default_store(),
+        teaching: Mutex::new(None),
+        rehearsal: Mutex::new(None),
+        repeat_answers: Answers::default(),
+        last_receipt: Default::default(),
+        repeating: Default::default(),
     };
 
     tauri::Builder::default()
@@ -459,21 +628,10 @@ pub fn run() {
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         let key_str = shortcut.into_string().to_lowercase();
                         if key_str.contains("escape") {
-                            let state = app.state::<AppState>();
-                            state.kill_switch.trip();
-                            let pending = state.pending_approvals.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let mut map = pending.lock().await;
-                                for (_, tx) in map.drain() {
-                                    let _ = tx.send(false);
-                                }
-                            });
-                            let _ = app.emit(
-                                "opendive://session-event",
-                                SessionEvent::Stopped {
-                                    reason: "Parei.".to_string(),
-                                },
-                            );
+                            // At once, without waiting for anything else.
+                            app.state::<AppState>().kill_switch.trip();
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move { stop_everything(&app).await });
                         } else if let Some(main_win) = app.get_webview_window("main") {
                             placement::show(&main_win);
                             let _ = main_win.emit("opendive://focus-command-bar", ());
@@ -539,6 +697,16 @@ pub fn run() {
             resolve_approval,
             update_overlay,
             clear_overlay,
+            teach_start,
+            teach_finish,
+            teach_cancel,
+            list_recipes,
+            save_recipe,
+            delete_recipe,
+            rehearse_recipe,
+            repeat_recipe,
+            answer_repeat,
+            undo_repeat,
         ])
         .build(tauri::generate_context!())
         .expect("error while running OpenDive")

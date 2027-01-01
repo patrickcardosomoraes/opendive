@@ -12,6 +12,7 @@ import {
   IconNew,
   IconPoint,
   IconSend,
+  IconTeach,
   IconTogether,
   Mark,
 } from './Icons';
@@ -94,6 +95,11 @@ interface BarProps {
   /** O que está acontecendo agora. */
   phase: string;
   stopShortcut: boolean;
+  /** Mostrando uma tarefa: a barra só acompanha, com o botão de terminar. */
+  teaching: { onFinish: () => void; onCancel: () => void; ending: boolean } | null;
+  /** Repetindo uma tarefa: não há o que corrigir por escrito, só parar. */
+  repeating: boolean;
+  onTeach: () => void;
   canStartOver: boolean;
   onStop: () => void;
   onModeChange: (mode: AgentMode) => void;
@@ -122,15 +128,9 @@ export function Bar(props: BarProps) {
   const current = MODES.find((m) => m.id === mode) ?? MODES[1];
   const written = text.trim().length > 0;
 
-  const state = listening
-    ? 'listen'
-    : written || open
-      ? 'write'
-      : props.waiting
-        ? 'wait'
-        : working
-          ? 'work'
-          : 'rest';
+  const busyShowing = props.teaching !== null || props.repeating;
+  const typing = listening ? 'listen' : written || open ? 'write' : null;
+  const state = (busyShowing ? null : typing) ?? (props.waiting ? 'wait' : working || busyShowing ? 'work' : 'rest');
 
   const openField = () => {
     setOpen(true);
@@ -151,6 +151,9 @@ export function Bar(props: BarProps) {
     form?.addEventListener(BAR_CLICK, openField);
     return () => form?.removeEventListener(BAR_CLICK, openField);
   }, []);
+  useEffect(() => {
+    if (busyShowing) setOpen(false);
+  }, [busyShowing]);
   // Quem foi para outro app terminou com a barra: ela volta a ser pequena.
   useEffect(() => {
     // O foco pode sair no meio de um clique nos botões da própria barra. Encolher na hora tiraria o
@@ -246,7 +249,16 @@ export function Bar(props: BarProps) {
       {props.phase}
     </span>
   );
-  const stop = working && (
+  const stop = props.teaching ? (
+    <>
+      <button type="button" className="tool" onClick={props.teaching.onCancel} aria-label="Desistir de ensinar" title="Desistir">
+        <IconClose size={16} />
+      </button>
+      <button type="button" className="stop finish" onClick={props.teaching.onFinish} disabled={props.teaching.ending}>
+        Terminar
+      </button>
+    </>
+  ) : working && (
     <button
       type="button"
       className="stop"
@@ -288,7 +300,7 @@ export function Bar(props: BarProps) {
             <div className="bar-phase">
               {phase}
             </div>
-            {state === 'work' && <Seconds since={props.phase} />}
+            {state === 'work' && !props.teaching && <Seconds since={props.phase} />}
           </>
         )}
         {state === 'listen' && !written && (
@@ -304,6 +316,7 @@ export function Bar(props: BarProps) {
         </label>
         <textarea
           id="goal"
+          disabled={busyShowing}
           ref={inputRef}
           rows={1}
           value={text}
@@ -384,6 +397,9 @@ export function Bar(props: BarProps) {
               </div>
               <button type="button" className="ai-chip" data-ready={props.aiReady} onClick={props.onOpenAi}>
                 {props.aiReady ? props.aiName : `Configurar ${props.aiName}`}
+              </button>
+              <button type="button" className="tool" onClick={props.onTeach} aria-label="Ensinar uma tarefa" title="Ensinar uma tarefa">
+                <IconTeach />
               </button>
               {props.canStartOver && (
                 <button type="button" className="tool" onClick={props.onStartOver} aria-label="Nova conversa" title="Nova conversa">

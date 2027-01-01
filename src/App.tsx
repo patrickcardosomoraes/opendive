@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState }
 import { ApprovalCard } from './components/ApprovalCard';
 import { Bar } from './components/Bar';
 import { Notes } from './components/Notes';
+import { Teaching } from './components/Teaching';
 import { Welcome } from './components/Welcome';
 import { AiSettings } from './components/settings/AiSettings';
 import { GeneralSettings } from './components/settings/GeneralSettings';
@@ -11,6 +12,7 @@ import { SafetySettings } from './components/settings/SafetySettings';
 import { Settings } from './components/settings/Settings';
 import { activeProvider, aiCopy, aiReadiness } from './lib/ai';
 import { doingNow, exchangesOf } from './lib/notes';
+import { useTeach } from './lib/recipes';
 import { conversationReducer, EMPTY_CONVERSATION, isActive } from './lib/session';
 import * as bridge from './lib/tauriBridge';
 import { closeSettingsFrame, followBlocks, hideBar, openSettingsFrame, settle, workOn } from './lib/windowFrame';
@@ -55,6 +57,9 @@ export function App() {
   const stageRef = useRef<HTMLDivElement>(null);
   const lastEsc = useRef(0);
   const active = isActive(chat.status);
+  const teach = useTeach();
+  const { stage } = teach;
+  const repeating = stage.at === 'repeating';
 
   useEffect(() => {
     if (theme === 'system') delete document.documentElement.dataset.theme;
@@ -136,10 +141,12 @@ export function App() {
       if (e.key !== 'Escape') return;
       if (chat.status === 'approval' && chat.approval) {
         void decide(chat.approval.requestId, false);
-      } else if (active) {
+      } else if (active || repeating) {
         const now = Date.now();
         if (now - lastEsc.current <= DOUBLE_ESC_MS) void bridge.stopAgent();
         lastEsc.current = now;
+      } else if (stage.at === 'teaching') {
+        // Esc pode fazer parte da tarefa que a pessoa está mostrando.
       } else if (settings) {
         setSettings(null);
       } else {
@@ -148,7 +155,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, chat.status, chat.approval, settings, decide]);
+  }, [active, chat.status, chat.approval, settings, decide, repeating, stage.at]);
 
   useLayoutEffect(() => {
     if (settings) {
@@ -159,7 +166,7 @@ export function App() {
     if (stageRef.current) return followBlocks(stageRef.current);
   }, [settings, config === null]);
   // A cada tarefa, a barra confere se ainda está na área livre: o Dock pode ter mudado de lado.
-  useEffect(() => void settle(), [active]);
+  useEffect(() => void settle(), [active, repeating]);
 
   const saveConfig = async (next: AppConfig) => setConfig(await bridge.saveConfig(next));
   const saveKey = async (id: string, key: string) => setConfig(await bridge.saveApiKey(id, key));
@@ -177,6 +184,7 @@ export function App() {
     void bridge.installApp().catch((err) => dispatch({ kind: 'start_failed', message: errorText(err) }));
 
   const send = async (text: string) => {
+    if (stage.at !== 'closed') teach.close();
     dispatch({ kind: 'person_said', text });
     if (hasMarks) await clearMarks();
     try {
@@ -273,9 +281,22 @@ export function App() {
         aiName={aiName}
         aiReady={aiReady}
         answering={chat.status === 'question'}
-        working={active}
-        waiting={chat.status === 'approval'}
-        phase={doingNow(chat)}
+        working={active || repeating}
+        waiting={chat.status === 'approval' || (repeating && stage.paused !== null)}
+        phase={
+          stage.at === 'teaching'
+            ? stage.acts.length === 0
+              ? 'Mostre a tarefa'
+              : stage.acts.length === 1 ? '1 passo' : `${stage.acts.length} passos`
+            : repeating
+              ? stage.paused
+                ? 'Esperando você'
+                : stage.total > 1 ? `Repetindo ${stage.index + 1} de ${stage.total}` : stage.now
+              : doingNow(chat)
+        }
+        teaching={stage.at === 'teaching' ? { onFinish: teach.finish, onCancel: teach.cancel, ending: stage.ending } : null}
+        repeating={repeating}
+        onTeach={teach.openList}
         stopShortcut={stopShortcut}
         canStartOver={chat.items.length > 0}
         onStop={() => void bridge.stopAgent()}
@@ -296,7 +317,9 @@ export function App() {
           onDecision={decide}
         />
       )}
-      {noNotes ? (
+      {stage.at !== 'closed' || teach.problem ? (
+        <Teaching teach={teach} />
+      ) : noNotes ? (
         <Welcome
           suggest={emptyField && chat.items.length === 0}
           aiReady={aiReady}
@@ -307,6 +330,7 @@ export function App() {
           onOpenPane={openPane}
           onReopen={reopen}
           onInstall={install}
+          onTeach={teach.openList}
           onPickIdea={(text, mode) => {
             if (mode !== config.mode) changeMode(mode);
             setDraft((d) => ({ text, id: d.id + 1 }));

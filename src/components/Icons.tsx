@@ -86,6 +86,13 @@ export const IconNew = () => (
     <path d="M12 5v14M5 12h14" />
   </Icon>
 );
+/** Gravar: o que a pessoa faz vira os passos. */
+export const IconTeach = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="8.5" />
+    <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" />
+  </Icon>
+);
 export const IconStop = () => (
   <Icon>
     <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />

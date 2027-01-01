@@ -1,6 +1,6 @@
 import type { AgentMode, PermissionStatus } from '../types/opendive';
 import { permissionItems } from '../lib/permissions';
-import { IconCheck } from './Icons';
+import { IconCheck, IconTeach } from './Icons';
 import { MODES } from './Bar';
 import { Note } from './Notes';
 
@@ -21,6 +21,7 @@ interface WelcomeProps {
   onOpenPane: (pane: string) => void;
   onReopen: () => void;
   onInstall: () => void;
+  onTeach: () => void;
   onPickIdea: (text: string, mode: AgentMode) => void;
 }
 
@@ -105,6 +106,12 @@ export function Welcome(props: WelcomeProps) {
           </li>
         );
       })}
+        <li>
+          <button type="button" onClick={props.onTeach}>
+            <IconTeach />
+            Ensinar uma tarefa para eu repetir
+          </button>
+        </li>
       </ul>
     </Note>
   );

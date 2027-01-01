@@ -43,6 +43,9 @@ impl PlatformController for BehindBar {
     async fn open_permission_pane(&self, permission: &str) -> Result<(), String> {
         self.mac.open_permission_pane(permission).await
     }
+    fn watch_person(&self, tell: crate::macos::Acts) -> Result<crate::macos::Watching, String> {
+        self.mac.watch_person(tell)
+    }
     fn can_see_screen(&self) -> bool {
         self.mac.can_see_screen()
     }

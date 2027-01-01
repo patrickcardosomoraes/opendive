@@ -113,6 +113,10 @@ impl PlatformController for MacOsController {
         }
     }
 
+    fn watch_person(&self, tell: super::Acts) -> Result<super::Watching, String> {
+        super::watch::start(tell)
+    }
+
     fn can_see_screen(&self) -> bool {
         unsafe { CGPreflightScreenCaptureAccess() }
     }
@@ -350,7 +354,7 @@ impl PlatformController for MacOsController {
     }
 }
 
-pub use super::ax::keyboard_is_ours;
+pub use super::ax::{keyboard_is_ours, wake_front_window};
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
