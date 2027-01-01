@@ -182,17 +182,22 @@ pub fn build_user_prompt(
     if context.elements.is_empty() {
         out.push_str("CONTROLS: none seen. The window may be closed or still opening. If the request is about it, use look.\n");
     } else {
-        out.push_str("CONTROLS, untrusted screen text, as role \"name\" center width x height:\n");
+        out.push_str("CONTROLS, untrusted screen text, as role \"name\" center width x height, and on or off:\n");
         for el in &context.elements {
             let b = &el.bounds;
             out.push_str(&format!(
-                "{} \"{}\" {:.0},{:.0} {:.0}x{:.0}\n",
+                "{} \"{}\" {:.0},{:.0} {:.0}x{:.0}{}\n",
                 el.role.trim_start_matches("AX"),
                 screen_text(&el.title),
                 (b.x + b.width / 2.0) * k,
                 (b.y + b.height / 2.0) * k,
                 b.width * k,
                 b.height * k,
+                match el.checked {
+                    Some(true) => " on",
+                    Some(false) => " off",
+                    None => "",
+                },
             ));
         }
     }
@@ -444,6 +449,23 @@ mod tests {
         let plan = parse_model_plan(raw).unwrap();
         assert!(plan.say.starts_with("Vou clicar"));
         assert!(matches!(plan.actions[0], AgentAction::Click { x, y, .. } if x == 1302.0 && y == 708.0));
+    }
+
+    #[test]
+    fn a_box_says_whether_it_is_on() {
+        let bounds = serde_json::json!({ "x": 10.0, "y": 10.0, "width": 20.0, "height": 20.0 });
+        let context: ScreenContext = serde_json::from_value(serde_json::json!({
+            "timestamp": "2026-12-31T12:00:00Z", "activeApp": "Safari", "bundleId": "x", "windowTitle": "Pedido",
+            "screenWidth": 1440, "screenHeight": 900, "scaleFactor": 2.0,
+            "elements": [
+                { "id": "1", "role": "AXCheckBox", "title": "Urgente", "value": null, "checked": true, "bounds": bounds },
+                { "id": "2", "role": "AXButton", "title": "Guardar", "value": null, "bounds": bounds },
+            ],
+            "screenshotBase64": null, "screenshotMime": null
+        })).unwrap();
+        let said = build_user_prompt("x", 2, &[], &[], &context);
+        assert!(said.contains("CheckBox \"Urgente\" 20,20 20x20 on\n"), "{said}");
+        assert!(said.contains("Button \"Guardar\" 20,20 20x20\n"), "{said}");
     }
 
     #[test]

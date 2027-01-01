@@ -91,9 +91,12 @@ pub struct Inspection {
 /// at every look would keep the pages empty forever. Each open browser is asked once, and again only
 /// when it still has nothing to show a good while later.
 const ASK_AGAIN: Duration = Duration::from_secs(6);
+const BROWSER: &str = "AXEnhancedUserInterface";
+/// For apps made with Electron. The others ignore it.
+const ELECTRON: &str = "AXManualAccessibility";
 static ASKED: Mutex<Vec<(i32, Instant)>> = Mutex::new(Vec::new());
 
-fn ask_for_pages(pid: i32, again: bool) {
+fn ask_for_pages(pid: i32, how: &str, again: bool) {
     let mut asked = ASKED.lock().unwrap();
     match asked.iter_mut().find(|(p, _)| *p == pid) {
         Some((_, at)) if again && at.elapsed() > ASK_AGAIN => *at = Instant::now(),
@@ -102,7 +105,7 @@ fn ask_for_pages(pid: i32, again: bool) {
     }
     let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
     unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4) };
-    app.turn_on("AXEnhancedUserInterface");
+    app.turn_on(how);
 }
 
 /// Browsers open behind other windows are asked ahead of time: the two seconds pass while the
@@ -112,7 +115,7 @@ fn ask_open_browsers() {
     for app in (0..running.count()).map(|i| running.objectAtIndex(i)) {
         let is_chromium = app.bundleIdentifier().is_some_and(|b| is_chromium(&b.to_string()));
         if is_chromium && app.processIdentifier() > 0 {
-            ask_for_pages(app.processIdentifier(), false);
+            ask_for_pages(app.processIdentifier(), BROWSER, false);
         }
     }
 }
@@ -170,6 +173,11 @@ pub(super) fn text(value: Option<&CFType>) -> String {
         .and_then(|v| v.downcast::<CFString>())
         .map(|s| s.to_string().trim().to_string())
         .unwrap_or_default()
+}
+
+fn is_on(value: &CFType) -> Option<bool> {
+    let number = value.downcast::<CFNumber>().and_then(|n| n.to_i32()).map(|n| n != 0);
+    number.or_else(|| value.downcast::<CFBoolean>().map(bool::from))
 }
 
 pub(super) fn children(value: Option<&CFType>) -> Vec<Element> {
@@ -568,8 +576,7 @@ pub fn inspect(max_elements: usize, target: Option<i32>) -> Result<Inspection, S
     }
     ask_open_browsers();
     if max_elements > 0 && !is_chromium(&bundle_id) {
-        // Apps made with Electron. The others ignore it.
-        app.turn_on("AXManualAccessibility");
+        ask_for_pages(pid, ELECTRON, false);
     }
     let window = ["AXFocusedWindow", "AXMainWindow"]
         .iter()
@@ -600,8 +607,8 @@ pub fn inspect(max_elements: usize, target: Option<i32>) -> Result<Inspection, S
             .filter(|_| max_elements > 0)
             .map(|w| read_window(w, max_elements, bundle_id == SYSTEM_SETTINGS))
             .unwrap_or_default();
-    if max_elements > 0 && page.is_none() && is_chromium(&bundle_id) {
-        ask_for_pages(pid, true);
+    if max_elements > 0 && page.is_none() {
+        ask_for_pages(pid, if is_chromium(&bundle_id) { BROWSER } else { ELECTRON }, true);
     }
     Ok(Inspection {
         active_app,
@@ -620,6 +627,7 @@ pub(super) struct Node {
     pub(super) role: String,
     title: String,
     value: String,
+    checked: Option<bool>,
     pub(super) bounds: Option<Rect>,
     pub(super) children: Vec<Element>,
 }
@@ -643,6 +651,7 @@ impl Reader {
                 .find(|t| !t.is_empty())
                 .unwrap_or_default(),
             value: text(at(3).as_ref()),
+            checked: at(3).as_ref().and_then(is_on),
             bounds: frame(at(4).as_ref(), at(5).as_ref()),
             children: children(at(6).as_ref()),
         })
@@ -662,6 +671,7 @@ impl Node {
             role: self.role.clone(),
             title: title.chars().take(120).collect(),
             value: (!value.is_empty()).then_some(value.clone()),
+            checked: self.checked.filter(|_| ["AXCheckBox", "AXRadioButton"].contains(&self.role.as_str())),
             bounds,
         })
     }

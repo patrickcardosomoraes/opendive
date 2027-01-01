@@ -245,6 +245,7 @@ mod tests {
                     role: role.to_string(),
                     title: title.to_string(),
                     value: Some("valor digitado".into()),
+                    checked: None,
                     bounds: Rect { x: 100.0 * i as f64, y: 20.0, width: 80.0, height: 20.0 },
                 })
                 .collect(),

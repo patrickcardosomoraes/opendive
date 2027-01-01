@@ -542,7 +542,7 @@ impl AgentRuntime {
             (c.active_app.clone(), c.window_title.clone(), c.work_frame.clone(), names)
         };
         let content = |c: &ScreenContext| {
-            let controls: Vec<_> = c.elements.iter().map(|e| (e.role.clone(), e.title.clone(), e.value.clone(), e.bounds.clone())).collect();
+            let controls: Vec<_> = c.elements.iter().map(|e| (e.role.clone(), e.title.clone(), e.value.clone(), e.checked, e.bounds.clone())).collect();
             (controls, c.page.clone(), c.focus.clone())
         };
         let start = Instant::now();

@@ -64,6 +64,7 @@ impl TestNotes {
             role: role.into(),
             title,
             value: None,
+            checked: None,
             bounds: Rect { x: 80.0, y: 160.0 + 40.0 * id as f64, width: 120.0, height: 24.0 },
         };
         let page = |text: String| WebPage { text, loading: false, cut: false };
@@ -182,6 +183,7 @@ impl SimulatedMacController {
             role: role.into(),
             title: text.into(),
             value: None,
+            checked: None,
             bounds: Rect { x, y: 400.0, width: 80.0, height: 28.0 },
         };
         Some(match app {
@@ -357,6 +359,7 @@ impl PlatformController for SimulatedMacController {
                 role: "AXButton".into(),
                 title: "Share".into(),
                 value: None,
+                checked: None,
                 bounds: Rect { x: 1320.0, y: 54.0, width: 78.0, height: 32.0 },
             },
             UiElement {
@@ -364,6 +367,7 @@ impl PlatformController for SimulatedMacController {
                 role: "AXButton".into(),
                 title: "Export PNG".into(),
                 value: None,
+                checked: None,
                 bounds: Rect { x: 1210.0, y: 690.0, width: 184.0, height: 36.0 },
             },
             UiElement {
@@ -371,6 +375,7 @@ impl PlatformController for SimulatedMacController {
                 role: "AXTextField".into(),
                 title: "Search Layers".into(),
                 value: Some("Hero Frame".into()),
+                checked: None,
                 bounds: Rect { x: 24.0, y: 96.0, width: 210.0, height: 28.0 },
             },
             UiElement {
@@ -378,6 +383,7 @@ impl PlatformController for SimulatedMacController {
                 role: "AXMenuItem".into(),
                 title: "Layer Mask".into(),
                 value: None,
+                checked: None,
                 bounds: Rect { x: 420.0, y: 188.0, width: 140.0, height: 26.0 },
             },
         ];

@@ -404,6 +404,7 @@ mod tests {
             role: role.into(),
             title: title.into(),
             value: None,
+            checked: None,
             bounds: Default::default(),
         };
         // As a real Mac describes it.
@@ -429,6 +430,7 @@ mod tests {
             role: role.into(),
             title: title.into(),
             value: None,
+            checked: None,
             bounds: Default::default(),
         };
         let screen = |elements| ScreenContext { elements, ..Default::default() };

@@ -80,7 +80,7 @@ def behind(asked, goal, turn):
     if "botão direito" in goal:
         if turn == 1:
             return plan("Vou abrir o Finder.", app("Finder"))
-        if "clicar" in done.lower() and turn > 2:
+        if "direito" in done and turn > 2:
             return plan("Abri o menu.", done=True)
         at = press(asked, "Documents") or press(asked, "Applications")
         return plan("Vou abrir o menu.", {**at[0], "button": "right"}) if at else plan("Não achei a pasta.", done=True)

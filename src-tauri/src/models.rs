@@ -395,6 +395,9 @@ pub struct UiElement {
     pub role: String,
     pub title: String,
     pub value: Option<String>,
+    /// A box or an option, on or off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
     pub bounds: Rect,
 }
 

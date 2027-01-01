@@ -607,6 +607,7 @@ mod tests {
                     role: "AXLink".into(),
                     title: l.to_string(),
                     value: None,
+                    checked: None,
                     bounds: Rect { x: 10.0, y: 40.0 * i as f64, width: 90.0, height: 20.0 },
                 })
                 .collect(),
