@@ -463,12 +463,15 @@ pub async fn wake_front_window() {
             return true;
         }
         if let Some(window) = app.attribute("AXMainWindow").and_then(|w| Element::from_type(&w)) {
+            // Each element has its own limit, and an app that is busy must not hold the demonstration.
+            unsafe { AXUIElementSetMessagingTimeout(window.0.as_CFTypeRef(), 0.3) };
             let raise = CFString::new("AXRaise");
             unsafe { AXUIElementPerformAction(window.0.as_CFTypeRef(), raise.as_concrete_TypeRef()) };
         }
         false
     };
-    for _ in 0..10 {
+    let deadline = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < deadline {
         if front() == Some(pid) && has_keyboard() {
             return;
         }

@@ -12,6 +12,13 @@ mao() { "$OUT/mao" "$@"; }
 foto() { screencapture -x "$OUT/ensinar-$1.png"; }
 certo() { echo "  certo: $1"; }
 frente() { lsappinfo info -only name "$(lsappinfo front)" | cut -d'"' -f4; }
+# Um aviso do próprio macOS pode aparecer no meio e ficar na frente de tudo: diz qual era e o fecha.
+aviso() {
+  local p; p="$(pgrep -x UserNotificationCenter)" || return 0
+  [ "$(frente)" = UserNotificationCenter ] || return 0
+  echo "  aviso do macOS fechado: $(mao texts "$p" | cut -d' ' -f5- | sort -u | cut -c1-160 | paste -sd'|' -)"
+  kill "$p"; sleep 1; open -a "Safari"; sleep 1
+}
 errado() { echo "  ERRADO: $1 (na frente: $(frente))"; FALHAS=$((FALHAS + 1)); mao texts "$PID" | cut -d' ' -f5- | sort -u | cut -c1-90 | paste -sd'|' - | sed 's/^/      /'; }
 todos() { mao texts "$PID" | grep -F -- "$1"; }
 tem() { if [ -n "$(todos "$1")" ]; then certo "${2:-aparece} \"$1\""; else errado "não aparece \"$1\""; fi; }
@@ -43,12 +50,16 @@ espera "Pergunte ou peça" 20; sleep 1
 read -r X Y _ <<< "$(todos "Pergunte ou peça" | head -1)"; X=$((X + 30)); Y=$((Y + 11))
 
 comeca() {
+  aviso
   mao click "$X" "$Y"; sleep 0.8; aperta "Ensinar uma tarefa para eu repetir"; sleep 1
-  aperta "Ensinar uma tarefa"; espera "Faça a tarefa com um item" 5; sleep 1.5
+  aperta "Ensinar uma tarefa"; local antes; antes=$(date +%s)
+  # A tela de antes também diz "Faça a tarefa com um item": o que prova que começou é o botão Terminar.
+  espera "AXButton Terminar" 12 && echo "  começou em cerca de $(($(date +%s) - antes)) s" || { errado "a demonstração não começou"; tail -5 "$OUT/ensinar.log"; }
+  sleep 1; aviso
 }
 echo "== mostrar uma vez"
 comeca; tem "Faça a tarefa com um item"
-read -r x y w h <<< "$(na_pagina "Nota 1042")"; echo "  janelas do Safari: $(osascript -e 'tell application "Safari" to get {name, bounds} of windows' 2>&1 | cut -c1-200)"
+read -r x y w h <<< "$(na_pagina "Nota 1042")"; echo "  antes do clique, na frente: $(frente)"
 meio "$x" "$y" "$w" "$h"
 for t in $(seq 1 24); do sleep 0.33; [ -n "$(safari | grep "Nota fiscal 1042")" ] && break; done
 if [ -n "$(safari | grep "Nota fiscal 1042")" ]; then certo "a nota abriu (volta $t)"; else
