@@ -182,8 +182,9 @@ async fn after_a_no_nobody_else_gets_to_ask_for_a_while() {
 #[tokio::test]
 async fn a_wrong_key_and_a_name_that_is_known_are_not_enough() {
     let s = scene();
-    s.connect("claude-code").await;
-    s.agents.door.lock().unwrap().welcome = None;
+    let key = s.connect("claude-code").await;
+    // Its first request with the key is the end of the welcome.
+    assert!(s.ask("claude-code", Some(&key), Ask::SeeScreen {}).await.new_key.is_none());
     for key in [None, Some(""), Some("0123")] {
         assert_eq!(refused(&s.ask("claude-code", key, run("abra o Mail")).await), Why::WaitingForPerson);
     }

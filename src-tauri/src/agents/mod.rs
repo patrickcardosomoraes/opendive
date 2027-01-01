@@ -281,6 +281,10 @@ impl Agents {
                         agent.last_seen = Some(Utc::now());
                         let new_key = (key != Some(agent.key.as_str())).then(|| agent.key.clone());
                         let guest = Guest { id: agent.id.clone(), name: agent.name.clone(), new_key };
+                        // It has its key: from now on the name alone opens nothing.
+                        if guest.new_key.is_none() {
+                            door.welcome.take_if(|(name, _)| *name == guest.name);
+                        }
                         self.save(&door);
                         return Ok(guest);
                     }
