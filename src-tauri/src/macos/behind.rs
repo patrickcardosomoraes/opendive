@@ -1,0 +1,575 @@
+//! Working in an app that is not in front: the person's mouse, keyboard and clipboard stay with them.
+//!
+//! What macOS takes in an app behind, tried on macOS 26 with Safari, Chrome, an Electron app and the
+//! apps of the Mac: pressing a control and choosing a menu item by Accessibility, and keys sent straight
+//! to the app. Clicks sent straight to the app are lost, and so is ⌘ with a letter. Where none of these
+//! serves, the answer is `NEEDS_FRONT`, and nobody takes the mouse without asking.
+
+use super::ax::{self, Element, Reader, AXUIElementSetMessagingTimeout, CANNOT_COMPLETE};
+use super::NEEDS_FRONT;
+use core_foundation::array::{CFArray, CFArrayRef};
+use core_foundation::base::{CFType, CFTypeRef, TCFType};
+use core_foundation::boolean::CFBoolean;
+use core_foundation::number::CFNumber;
+use core_foundation::string::{CFString, CFStringRef};
+use core_graphics::event::{CGEvent, CGEventFlags, CGKeyCode};
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXUIElementCopyActionNames(el: CFTypeRef, out: *mut CFArrayRef) -> i32;
+    fn AXUIElementIsAttributeSettable(el: CFTypeRef, name: CFStringRef, out: *mut u8) -> i32;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+}
+
+const TEXT_ROLES: [&str; 4] = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"];
+const RETURN: CGKeyCode = 36;
+const PAGE_UP: CGKeyCode = 116;
+const PAGE_DOWN: CGKeyCode = 121;
+
+// MARK: one app
+
+fn app_of(pid: i32) -> Element {
+    let app = Element(unsafe { CFType::wrap_under_create_rule(ax::AXUIElementCreateApplication(pid)) });
+    unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 1.0) };
+    app
+}
+
+fn role(element: &Element) -> String {
+    ax::text(element.attribute("AXRole").as_ref())
+}
+
+fn parent(element: &Element) -> Option<Element> {
+    element.attribute("AXParent").and_then(|p| Element::from_type(&p))
+}
+
+fn window_of(app: &Element) -> Option<Element> {
+    ["AXFocusedWindow", "AXMainWindow"]
+        .iter()
+        .find_map(|name| app.attribute(name).and_then(|w| Element::from_type(&w)))
+        .or_else(|| ax::children(app.attribute("AXWindows").as_ref()).into_iter().next())
+}
+
+fn is_off(element: &Element) -> bool {
+    element.attribute("AXEnabled").and_then(|v| v.downcast::<CFBoolean>()).map(bool::from) == Some(false)
+}
+
+fn perform(element: &Element, action: &str) -> bool {
+    let action = CFString::new(action);
+    let status = unsafe { ax::AXUIElementPerformAction(element.0.as_CFTypeRef(), action.as_concrete_TypeRef()) };
+    // Busy with what it opened, the app may not answer in time. The screen tells the rest.
+    status == 0 || status == CANNOT_COMPLETE
+}
+
+fn can(element: &Element, action: &str) -> bool {
+    let mut out: CFArrayRef = std::ptr::null();
+    if unsafe { AXUIElementCopyActionNames(element.0.as_CFTypeRef(), &mut out) } != 0 || out.is_null() {
+        return false;
+    }
+    let names: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(out) };
+    let found = names.iter().any(|name| *name == action);
+    found
+}
+
+fn set(element: &Element, name: &str, value: CFTypeRef) -> bool {
+    let name = CFString::new(name);
+    let mut settable = 0;
+    unsafe {
+        AXUIElementIsAttributeSettable(element.0.as_CFTypeRef(), name.as_concrete_TypeRef(), &mut settable) == 0
+            && settable != 0
+            && ax::AXUIElementSetAttributeValue(element.0.as_CFTypeRef(), name.as_concrete_TypeRef(), value) == 0
+    }
+}
+
+fn turn(element: &Element, name: &str) -> bool {
+    set(element, name, CFBoolean::true_value().as_CFTypeRef())
+}
+
+/// The page that the element is in.
+fn page_of(element: &Element) -> Option<Element> {
+    let mut at = Element(element.0.clone());
+    for _ in 0..80 {
+        match role(&at).as_str() {
+            "AXWebArea" => return Some(at),
+            "AXWindow" | "AXApplication" | "" => return None,
+            _ => at = parent(&at)?,
+        }
+    }
+    None
+}
+
+/// What the app itself says that is at a point, and if it does not say, the smallest thing there.
+fn element_at(app: &Element, x: f64, y: f64) -> Option<Element> {
+    let mut out: CFTypeRef = std::ptr::null();
+    let status = unsafe { ax::AXUIElementCopyElementAtPosition(app.0.as_CFTypeRef(), x as f32, y as f32, &mut out) };
+    if status == 0 && !out.is_null() {
+        let hit = Element(unsafe { CFType::wrap_under_create_rule(out) });
+        let there = ax::frame(hit.attribute("AXPosition").as_ref(), hit.attribute("AXSize").as_ref());
+        let says_little = ["AXWindow", "AXWebArea", "AXGroup", "AXScrollArea", "AXSplitGroup", ""].contains(&role(&hit).as_str());
+        if !says_little && there.is_some_and(|f| ax::inside(&f, x, y)) {
+            return Some(hit);
+        }
+    }
+    let reader = Reader::new();
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    let mut best: Option<(f64, Element)> = None;
+    let mut queue = VecDeque::from([window_of(app)?]);
+    let mut seen = 0;
+    while let Some(element) = queue.pop_front() {
+        seen += 1;
+        if seen > 5000 || Instant::now() > deadline {
+            break;
+        }
+        let Some(node) = reader.read(&element) else { continue };
+        if let Some(b) = node.bounds.as_ref().filter(|b| b.width > 1.0 && b.height > 1.0 && ax::inside(b, x, y)) {
+            let area = b.width * b.height;
+            if best.as_ref().is_none_or(|(smallest, _)| area <= *smallest) {
+                best = Some((area, element));
+            }
+        }
+        queue.extend(node.children.into_iter().take(400));
+    }
+    best.map(|(_, element)| element)
+}
+
+/// Presses what is at a point of an app, without the mouse.
+pub fn press(pid: i32, x: f64, y: f64, clicks: u32) -> Result<String, String> {
+    let app = app_of(pid);
+    let done = Ok(format!("Botão acionado em ({x:.0}, {y:.0}), em segundo plano"));
+    if clicks <= 1 {
+        // The same tree that gave the position. It also reaches the panels about saving.
+        let window = window_of(&app).ok_or("O app não tem nenhuma janela aberta agora.")?;
+        if let Some(button) = ax::button_at(window, x, y) {
+            if is_off(&button) {
+                return Err("Este botão está desativado agora.".to_string());
+            }
+            return if perform(&button, "AXPress") { done } else { Err(NEEDS_FRONT.to_string()) };
+        }
+    }
+    let hit = element_at(&app, x, y).ok_or(NEEDS_FRONT)?;
+    let in_page = page_of(&hit).is_some();
+    let mut at = hit;
+    for _ in 0..8 {
+        let kind = role(&at);
+        if kind == "AXWindow" || kind == "AXWebArea" || kind == "AXApplication" {
+            break;
+        }
+        if clicks >= 2 {
+            if can(&at, "AXOpen") && perform(&at, "AXOpen") {
+                return done;
+            }
+        } else if TEXT_ROLES.contains(&kind.as_str()) {
+            return if turn(&at, "AXFocused") { Ok("Campo pronto para escrever, em segundo plano".into()) } else { Err(NEEDS_FRONT.to_string()) };
+        } else if is_off(&at) && kind != "AXStaticText" && kind != "AXImage" {
+            return Err("Este botão está desativado agora.".to_string());
+        } else if kind == "AXRow" && turn(&at, "AXSelected") {
+            return done;
+        } else if (in_page || can(&at, "AXPress")) && perform(&at, "AXPress") {
+            // In a page, also what is not a button takes it, and the page gets a click like any other.
+            return done;
+        }
+        match parent(&at) {
+            Some(up) => at = up,
+            None => break,
+        }
+    }
+    Err(NEEDS_FRONT.to_string())
+}
+
+// MARK: keys
+
+fn send(pid: i32, code: CGKeyCode, letter: Option<&str>, flags: CGEventFlags) -> Result<(), String> {
+    let failed = |_| "Não consegui criar a tecla para enviar.".to_string();
+    let source = CGEventSource::new(CGEventSourceStateID::Private).map_err(failed)?;
+    for down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.clone(), code, down).map_err(failed)?;
+        // Always said, so that a ⌘ held by the person in their own app does not come along.
+        event.set_flags(flags);
+        if let Some(letter) = letter {
+            event.set_string(letter);
+        }
+        event.post_to_pid(pid);
+    }
+    Ok(())
+}
+
+fn focused(app: &Element) -> Option<Element> {
+    app.attribute("AXFocusedUIElement").and_then(|e| Element::from_type(&e))
+}
+
+fn value(element: &Element) -> String {
+    element.attribute("AXValue").and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// Writes in the field that has the focus inside of the app. Nothing goes through the clipboard.
+pub async fn write(pid: i32, text: String, press_enter: bool) -> Result<String, String> {
+    let written = text.chars().count();
+    let (mut done, in_page) = {
+        let app = app_of(pid);
+        let field = focused(&app).filter(|f| TEXT_ROLES.contains(&role(f).as_str()));
+        let field = field.ok_or("Nenhum campo está pronto para receber o texto. Clique no campo certo antes de escrever.")?;
+        let in_page = page_of(&field).is_some();
+        // Apps of the Mac take the whole text at once, as if it had been pasted.
+        let done = !in_page && !is_browser(pid) && {
+            let before = value(&field);
+            set(&field, "AXSelectedText", CFString::new(&text).as_CFTypeRef())
+                && (0..8).any(|_| {
+                    std::thread::sleep(Duration::from_millis(25));
+                    value(&field) != before
+                })
+        };
+        (done, in_page)
+    };
+    done |= text.is_empty();
+    if !done {
+        for letter in text.chars() {
+            match letter {
+                // In a page, Return alone often sends the message that is still being written.
+                '\n' if in_page => send(pid, RETURN, None, CGEventFlags::CGEventFlagShift)?,
+                '\n' => send(pid, RETURN, None, CGEventFlags::empty())?,
+                '\r' => {}
+                '\t' => send(pid, 48, None, CGEventFlags::empty())?,
+                _ => send(pid, 0, Some(&letter.to_string()), CGEventFlags::empty())?,
+            }
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+    }
+    if press_enter {
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        send(pid, RETURN, None, CGEventFlags::empty())?;
+    }
+    Ok(format!("Texto inserido ({written} caracteres), em segundo plano"))
+}
+
+/// The Calculator has no field: it takes the keys of the sum.
+pub async fn type_codes(pid: i32, codes: Vec<(CGKeyCode, CGEventFlags)>) -> Result<(), String> {
+    for (code, flags) in codes {
+        send(pid, code, None, flags)?;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Ok(())
+}
+
+fn is_browser(pid: i32) -> bool {
+    bundle_of(pid).is_some_and(|id| ax::is_chromium(&id))
+}
+
+fn bundle_of(pid: i32) -> Option<String> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?.bundleIdentifier().map(|id| id.to_string())
+}
+
+pub fn is_app(pid: i32, bundle: &str) -> bool {
+    bundle_of(pid).as_deref() == Some(bundle)
+}
+
+/// A shortcut is the menu item that has it. Without one, the keys go to the app.
+pub fn shortcut(pid: i32, code: CGKeyCode, letter: &str, flags: CGEventFlags) -> Result<String, String> {
+    let app = app_of(pid);
+    let command = flags.contains(CGEventFlags::CGEventFlagCommand);
+    if command || flags.contains(CGEventFlags::CGEventFlagControl) {
+        // macOS counts from ⌘ alone: 1 is shift, 2 is option, 4 is control, 8 is no ⌘.
+        let mut wanted = if command { 0 } else { 8 };
+        for (flag, n) in [
+            (CGEventFlags::CGEventFlagShift, 1),
+            (CGEventFlags::CGEventFlagAlternate, 2),
+            (CGEventFlags::CGEventFlagControl, 4),
+        ] {
+            wanted |= if flags.contains(flag) { n } else { 0 };
+        }
+        let mut item = menu_item(&app, code, letter, wanted);
+        // Going back and forward in a browser: the menu only has one of the two ways.
+        if item.is_none() && wanted == 0 {
+            item = match letter {
+                "left" => menu_item(&app, 33, "[", 0),
+                "right" => menu_item(&app, 30, "]", 0),
+                _ => None,
+            };
+        }
+        if let Some(item) = item {
+            if is_off(&item) {
+                return Err("Este comando está desativado no menu do app agora.".to_string());
+            }
+            if perform(&item, "AXPress") {
+                return Ok("Comando do menu acionado, em segundo plano".to_string());
+            }
+        }
+    }
+    let single = letter.chars().count() == 1;
+    send(pid, code, single.then_some(letter), flags)?;
+    Ok("Teclas enviadas ao app, em segundo plano".to_string())
+}
+
+fn menu_item(app: &Element, code: CGKeyCode, letter: &str, wanted: i32) -> Option<Element> {
+    let bar = app.attribute("AXMenuBar").and_then(|m| Element::from_type(&m))?;
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    // The first one is the menu of the Mac itself.
+    let mut queue: VecDeque<(Element, u8)> =
+        ax::children(bar.attribute("AXChildren").as_ref()).into_iter().skip(1).map(|e| (e, 0)).collect();
+    let number = |element: &Element, name: &str| {
+        element.attribute(name).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i32())
+    };
+    let names = CFArray::from_CFTypes(&["AXMenuItemCmdChar", "AXMenuItemCmdVirtualKey", "AXChildren"].map(CFString::new));
+    while let Some((element, depth)) = queue.pop_front() {
+        if Instant::now() > deadline {
+            break;
+        }
+        let Some(values) = element.attributes(&names) else { continue };
+        let at = |i: isize| values.get(i).map(|v| v.clone());
+        let key = ax::text(at(0).as_ref());
+        let by_letter = !key.is_empty() && key.to_lowercase() == letter.to_lowercase();
+        let by_code = letter.chars().count() > 1
+            && at(1).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i32()) == Some(i32::from(code));
+        if (by_letter || by_code) && number(&element, "AXMenuItemCmdModifiers").unwrap_or(0) == wanted {
+            return Some(element);
+        }
+        if depth < 4 {
+            queue.extend(ax::children(at(2).as_ref()).into_iter().map(|e| (e, depth + 1)));
+        }
+    }
+    None
+}
+
+// MARK: scrolling
+
+fn number(element: &Element, name: &str) -> Option<f64> {
+    element.attribute(name).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64())
+}
+
+/// Moves what is at a point up or down. A positive `delta_y` goes up, like the wheel.
+pub async fn scroll(pid: i32, x: f64, y: f64, delta_x: i32, delta_y: i32) -> Result<String, String> {
+    if delta_y == 0 && delta_x != 0 {
+        return Err(NEEDS_FRONT.to_string());
+    }
+    let (down, amount) = (delta_y < 0, f64::from(delta_y.abs()));
+    let ok = || Ok(format!("Rolei a tela para {}, em segundo plano", if down { "baixo" } else { "cima" }));
+    let pages = {
+        let app = app_of(pid);
+        let hit = element_at(&app, x, y).or_else(|| window_of(&app)).ok_or(NEEDS_FRONT)?;
+        let page = page_of(&hit);
+        let mut height = 600.0;
+        let mut at = Some(hit);
+        for _ in 0..80 {
+            let Some(here) = at else { break };
+            if let Some(bar) = here.attribute("AXVerticalScrollBar").and_then(|b| Element::from_type(&b)) {
+                let size = |e: &Element| ax::frame(e.attribute("AXPosition").as_ref(), e.attribute("AXSize").as_ref()).map(|f| f.height);
+                let shown = size(&here).unwrap_or(height);
+                height = shown.max(100.0);
+                let inside = ax::children(here.attribute("AXContents").as_ref());
+                let whole = inside.iter().filter_map(size).fold(0.0, f64::max);
+                if let Some(before) = number(&bar, "AXValue").filter(|_| whole > shown + 1.0) {
+                    let step = amount / (whole - shown);
+                    let after = if down { before + step } else { before - step }.clamp(0.0, 1.0);
+                    if (after - before).abs() < 0.0005 {
+                        return Ok("Já está no fim: não há mais o que rolar.".to_string());
+                    }
+                    if set(&bar, "AXValue", CFNumber::from(after).as_CFTypeRef()) {
+                        std::thread::sleep(Duration::from_millis(60));
+                        if number(&bar, "AXValue").is_some_and(|now| (now - before).abs() > 0.0002) {
+                            return ok();
+                        }
+                    }
+                }
+                break;
+            }
+            at = parent(&here);
+        }
+        if let Some(page) = &page {
+            // A field that has the focus would take the key for itself.
+            turn(page, "AXFocused");
+        }
+        (amount / (height * 0.9)).ceil().clamp(1.0, 5.0) as usize
+    };
+    for _ in 0..pages {
+        send(pid, if down { PAGE_DOWN } else { PAGE_UP }, None, CGEventFlags::empty())?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    ok()
+}
+
+// MARK: who is in front
+
+/// Where the task is and where the person is.
+pub struct Place {
+    pub target: i32,
+    person: Option<i32>,
+    /// The person let this app use the screen.
+    pub lent: bool,
+    /// Until when the app may still come forward because of what was done in it.
+    watch_until: Instant,
+    ending: Option<Instant>,
+}
+
+/// Empty while no task is behind.
+pub type Spot = Arc<Mutex<Option<Place>>>;
+
+fn front() -> Option<i32> {
+    NSWorkspace::sharedWorkspace().frontmostApplication().map(|app| app.processIdentifier()).filter(|pid| *pid > 0)
+}
+
+pub fn is_front(pid: i32) -> bool {
+    front() == Some(pid)
+}
+
+pub fn is_running(pid: i32) -> bool {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some_and(|app| !app.isTerminated())
+}
+
+pub fn name_of(pid: i32) -> Option<String> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?.localizedName().map(|n| n.to_string())
+}
+
+/// Brings an app forward in the one way that macOS also takes from an app that is not in front.
+pub fn bring(pid: i32) {
+    turn(&app_of(pid), "AXFrontmost");
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
+}
+
+/// Something is about to be done in the app, and it may jump to the front because of it.
+pub fn expect_a_jump(spot: &Spot, wait: Duration) {
+    if let Some(place) = spot.lock().unwrap().as_mut() {
+        place.watch_until = Instant::now() + wait;
+    }
+}
+
+const ON_THE_LEFT: u16 = 55;
+const ON_THE_RIGHT: u16 = 54;
+const HARDWARE: i32 = 1;
+const MOUSE_DOWN: u32 = 1;
+
+/// A click on that app, near the edge where the Dock lives, or ⌘ for ⌘Tab.
+fn person_went_to(pid: i32, command_at: Option<Instant>) -> bool {
+    if command_at.is_some_and(|at| at.elapsed() < Duration::from_millis(900)) {
+        return true;
+    }
+    if unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, MOUSE_DOWN) } > 0.8 {
+        return false;
+    }
+    let Some(at) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+        .and_then(CGEvent::new)
+        .ok()
+        .map(|e| e.location())
+    else {
+        return false;
+    };
+    let screen = core_graphics::display::CGDisplay::main().bounds();
+    let edge = 90.0;
+    let by_the_dock = at.x < edge || at.y > screen.size.height - edge || at.x > screen.size.width - edge || at.y < 30.0;
+    let under = ax::windows_on_screen().into_iter().find(|w| w.frame.as_ref().is_some_and(|f| ax::inside(f, at.x, at.y)));
+    by_the_dock || under.is_some_and(|w| w.pid == pid)
+}
+
+/// Starts a task in the app that is in use now.
+pub fn start(spot: &Spot) {
+    let Some(target) = ax::app_in_use() else { return };
+    let own = std::process::id() as i32;
+    *spot.lock().unwrap() = Some(Place {
+        target,
+        person: front().filter(|pid| *pid != own).or(Some(target)),
+        lent: false,
+        watch_until: Instant::now(),
+        ending: None,
+    });
+    let spot = spot.clone();
+    tokio::spawn(async move { keep_in_front(spot, own).await });
+}
+
+/// The person's app stays in front: when the other one jumps over it, it goes back at once.
+async fn keep_in_front(spot: Spot, own: i32) {
+    let mut command_at: Option<Instant> = None;
+    loop {
+        let alert = match spot.lock().unwrap().as_ref() {
+            None => return,
+            Some(place) if place.ending.is_some_and(|at| at.elapsed() > Duration::from_millis(1500)) => break,
+            Some(place) => place.watch_until > Instant::now() || place.ending.is_some(),
+        };
+        tokio::time::sleep(Duration::from_millis(if alert { 15 } else { 90 })).await;
+        if [ON_THE_LEFT, ON_THE_RIGHT].iter().any(|key| unsafe { CGEventSourceKeyState(HARDWARE, *key) }) {
+            command_at = Some(Instant::now());
+        }
+        let Some(now) = front().filter(|pid| *pid != own) else { continue };
+        let back = {
+            let mut guard = spot.lock().unwrap();
+            let Some(place) = guard.as_mut() else { return };
+            if now != place.target {
+                // Only the person changes apps while the screen is lent, and then it is theirs again.
+                if place.lent && person_went_to(now, command_at) {
+                    place.lent = false;
+                }
+                if !place.lent {
+                    place.person = Some(now);
+                }
+                None
+            } else if place.lent || place.person == Some(now) {
+                None
+            } else if place.watch_until > Instant::now() && !person_went_to(now, command_at) {
+                place.person
+            } else {
+                place.person = Some(now);
+                None
+            }
+        };
+        if let Some(person) = back.filter(|pid| is_running(*pid)) {
+            bring(person);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+    }
+    let mut guard = spot.lock().unwrap();
+    if guard.as_ref().is_some_and(|p| p.ending.is_some()) {
+        *guard = None;
+    }
+}
+
+/// The task is over. Says in which app it was, when it is not in front.
+pub fn end(spot: &Spot) -> Option<i32> {
+    let (target, back) = {
+        let mut guard = spot.lock().unwrap();
+        let place = guard.as_mut().filter(|p| p.ending.is_none())?;
+        place.ending = Some(Instant::now());
+        let back = place.lent.then_some(place.person).flatten().filter(|pid| *pid != place.target);
+        place.lent = false;
+        place.watch_until = Instant::now() + Duration::from_millis(1500);
+        (place.target, back)
+    };
+    if let Some(person) = back.filter(|pid| is_running(*pid)) {
+        bring(person);
+        return Some(target);
+    }
+    (is_running(target) && !is_front(target)).then_some(target)
+}
+
+/// The app that `open` has just opened, by the name of its file. It can take a while the first time.
+pub async fn running_as(file: &str) -> Option<i32> {
+    let wanted = file.trim_end_matches(".app").to_lowercase();
+    for _ in 0..60 {
+        let found = {
+            let running = NSWorkspace::sharedWorkspace().runningApplications();
+            (0..running.count()).map(|i| running.objectAtIndex(i)).find(|app| {
+                let name = app.bundleURL().and_then(|u| u.lastPathComponent()).map(|n| n.to_string().to_lowercase());
+                app.processIdentifier() > 0 && name.is_some_and(|n| n.trim_end_matches(".app") == wanted)
+            }).map(|app| app.processIdentifier())
+        };
+        if found.is_some() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
+/// The file of the app that opens web pages on this Mac.
+pub fn default_browser() -> Option<String> {
+    let url = objc2_foundation::NSURL::URLWithString(&objc2_foundation::NSString::from_str("https://example.com"))?;
+    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+    app.lastPathComponent().map(|n| n.to_string())
+}

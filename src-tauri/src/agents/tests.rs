@@ -320,6 +320,7 @@ async fn after_the_person_stops_it_the_next_request_waits_for_a_yes() {
 fn approval() -> SessionEvent {
     SessionEvent::ApprovalNeeded {
         request: ApprovalRequest {
+            needs_screen: false,
             request_id: "r".into(),
             reason: String::new(),
             risk_level: "high".into(),

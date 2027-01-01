@@ -55,7 +55,30 @@ impl PlatformController for BehindBar {
     async fn capture_context(&self, picture: bool, max: usize) -> Result<ScreenContext, String> {
         self.mac.capture_context(picture, max).await
     }
+    fn go_behind(&self) {
+        self.mac.go_behind();
+    }
+    fn come_back(&self) -> Option<String> {
+        self.mac.come_back()
+    }
+    fn is_behind(&self) -> bool {
+        self.mac.is_behind()
+    }
+    async fn borrow_screen(&self) -> Result<(), String> {
+        (self.give_keyboard)().await;
+        self.mac.borrow_screen().await
+    }
+    fn is_in_sight(&self, x: f64, y: f64) -> bool {
+        self.mac.is_in_sight(x, y)
+    }
+    async fn show_last_app(&self) -> Result<(), String> {
+        self.mac.show_last_app().await
+    }
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
+        // Behind, nothing goes through the mouse or the keyboard, and the person may be writing in the bar.
+        if self.mac.is_behind() {
+            return self.mac.execute_action(action).await;
+        }
         // A click needs it too: without the keyboard, a window may take the first one only for itself.
         if matches!(action, AgentAction::TypeText { .. } | AgentAction::PressHotkey { .. } | AgentAction::Click { .. }) {
             (self.give_keyboard)().await;
@@ -103,6 +126,14 @@ mod tests {
 
         mac.execute_action(&AgentAction::OpenApp { app_name: "Notes".into() }).await.unwrap();
         assert_eq!(calls.lock().unwrap().len(), 4);
+
+        // Behind, the bar and its keyboard are left alone.
+        let untouched = (calls.lock().unwrap().len(), *given.lock().unwrap());
+        mac.go_behind();
+        mac.execute_action(&click).await.unwrap();
+        mac.execute_action(&AgentAction::TypeText { text: "oi".into(), press_enter: false }).await.unwrap();
+        assert_eq!((calls.lock().unwrap().len(), *given.lock().unwrap()), untouched);
+        mac.come_back();
 
         let before = *given.lock().unwrap();
         mac.execute_action(&AgentAction::PressHotkey { keys: vec!["cmd".into(), "n".into()] }).await.unwrap();

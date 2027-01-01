@@ -1,6 +1,6 @@
 # Uma IA de mentira, no endereço da IA local: lê os controles que o OpenDive manda e responde com planos
 # fixos. Prova o motor, a tela e os cliques de verdade, sem conta e sem chave. Não prova a qualidade de uma IA.
-import http.server, json, re, sys, time
+import http.server, json, re, sys, threading, time
 
 LOG = sys.argv[1]
 
@@ -43,7 +43,49 @@ def one_by_one(asked, said, names):
     return plan(said, done=True)
 
 
+def behind(asked, goal, turn):
+    """Tarefas que seguem atrás do que a pessoa está usando."""
+    done = asked.split("SCREEN:")[0]
+    if "formulário" in goal:
+        name = re.search(r"no (safari|chrome|electron)", goal)[1]
+        if turn == 1:
+            if name == "electron":
+                return plan("Vou abrir o app.", app("Electron"))
+            page = {"type": "open_url", "url": f"http://127.0.0.1:8897/?em={name}", "app_name": {"safari": "Safari", "chrome": "Google Chrome"}[name]}
+            return plan("Vou abrir o formulário.", page)
+        if "Guardado: Ação é ótima" in asked:
+            return plan("Guardei o formulário.", done=True)
+        if "Digitar" in done or turn > 7:
+            return plan("O formulário não guardou.", done=True)
+        field, others = press(asked, "Nome"), press(asked, "Urgente", "Guardar")
+        if not field or not others:
+            return plan("Vou esperar a página.", {"type": "wait", "ms": 700})
+        return plan("Vou preencher.", *field, write("Ação é ótima"), *others)
+    if "conta" in goal:
+        if turn == 1:
+            return plan("Vou fazer a soma.", app("Calculator"), write("12+7", True))
+        return plan("A soma está feita.", done=True)
+    if "roteiro" in goal:
+        if turn == 1:
+            return plan("Vou escrever o texto.", app("Script Editor"), keys("cmd", "n"), write("olá, ação\nsegunda linha"))
+        return plan("Escrevi o texto.", done=True)
+    if "pasta" in goal:
+        if turn == 1:
+            return plan("Vou abrir uma janela.", app("Finder"), keys("cmd", "n"))
+        return plan("Abri a janela.", done=True)
+    if "botão direito" in goal:
+        if turn == 1:
+            return plan("Vou abrir o Finder.", app("Finder"))
+        if "clicar" in done.lower() and turn > 2:
+            return plan("Abri o menu.", done=True)
+        at = press(asked, "Documents") or press(asked, "Applications")
+        return plan("Vou abrir o menu.", {**at[0], "button": "right"}) if at else plan("Não achei a pasta.", done=True)
+    return None
+
+
 def answer(asked, goal, turn):
+    if (found := behind(asked, goal, turn)) is not None:
+        return found
     now = (re.findall(r"THE PERSON NOW SAYS, and this comes first: (.*)", asked) or [""])[-1].lower()
     if "sobre" in goal:
         return one_by_one(asked, "Abri as informações deste Mac.", ["General", "About"])
@@ -85,7 +127,21 @@ class Service(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def do_GET(self):
+        out = FORM.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_POST(self):
+        if self.path == "/guardar":
+            with open(LOG + ".guardados", "ab") as log:
+                log.write(self.rfile.read(int(self.headers["Content-Length"])) + b"\n")
+            self.send_response(204)
+            self.end_headers()
+            return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         content = body["messages"][-1]["content"]
         asked = content if isinstance(content, str) else content[0]["text"]
@@ -105,4 +161,14 @@ class Service(http.server.BaseHTTPRequestHandler):
             pass
 
 
+FORM = """<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Pedido de teste</title>
+<body style="font:16px sans-serif;padding:24px"><h1>Pedido de teste</h1><p>Preencha o nome e guarde.</p>
+<p><input aria-label="Nome" style="width:240px;height:28px" autocomplete="off"></p>
+<p><label><input type="checkbox" aria-label="Urgente"> Urgente</label></p>
+<p><button onclick="salva()">Guardar</button></p><p id="r"></p>
+<script>function salva(){const n=document.querySelector('[aria-label=Nome]').value,u=document.querySelector('[type=checkbox]').checked;
+r.textContent='Guardado: '+n+(u?', urgente':'');
+fetch('http://127.0.0.1:8897/guardar',{method:'POST',body:navigator.userAgent.replace(/.*(Electron|Chrome|Safari)\\/.*/,'$1')+' | '+n+' | '+(u?'urgente':'sem pressa')+' | clique de verdade: '+event.isTrusted})}</script>"""
+
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8897), Service).serve_forever, daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Service).serve_forever()

@@ -458,6 +458,10 @@ fn launch(app: &AppHandle, config: AppConfig, goal: String, conversation: Arc<Mu
                     {
                         sync_overlay_window(&app_handle, annotations, message.as_deref());
                     }
+                    if let SessionEvent::Pointing { x, y, in_sight } = ev {
+                        point_at(&app_handle, in_sight.then_some((x, y)));
+                        return;
+                    }
                     if let Some(job) = &job {
                         agents.tasks.follow(&job.task_id, &ev);
                         if matches!(ev, SessionEvent::ApprovalNeeded { .. }) {
@@ -468,6 +472,7 @@ fn launch(app: &AppHandle, config: AppConfig, goal: String, conversation: Arc<Mu
                 })
                 .await;
 
+            point_at(&app_handle, None);
             let answer = result.unwrap_or_else(|err| err);
             let mut turns = conversation.lock().await;
             for (from_user, text) in [(true, goal), (false, answer)] {
@@ -645,6 +650,12 @@ fn place_bar(app: AppHandle, x: Option<f64>, y: Option<f64>, width: f64, height:
         .map_err(|e| e.to_string())
 }
 
+/// Brings forward the app where the last task worked.
+#[tauri::command]
+async fn show_last_app(state: State<'_, AppState>) -> Result<(), String> {
+    state.platform.show_last_app().await
+}
+
 /// Answers when the person releases the bar, with how far it went. Nothing when it was only a click.
 #[tauri::command]
 async fn drag_bar(window: tauri::WebviewWindow) -> Result<Option<(f64, f64)>, String> {
@@ -687,11 +698,58 @@ fn set_look(window: tauri::WebviewWindow, look: String) -> Result<(), String> {
     window.set_theme(theme).map_err(|e| e.to_string())
 }
 
+/// Moves the little arrow of OpenDive to where a task behind is about to act, and takes it away with None.
+/// The mouse of the person is another one, and stays where it is.
+fn point_at(app: &AppHandle, at: Option<(f64, f64)>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TURN: AtomicU64 = AtomicU64::new(0);
+    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    let Some(overlay) = app.get_webview_window("overlay") else { return };
+    let Some((x, y)) = at else {
+        let _ = app.emit("opendive://pointer", serde_json::Value::Null);
+        tauri::async_runtime::spawn(async move {
+            // It fades first.
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            if TURN.load(Ordering::SeqCst) == turn && !MARKED.load(Ordering::SeqCst) {
+                let _ = overlay.hide();
+            }
+        });
+        return;
+    };
+    let holds = |m: &tauri::Monitor| {
+        let (at, size) = (m.position().to_logical::<f64>(m.scale_factor()), m.size().to_logical::<f64>(m.scale_factor()));
+        (x >= at.x && x < at.x + size.width && y >= at.y && y < at.y + size.height).then_some((at, size))
+    };
+    let Some((origin, size)) = overlay.available_monitors().ok().and_then(|all| all.iter().find_map(holds)) else { return };
+    let _ = overlay.set_position(tauri::Position::Logical(origin));
+    let _ = overlay.set_size(tauri::Size::Logical(size));
+    #[cfg(target_os = "macos")]
+    {
+        let window = overlay.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Ok(ns) = window.ns_window() {
+                // SAFETY: this runs on the main thread, with the window alive.
+                unsafe { macos::panel::show_quietly(ns) };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = overlay.show();
+        let _ = overlay.set_ignore_cursor_events(true);
+    }
+    let _ = app.emit("opendive://pointer", serde_json::json!({ "x": x - origin.x, "y": y - origin.y }));
+}
+
+/// Marks drawn by the mode that only shows are on screen.
+static MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn sync_overlay_window(
     app: &AppHandle,
     annotations: &[OverlayAnnotation],
     message: Option<&str>,
 ) {
+    MARKED.store(!annotations.is_empty() || message.is_some(), std::sync::atomic::Ordering::SeqCst);
     let mut logical_w: Option<f64> = None;
     let mut logical_h: Option<f64> = None;
 
@@ -832,6 +890,7 @@ pub fn run() {
             prepare_ai,
             place_bar,
             drag_bar,
+            show_last_app,
             draw_blocks,
             set_look,
             open_permission_settings,

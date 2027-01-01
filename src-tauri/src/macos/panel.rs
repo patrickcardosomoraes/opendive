@@ -68,6 +68,23 @@ pub unsafe fn float(window: *mut c_void) -> bool {
     true
 }
 
+/// Shows a window over the others without touching who has the keyboard.
+///
+/// # Safety
+/// `window` is a live NSWindow.
+pub unsafe fn show_quietly(window: *mut c_void) {
+    if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
+        window.setIgnoresMouseEvents(true);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::CanJoinAllApplications
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        window.orderFrontRegardless();
+    }
+}
+
 /// The keyboard comes to the bar, and the app in front stays in front.
 ///
 /// # Safety

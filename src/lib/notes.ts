@@ -13,6 +13,8 @@ export interface Exchange {
   notices: string[];
   answer: Answer | null;
   problem: { status: 'blocked' | 'error'; text: string } | null;
+  /** O app de trás em que a tarefa terminou. */
+  place: string | null;
   live: boolean;
 }
 
@@ -31,6 +33,7 @@ export function exchangesOf(chat: Conversation): Exchange[] {
         notices: [],
         answer: null,
         problem: null,
+        place: null,
         live: false,
       });
       continue;
@@ -38,12 +41,13 @@ export function exchangesOf(chat: Conversation): Exchange[] {
     // Sem um pedido antes, só um erro ao abrir: também precisa de uma nota.
     const now =
       all.at(-1) ??
-      all[all.push({ id: item.id, request: '', from: null, during: [], said: null, steps: [], notices: [], answer: null, problem: null, live: false }) - 1];
+      all[all.push({ id: item.id, request: '', from: null, during: [], said: null, steps: [], notices: [], answer: null, problem: null, place: null, live: false }) - 1];
     if (item.kind === 'person') now.during.push(item.text);
     else if (item.kind === 'say') now.said = item.text;
     else if (item.kind === 'step') now.steps.push(item);
     else if (item.kind === 'notice') now.notices.push(item.text);
     else if (item.kind === 'answer') now.answer = item.answer;
+    else if (item.kind === 'place') now.place = item.app;
     else now.problem = { status: item.status, text: item.text };
   }
   const newest = all.at(-1);
@@ -89,9 +93,15 @@ export function stepText(step: StepItem): string {
   return step.state === 'failed' ? `Não deu certo: ${phrase}` : `Não terminei: ${phrase}`;
 }
 
+/** Cabe na barra sem cortar. */
+const FITS_IN_BAR = 30;
+
 /** O que está acontecendo agora, para a barra. */
 export function doingNow(chat: Conversation): string {
   if (chat.status === 'approval') return 'Esperando você';
   const last = chat.items.at(-1);
-  return last?.kind === 'step' && last.state === 'doing' ? stepText(last) : chat.phase;
+  const now = last?.kind === 'step' && last.state === 'doing' ? stepText(last) : chat.phase;
+  // Atrás de outra janela, só a barra diz em que app ele está.
+  const whole = chat.place ? `${now} · ${chat.place}` : now;
+  return whole.length <= FITS_IN_BAR ? whole : now;
 }

@@ -686,6 +686,7 @@ mod tests {
             screenshot_mime: None,
             focus: None,
             work_frame: None,
+            behind: false,
         }
     }
 

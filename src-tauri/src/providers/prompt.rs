@@ -117,6 +117,8 @@ fn screen_text(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'")
 }
 
+const BEHIND: &str = "BACKGROUND: the person is using another app at the same time, and this one stays behind it. Your actions reach it without their mouse, keyboard or clipboard. Click a field before type_text, and never use cmd+c, cmd+x or cmd+v: write with type_text. Use scroll on the page, not on a scroll bar. Right clicks, drags and clicks on empty places do not work here, so prefer buttons, links and menu shortcuts. Do not bring apps to the front in scripts.\n";
+
 pub fn build_user_prompt(
     goal: &str,
     step: u32,
@@ -149,6 +151,9 @@ pub fn build_user_prompt(
         f64::from(context.screen_width) * k,
         f64::from(context.screen_height) * k,
     ));
+    if context.behind {
+        out.push_str(BEHIND);
+    }
     if step == 1 {
         out.push_str("This window was already there before the request. Ignore it unless the request is about it.\n");
     }

@@ -1,4 +1,5 @@
 // Mouse, teclado e olhos para usar o app em um Mac de teste: mao click|drag|type|key|texts|stats ...
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -146,6 +147,22 @@ case "who":
   let all = AXUIElementCreateSystemWide()
   if let f = read(all, "AXFocusedApplication") { print("   teclado:", read(f as! AXUIElement, "AXTitle") as? String ?? "?") } else { print("   teclado: ninguém") }
   if let f = read(all, "AXFocusedUIElement") { print("   foco:", read(f as! AXUIElement, "AXRole") as? String ?? "?") }
+case "watch":
+  // Anota cada troca do app da frente, do lugar do mouse e da área de transferência, até ser encerrado.
+  var last = ""
+  while true {
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+    let m = CGEvent(source: nil)!.location
+    let now = "\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") | mouse \(Int(m.x)),\(Int(m.y)) | cópia \(NSPasteboard.general.changeCount)"
+    if now != last { print(String(format: "%.3f", Date().timeIntervalSince1970), now); fflush(stdout); last = now }
+  }
+case "frame":
+  // frame PID x y largura altura: põe a primeira janela do app neste lugar.
+  if let w = (read(AXUIElementCreateApplication(pid_t(n(2))), "AXWindows") as? [AXUIElement])?.first {
+    var p = CGPoint(x: n(3), y: n(4)), s = CGSize(width: n(5), height: n(6))
+    AXUIElementSetAttributeValue(w, "AXPosition" as CFString, AXValueCreate(.cgPoint, &p)!)
+    AXUIElementSetAttributeValue(w, "AXSize" as CFString, AXValueCreate(.cgSize, &s)!)
+  }
 case "screen":
   let b = CGDisplayBounds(CGMainDisplayID()); print(Int(b.width), Int(b.height))
 default: exit(2)

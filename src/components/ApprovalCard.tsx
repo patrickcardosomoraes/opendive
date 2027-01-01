@@ -25,6 +25,7 @@ export function ApprovalCard({ request, requestedBy, onDecision }: ApprovalCardP
   const context = [requestedBy && `Pedido do ${requestedBy}`, request.app && `No ${appName(request.app)}`]
     .filter(Boolean)
     .join(' · ');
+  const borrows = 'Ele só aceita isto com a janela na frente. Vou usar o mouse até terminar e depois devolvo a tela.';
 
   useEffect(() => {
     refuseRef.current?.focus({ preventScroll: true });
@@ -42,7 +43,9 @@ export function ApprovalCard({ request, requestedBy, onDecision }: ApprovalCardP
       <h2 id="ask-title">{text.question}</h2>
       <div id="ask-about">
         {text.claim && <p className="ask-claim">Segundo a IA: {text.claim}</p>}
-        {!text.claim && context && <p className="ask-claim">{context}</p>}
+        {request.needsScreen && <p className="ask-claim">{borrows}</p>}
+        {request.needsScreen && requestedBy && <p className="ask-claim">Pedido do {requestedBy}</p>}
+        {!request.needsScreen && !text.claim && context && <p className="ask-claim">{context}</p>}
         {text.claim && requestedBy && <p className="ask-claim">{context}</p>}
         {request.askedOnScreen && <p className="ask-claim">O Mac pergunta: {request.askedOnScreen}</p>}
         {text.exact && open && (

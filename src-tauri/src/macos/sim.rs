@@ -26,6 +26,12 @@ pub struct SimulatedMacController {
     #[cfg(test)]
     empty_looks: std::sync::atomic::AtomicU32,
     executed_log: Mutex<Vec<String>>,
+    /// The app the person is using, while a task goes on behind it.
+    person: Mutex<Option<String>>,
+    lent: std::sync::atomic::AtomicBool,
+    /// The app behind refuses clicks until it is in front.
+    only_in_front: std::sync::atomic::AtomicBool,
+    last: Mutex<Option<String>>,
     /// What was typed in the TextEdit or in the Calculator, and whether the panel about saving is open.
     typed: Mutex<Option<String>>,
     panel: std::sync::atomic::AtomicBool,
@@ -114,6 +120,10 @@ impl SimulatedMacController {
             #[cfg(test)]
             empty_looks: Default::default(),
             executed_log: Mutex::new(Vec::new()),
+            person: Default::default(),
+            lent: Default::default(),
+            only_in_front: std::env::var_os("OPENDIVE_SIM_ONLY_IN_FRONT").is_some().into(),
+            last: Default::default(),
             notes: Default::default(),
             typed: Mutex::new(None),
             panel: Default::default(),
@@ -235,6 +245,17 @@ impl SimulatedMacController {
     }
 
     #[cfg(test)]
+    pub fn only_works_in_front(&self) {
+        self.only_in_front.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The app in front for the person.
+    #[cfg(test)]
+    pub fn app_of_the_person(&self) -> String {
+        self.person.lock().unwrap().clone().unwrap_or_else(|| self.active_app.lock().unwrap().clone())
+    }
+
+    #[cfg(test)]
     pub fn screenshots_taken(&self) -> u32 {
         *self.screenshots.lock().unwrap()
     }
@@ -325,7 +346,10 @@ impl PlatformController for SimulatedMacController {
             app: app.clone(),
             title: title.clone(),
         }];
-        visible_windows.extend(self.background_window.lock().unwrap().clone());
+        // Behind, only the windows of the app of the task are looked at.
+        if !self.is_behind() {
+            visible_windows.extend(self.background_window.lock().unwrap().clone());
+        }
 
         let mut elements = vec![
             UiElement {
@@ -389,12 +413,47 @@ impl PlatformController for SimulatedMacController {
             visible_windows,
             focus: Some(format!("clique {}", self.clicks_felt.load(std::sync::atomic::Ordering::SeqCst))),
             work_frame: None,
+            behind: self.is_behind(),
             screenshot_base64: None,
             screenshot_mime: None,
         })
     }
 
+    fn go_behind(&self) {
+        *self.person.lock().unwrap() = Some(self.active_app.lock().unwrap().clone());
+        self.lent.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn come_back(&self) -> Option<String> {
+        let person = self.person.lock().unwrap().take()?;
+        let app = self.active_app.lock().unwrap().clone();
+        *self.last.lock().unwrap() = (app != person).then(|| app.clone());
+        (app != person).then_some(app)
+    }
+
+    fn is_behind(&self) -> bool {
+        self.person.lock().unwrap().is_some() && !self.lent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn borrow_screen(&self) -> Result<(), String> {
+        self.lent.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.executed_log.lock().unwrap().push("Trazer para a frente".to_string());
+        Ok(())
+    }
+
+    fn is_in_sight(&self, x: f64, _y: f64) -> bool {
+        x > 200.0
+    }
+
+    async fn show_last_app(&self) -> Result<(), String> {
+        self.last.lock().unwrap().clone().map(|_| ()).ok_or("Esse app já foi fechado.".to_string())
+    }
+
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
+        let needs_front = self.only_in_front.load(std::sync::atomic::Ordering::SeqCst) && matches!(action, AgentAction::Click { .. });
+        if needs_front && self.is_behind() {
+            return Err(super::NEEDS_FRONT.to_string());
+        }
         let desc = crate::safety::describe_action(action);
         self.executed_log.lock().unwrap().push(desc.clone());
 

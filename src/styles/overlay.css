@@ -106,3 +106,66 @@
     transform: scale(1.18);
   }
 }
+
+/* A setinha de quem trabalha atrás. O mesmo tempo está no motor, que espera ela chegar para agir. */
+.pointer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease-out;
+}
+.pointer[data-shown='true'] {
+  opacity: 1;
+  transition:
+    translate 0.34s cubic-bezier(0.22, 0.8, 0.24, 1),
+    opacity 0.14s ease-out;
+}
+.pointer svg {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  overflow: visible;
+  filter: drop-shadow(0 3px 7px rgb(4 16 32 / 0.34));
+}
+.pointer path {
+  fill: #0a4fd6;
+  stroke: #ffffff;
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+}
+.pointer circle {
+  fill: #ffcb1f;
+  stroke: #ffffff;
+  stroke-width: 2;
+}
+.pointer-press {
+  position: absolute;
+  top: -17px;
+  left: -17px;
+  width: 34px;
+  height: 34px;
+  border: 3px solid #0a4fd6;
+  border-radius: 50%;
+  opacity: 0;
+  animation: pointer-press 0.46s 0.3s ease-out;
+}
+@keyframes pointer-press {
+  from {
+    opacity: 0.9;
+    scale: 0.25;
+  }
+  to {
+    opacity: 0;
+    scale: 1.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pointer[data-shown='true'] {
+    transition: opacity 0.14s ease-out;
+  }
+  .pointer-press {
+    animation: none;
+  }
+}

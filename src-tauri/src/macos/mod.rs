@@ -5,6 +5,8 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 mod ax;
 #[cfg(target_os = "macos")]
+mod behind;
+#[cfg(target_os = "macos")]
 pub mod native;
 #[cfg(target_os = "macos")]
 pub mod glass;
@@ -60,7 +62,34 @@ pub trait PlatformController: Send + Sync {
         max_elements: usize,
     ) -> Result<ScreenContext, String>;
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String>;
+
+    /// From here on, the task belongs to the app that is in front now, or to the one that it opens, and
+    /// goes on behind whatever the person is using. `capture_context` reads that app only.
+    fn go_behind(&self) {}
+    /// The task is over. Answers the app it was in, when it is not the one in front.
+    fn come_back(&self) -> Option<String> {
+        None
+    }
+    fn is_behind(&self) -> bool {
+        false
+    }
+    /// With the person's yes, the app comes to the front and takes clicks and keys like theirs, until
+    /// the task ends or the person goes to another app.
+    async fn borrow_screen(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Whether the person can see this point of the app where the task is.
+    fn is_in_sight(&self, _x: f64, _y: f64) -> bool {
+        false
+    }
+    /// The app of the last task, to the front, when the person asks to see it.
+    async fn show_last_app(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
+
+/// Said by `execute_action` when the app behind only takes this action in front.
+pub const NEEDS_FRONT: &str = "needs_front";
 
 pub fn create_platform_controller() -> Arc<dyn PlatformController> {
     #[cfg(target_os = "macos")]

@@ -1,5 +1,5 @@
 use crate::install;
-use crate::macos::PlatformController;
+use crate::macos::{behind, PlatformController, NEEDS_FRONT};
 use crate::safety::BROWSERS;
 use crate::models::{picture_side, AgentAction, PermissionStatus, ScreenContext};
 use async_trait::async_trait;
@@ -43,12 +43,73 @@ const LOOK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct MacOsController {
     /// Permissions already requested since the app opened.
     asked: Mutex<HashSet<String>>,
+    /// The app of the task, while it runs behind what the person is using.
+    spot: behind::Spot,
+    /// The app of the last task, to show it if the person asks.
+    last: Mutex<Option<i32>>,
 }
+
+/// An app that jumps to the front because of a click goes back for this long after it.
+const JUMP: Duration = Duration::from_millis(3000);
+/// One that is still starting takes longer.
+const SLOW_JUMP: Duration = Duration::from_secs(9);
 
 impl MacOsController {
     pub fn new() -> Self {
         Self {
             asked: Mutex::new(HashSet::new()),
+            spot: Default::default(),
+            last: Default::default(),
+        }
+    }
+
+    /// The app of a task that is going on behind. None when the keyboard and the mouse may be used.
+    fn hidden_target(&self) -> Option<i32> {
+        self.spot.lock().unwrap().as_ref().filter(|p| !p.lent).map(|p| p.target)
+    }
+
+    fn target(&self) -> Option<i32> {
+        self.spot.lock().unwrap().as_ref().map(|p| p.target).filter(|pid| behind::is_running(*pid))
+    }
+
+    /// Follows the app that has just been opened. Another app does not inherit the screen of the first.
+    async fn follow(&self, file: Option<String>) {
+        let Some(file) = file else { return };
+        let Some(pid) = behind::running_as(&file).await else { return };
+        if let Some(place) = self.spot.lock().unwrap().as_mut() {
+            place.lent &= place.target == pid;
+            place.target = pid;
+        }
+    }
+
+    async fn act_behind(&self, pid: i32, action: &AgentAction) -> Result<String, String> {
+        ensure_accessibility_trusted()?;
+        behind::expect_a_jump(&self.spot, JUMP);
+        let gone = |e: tokio::task::JoinError| format!("A ação parou no meio: {e}");
+        match action {
+            AgentAction::Click { button, .. } if button.eq_ignore_ascii_case("right") => Err(NEEDS_FRONT.to_string()),
+            AgentAction::Click { x, y, clicks, .. } => {
+                let (x, y, clicks) = (*x, *y, *clicks);
+                tokio::task::spawn_blocking(move || behind::press(pid, x, y, clicks)).await.map_err(gone)?
+            }
+            AgentAction::TypeText { text, press_enter } => {
+                if let Some(keys) = keypad_codes(text).filter(|_| behind::is_app(pid, CALCULATOR)) {
+                    let none = CGEventFlags::empty();
+                    // Esc clears what was there.
+                    let clear = text.contains(['+', '-', '*', '/']).then_some((53, none));
+                    let pad = keys.into_iter().chain(press_enter.then_some(76)).map(|k| (k, CGEventFlags::CGEventFlagNumericPad));
+                    behind::type_codes(pid, clear.into_iter().chain(pad).collect()).await?;
+                    return Ok(format!("Conta digitada ({} teclas), em segundo plano", text.chars().count()));
+                }
+                behind::write(pid, text.clone(), *press_enter).await
+            }
+            AgentAction::PressHotkey { keys } => {
+                let (code, flags) = read_hotkey(keys)?;
+                let letter = keys.last().map(|k| k.to_lowercase()).unwrap_or_default();
+                tokio::task::spawn_blocking(move || behind::shortcut(pid, code, &letter, flags)).await.map_err(gone)?
+            }
+            AgentAction::Scroll { x, y, delta_x, delta_y } => behind::scroll(pid, *x, *y, *delta_x, *delta_y).await,
+            _ => Err(NEEDS_FRONT.to_string()),
         }
     }
 
@@ -173,14 +234,20 @@ impl PlatformController for MacOsController {
         let pixel_w = display.pixels_wide().max(1) as f64;
         let scale_factor = (pixel_w / bounds.size.width.max(1.0)).clamp(1.0, 3.0);
 
-        let reading = tokio::task::spawn_blocking(move || super::ax::inspect(max_elements));
+        let target = self.target();
+        let reading = tokio::task::spawn_blocking(move || super::ax::inspect(max_elements, target));
         let seen = tokio::time::timeout(LOOK_LIMIT, reading)
             .await
             .map_err(|_| "O app da frente demorou demais para responder. Tente de novo.".to_string())?
             .map_err(|e| format!("Falha ao ler a tela: {e}"))??;
 
         let screenshot = if include_screenshot {
-            take_picture(picture_side(screen_width, screen_height)).await
+            let side = picture_side(screen_width, screen_height);
+            match target {
+                // Only the windows of the app where the task is: what the person is doing is not shown to the AI.
+                Some(pid) => picture_of(pid, seen.work_frame.as_ref(), side).await,
+                None => take_picture(side).await,
+            }
         } else {
             None
         };
@@ -198,13 +265,81 @@ impl PlatformController for MacOsController {
             visible_windows: seen.windows,
             focus: seen.focus,
             work_frame: seen.work_frame,
+            behind: self.is_behind(),
             screenshot_mime: screenshot.as_ref().map(|_| "image/jpeg".to_string()),
             screenshot_base64: screenshot
                 .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
         })
     }
 
+    fn go_behind(&self) {
+        behind::start(&self.spot);
+    }
+
+    fn come_back(&self) -> Option<String> {
+        let left = behind::end(&self.spot);
+        *self.last.lock().unwrap() = left;
+        left.and_then(behind::name_of)
+    }
+
+    fn is_behind(&self) -> bool {
+        self.hidden_target().is_some()
+    }
+
+    async fn borrow_screen(&self) -> Result<(), String> {
+        let pid = self.hidden_target().ok_or("A tarefa não está em segundo plano.")?;
+        if let Some(place) = self.spot.lock().unwrap().as_mut() {
+            place.lent = true;
+        }
+        for attempt in 0..25 {
+            if attempt % 8 == 0 {
+                behind::bring(pid);
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if behind::is_front(pid) {
+                // The window inside the app takes the keyboard a moment later.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                return Ok(());
+            }
+        }
+        if let Some(place) = self.spot.lock().unwrap().as_mut() {
+            place.lent = false;
+        }
+        Err("Não consegui trazer o app para a frente. Clique nele e peça de novo.".to_string())
+    }
+
+    fn is_in_sight(&self, x: f64, y: f64) -> bool {
+        let Some(pid) = self.target() else { return false };
+        let shown = super::ax::windows_on_screen();
+        shown.iter().find(|w| w.frame.as_ref().is_some_and(|f| super::ax::inside(f, x, y))).is_some_and(|w| w.pid == pid)
+    }
+
+    async fn show_last_app(&self) -> Result<(), String> {
+        let pid = self.last.lock().unwrap().filter(|pid| behind::is_running(*pid)).ok_or("Esse app já foi fechado.")?;
+        *self.spot.lock().unwrap() = None;
+        behind::bring(pid);
+        Ok(())
+    }
+
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
+        let on_the_app = matches!(
+            action,
+            AgentAction::Click { .. } | AgentAction::TypeText { .. } | AgentAction::PressHotkey { .. } | AgentAction::Scroll { .. }
+        );
+        // With the screen lent, what the person had copied stays theirs: no pasting.
+        if let (AgentAction::TypeText { .. }, Some(pid)) = (action, self.target()) {
+            return self.act_behind(pid, action).await;
+        }
+        if let Some(pid) = self.hidden_target().filter(|_| on_the_app) {
+            if !behind::is_running(pid) {
+                return Err("O app em que eu estava trabalhando foi fechado.".to_string());
+            }
+            return self.act_behind(pid, action).await;
+        }
+        let quietly = self.spot.lock().unwrap().is_some();
+        if quietly {
+            behind::expect_a_jump(&self.spot, if on_the_app { JUMP } else { SLOW_JUMP });
+        }
         match action {
             AgentAction::Click {
                 x,
@@ -230,7 +365,7 @@ impl PlatformController for MacOsController {
             AgentAction::TypeText { text, press_enter } => {
                 super::ax::hand_over_focus().await?;
                 // The Calculator takes keys, and not always a whole sum pasted at once.
-                if let Some(keys) = keypad_codes(text).filter(|_| super::ax::front_bundle().as_deref() == Some("com.apple.calculator")) {
+                if let Some(keys) = keypad_codes(text).filter(|_| super::ax::front_bundle().as_deref() == Some(CALCULATOR)) {
                     if text.contains(['+', '-', '*', '/']) {
                         press_code(53, CGEventFlags::empty())?; // Esc clears what was there
                         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -265,13 +400,18 @@ impl PlatformController for MacOsController {
             }
             AgentAction::OpenApp { app_name } => {
                 let name = crate::quick::app_file_name(app_name).unwrap_or(app_name);
-                let mut opened = open_with(&["-a", name]).await;
+                let mut file = name.to_string();
+                let mut opened = open_with(&["-a", name], quietly).await;
                 if !opened {
                     if let Some(path) = app_shown_as(app_name) {
-                        opened = open_with(&[path.to_string_lossy().as_ref()]).await;
+                        opened = open_with(&[path.to_string_lossy().as_ref()], quietly).await;
+                        file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     }
                 }
                 if opened {
+                    if quietly {
+                        self.follow(Some(file)).await;
+                    }
                     Ok(format!("Aplicativo '{app_name}' aberto/focado."))
                 } else {
                     Err(format!("Não foi possível abrir o aplicativo '{app_name}'."))
@@ -282,11 +422,17 @@ impl PlatformController for MacOsController {
                     .as_deref()
                     .and_then(|name| BROWSERS.iter().find(|b| b.eq_ignore_ascii_case(name)));
                 if let Some(browser) = browser {
-                    if open_with(&["-a", browser, url]).await {
+                    if open_with(&["-a", browser, url], quietly).await {
+                        if quietly {
+                            self.follow(Some(browser.to_string())).await;
+                        }
                         return Ok(format!("Página aberta no {browser}."));
                     }
                 }
-                if open_with(&[url]).await {
+                if open_with(&[url], quietly).await {
+                    if quietly {
+                        self.follow(behind::default_browser()).await;
+                    }
                     Ok("Página aberta no navegador padrão.".to_string())
                 } else {
                     Err("Não consegui abrir esta página.".to_string())
@@ -401,9 +547,10 @@ fn app_shown_as(name: &str) -> Option<std::path::PathBuf> {
 /// Main screen, no sound, no cursor. The full-size file only lives in a private temporary folder.
 /// The address goes as one argument to `open`, never through a shell. `open` waits for the app to
 /// start, which can take long the first time: after a while the task goes on and looks at the screen.
-async fn open_with(args: &[&str]) -> bool {
+/// Quietly, the app opens behind what the person is using.
+async fn open_with(args: &[&str], quietly: bool) -> bool {
     let mut open = Command::new("/usr/bin/open");
-    open.args(args).stdin(std::process::Stdio::null()).kill_on_drop(false);
+    open.args(quietly.then_some("-g")).args(args).stdin(std::process::Stdio::null()).kill_on_drop(false);
     match tokio::time::timeout(std::time::Duration::from_secs(6), open.output()).await {
         Ok(done) => done.is_ok_and(|o| o.status.success()),
         Err(_) => true,
@@ -426,6 +573,46 @@ async fn take_picture(max_side: u32) -> Option<Vec<u8>> {
         .flatten();
     let _ = fs::remove_file(&file);
     if taken { picture } else { None }
+}
+
+/// The windows of one app in their places on an empty screen, so that a point in the picture is the same
+/// point on the screen. It also works with another window over them.
+async fn picture_of(pid: i32, frame: Option<&crate::models::Rect>, max_side: u32) -> Option<Vec<u8>> {
+    let all = super::ax::windows_of(pid);
+    let on_screen: HashSet<i32> = super::ax::windows_on_screen().into_iter().map(|w| w.number).collect();
+    let near = |a: f64, b: f64| (a - b).abs() < 3.0;
+    let is_it = |f: &crate::models::Rect| frame.is_some_and(|w| near(f.width, w.width) && near(f.height, w.height));
+    // Front to back: the window of the task, and up to two others that may be a panel of it.
+    let mut chosen: Vec<_> = all
+        .iter()
+        .filter_map(|w| w.frame.as_ref().map(|f| (w.number, f)))
+        .filter(|(number, f)| f.width > 60.0 && f.height > 30.0 && (on_screen.contains(number) || is_it(f)))
+        .take(3)
+        .collect();
+    if let (Some(at), false) = (frame, chosen.iter().any(|(_, f)| is_it(f))) {
+        chosen.extend(all.iter().filter_map(|w| w.frame.as_ref().map(|f| (w.number, f))).find(|(_, f)| near(f.width, at.width)));
+    }
+    let mut pictures = Vec::new();
+    for (number, place) in chosen.into_iter().rev() {
+        let file = std::env::temp_dir().join(format!("opendive-capture-{}.png", uuid::Uuid::new_v4()));
+        let taken = Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-o", &format!("-l{number}"), "-t", "png"])
+            .arg(&file)
+            .kill_on_drop(true)
+            .status()
+            .await
+            .is_ok_and(|s| s.success());
+        // A window set aside by Stage Manager is small there, and the app still says its real place.
+        let place = frame.filter(|w| is_it(place) || !on_screen.contains(&number) && near(w.width, place.width)).unwrap_or(place);
+        if let Ok(bytes) = fs::read(&file) {
+            if taken {
+                pictures.push((bytes, place.clone()));
+            }
+        }
+        let _ = fs::remove_file(&file);
+    }
+    let screen = CGDisplay::main().bounds().size;
+    tokio::task::spawn_blocking(move || super::shot::lay_out(&pictures, (screen.width, screen.height), max_side)).await.ok().flatten()
 }
 
 fn ensure_accessibility_trusted() -> Result<(), String> {
@@ -506,7 +693,11 @@ fn perform_scroll(x: f64, y: f64, delta_x: i32, delta_y: i32) -> Result<(), Stri
 }
 
 fn perform_hotkey(keys: &[String]) -> Result<(), String> {
-    ensure_accessibility_trusted()?;
+    let (code, flags) = read_hotkey(keys)?;
+    press_code(code, flags)
+}
+
+fn read_hotkey(keys: &[String]) -> Result<(CGKeyCode, CGEventFlags), String> {
     let mut flags = CGEventFlags::empty();
     let mut main_keycode: Option<CGKeyCode> = None;
 
@@ -524,7 +715,7 @@ fn perform_hotkey(keys: &[String]) -> Result<(), String> {
 
     let code = main_keycode
         .ok_or_else(|| format!("Tecla principal não reconhecida no atalho: {:?}", keys))?;
-    press_code(code, flags)
+    Ok((code, flags))
 }
 
 /// The keys of a sum on the numeric keypad, the same on every keyboard. None when there is more in it.
@@ -591,6 +782,7 @@ fn map_macos_keycode(key: &str) -> Option<CGKeyCode> {
     })
 }
 
+const CALCULATOR: &str = "com.apple.calculator";
 const SCRIPT_LIMIT: Duration = Duration::from_secs(60);
 
 /// A clipboard tool that reads and writes UTF-8. An app opened from the Finder has no language set, and

@@ -383,6 +383,7 @@ export function App() {
           onClearMarks={clearMarks}
           onFix={setSettings}
           onRetry={send}
+          onShow={() => void bridge.showLastApp().catch((err) => dispatch({ kind: 'start_failed', message: String(err) }))}
         />
       )}
       {!bridge.isTauriRuntime() && (
