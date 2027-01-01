@@ -45,6 +45,8 @@ const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
 const FELT_LIMIT: Duration = Duration::from_millis(1500);
 /// How long the result of a quick task has to show on screen.
 const FIRST_START_LIMIT: Duration = Duration::from_secs(4);
+/// From the moment an app is in front until its window shows something.
+const EMPTY_WINDOW_LIMIT: Duration = Duration::from_millis(2500);
 const SHOWN_LIMIT: Duration = Duration::from_millis(2000);
 /// How long a browser has to show that it has a page.
 const NO_PAGE_LIMIT: Duration = Duration::from_secs(5);
@@ -400,7 +402,8 @@ impl AgentRuntime {
     }
 
     /// Waits for the screen to stop changing after an action, instead of a fixed pause.
-    async fn settle(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext) -> Option<OpenedPage> {
+    /// With `reads_next`, what comes next depends on what the window shows, and not on a plan already made.
+    async fn settle(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext, reads_next: bool) -> Option<OpenedPage> {
         if config.safety.action_delay_ms == 0 {
             return None;
         }
@@ -425,6 +428,7 @@ impl AgentRuntime {
         let mut last = None;
         let (mut looks, mut same) = (0, 0);
         let mut shown_since: Option<Instant> = None;
+        let mut front_since: Option<Instant> = None;
         while start.elapsed() < limit && !self.kill_switch.is_tripped() && !self.steering.is_waiting() {
             tokio::time::sleep(pause).await;
             let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return None };
@@ -433,6 +437,15 @@ impl AgentRuntime {
                 // The first start of an app takes longer than any other change.
                 limit = limit.max(FIRST_START_LIMIT);
                 continue;
+            }
+            // In front, but its window is still to come: two empty looks in a row are not a still screen.
+            if reads_next && expected.is_some() && !opens_page && now.elements.is_empty() {
+                let waited = front_since.get_or_insert_with(Instant::now).elapsed();
+                if waited < EMPTY_WINDOW_LIMIT {
+                    limit = limit.max(start.elapsed() + EMPTY_WINDOW_LIMIT - waited);
+                    last = None;
+                    continue;
+                }
             }
             // The page that was there before looks still too, until the new one takes its place.
             if opens_page && (is_same_page(&now, before) || !is_page_of(action, &now)) && start.elapsed() < SAME_PAGE_LIMIT {
@@ -863,7 +876,7 @@ impl AgentRuntime {
                         break;
                     }
                     if let Some(previous) = last_action {
-                        self.settle(&config, previous, &seen.context).await;
+                        self.settle(&config, previous, &seen.context, false).await;
                     }
                     let app_before = seen.context.active_app.clone();
                     seen = match self.look(&config, false).await {
@@ -988,7 +1001,7 @@ impl AgentRuntime {
                 return Ok(summary);
             }
             if let Some(action) = last_action {
-                just_read = self.settle(&config, action, &seen.context).await;
+                just_read = self.settle(&config, action, &seen.context, true).await;
                 opened_page = matches!(action, AgentAction::OpenUrl { .. });
                 if let Some(page) = &just_read {
                     let text = page.context.page.as_ref();
@@ -1116,7 +1129,7 @@ impl AgentRuntime {
                     if now.active_app != context.active_app {
                         let back = AgentAction::OpenApp { app_name: context.active_app.clone() };
                         if self.platform.execute_action(&back).await.is_ok() {
-                            self.settle(config, &back, &now).await;
+                            self.settle(config, &back, &now, false).await;
                             match self.look(config, false).await {
                                 Ok(Look::Seen(again)) => now = again.context,
                                 Ok(Look::Blocked { app, reason }) => {
@@ -1811,6 +1824,27 @@ mod tests {
         assert_eq!(result, "29°, com tempestades");
         // The text and the picture go in the same question.
         assert_eq!(sim.screenshots_taken(), 1);
+    }
+
+    /// Real case, Dec 31: System Settings was in front before its window, and the AI was asked about nothing.
+    #[tokio::test]
+    async fn waits_for_the_window_of_an_app_that_just_opened() {
+        let sim = Arc::new(SimulatedMacController::new());
+        sim.empty_after_opening.store(6, Ordering::SeqCst);
+        let dir = tempfile::tempdir().unwrap();
+        let planner = Arc::new(Raw {
+            texts: vec![
+                r#"{"say":"Vou abrir.","actions":[{"type":"open_app","app_name":"System Settings"}]}"#,
+                r#"{"say":"Pronto.","actions":[],"done":true}"#,
+            ],
+            told: Default::default(),
+        });
+        let audit = AuditLogger::new(dir.path().join("audit.jsonl"));
+        let runtime = AgentRuntime::new(sim, planner.clone(), audit, KillSwitch::new(), Default::default());
+        runtime.run_goal(AppConfig::default(), "Veja o que há nos ajustes".into(), |_| {}).await.unwrap();
+        let told = planner.told.lock().await;
+        assert_eq!(told.len(), 2);
+        assert!(!told[1].1, "asked about an empty window");
     }
 
     #[tokio::test]

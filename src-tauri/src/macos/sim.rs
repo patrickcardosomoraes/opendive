@@ -17,6 +17,11 @@ pub struct SimulatedMacController {
     clicks_felt: std::sync::atomic::AtomicU32,
     #[cfg(test)]
     pub ignores_clicks: std::sync::atomic::AtomicBool,
+    /// How many looks at an app that was just opened find its window still empty.
+    #[cfg(test)]
+    pub empty_after_opening: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    empty_looks: std::sync::atomic::AtomicU32,
     executed_log: Mutex<Vec<String>>,
     /// What was typed in the TextEdit or in the Calculator, and whether the panel about saving is open.
     typed: Mutex<Option<String>>,
@@ -41,6 +46,10 @@ impl SimulatedMacController {
             clicks_felt: Default::default(),
             #[cfg(test)]
             ignores_clicks: Default::default(),
+            #[cfg(test)]
+            empty_after_opening: Default::default(),
+            #[cfg(test)]
+            empty_looks: Default::default(),
             executed_log: Mutex::new(Vec::new()),
             typed: Mutex::new(None),
             panel: Default::default(),
@@ -220,6 +229,15 @@ impl PlatformController for SimulatedMacController {
         if let Some(own) = self.document_elements(&app, &title) {
             elements = own;
         }
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            let left = self.empty_looks.load(SeqCst);
+            if left > 0 {
+                self.empty_looks.store(left - 1, SeqCst);
+                elements.clear();
+            }
+        }
         elements.truncate(max_elements);
 
         Ok(ScreenContext {
@@ -258,6 +276,8 @@ impl PlatformController for SimulatedMacController {
 
         if let AgentAction::OpenApp { app_name } = action {
             let already = std::mem::replace(&mut *self.active_app.lock().unwrap(), app_name.clone()) == *app_name;
+            #[cfg(test)]
+            self.empty_looks.store(self.empty_after_opening.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
             if !already {
                 let document = app_name == "TextEdit" && self.typed.lock().unwrap().is_some();
                 *self.window_title.lock().unwrap() =

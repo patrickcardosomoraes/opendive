@@ -109,12 +109,20 @@ case "$(editor)" in *Maria*) certo "o documento continua aberto";; *) errado "o 
 foto "7-depois"
 
 echo "== parar com outro app na frente"
-pede "faça uma tarefa demorada"; espera "Parar" 5; sleep 1; open -a Safari; sleep 2
-[ -n "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "estava trabalhando" || errado "a tarefa não estava em andamento"
 agora() { python3 -c 'import time; print(int(time.time() * 1000))'; }
-antes=$(agora); mao combo 53 command shift; t=$(agora); mao texts "$PID" >/dev/null; echo "  ler a barra leva $(($(agora) - t)) ms"
-for _ in $(seq 1 15); do [ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && break; sleep 0.2; done
-[ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "parou em até $(($(agora) - antes)) ms" || errado "não parou"
+# para DE-ONDE: manda parar com ⌘⇧Esc e mede até o botão Parar sumir da barra.
+para() {
+  [ -n "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && certo "estava trabalhando" || errado "a tarefa não estava em andamento"
+  local antes passou=""; antes=$(agora); mao combo 53 command shift
+  for _ in $(seq 1 15); do
+    passou="$passou $(($(agora) - antes))"
+    [ -z "$(mao texts "$PID" | grep -E " AXButton Parar\$")" ] && { certo "parou $1 em até $(($(agora) - antes)) ms (olhei em:$passou)"; return; }
+  done
+  errado "não parou $1 (olhei em:$passou)"
+}
+pede "faça uma tarefa demorada"; espera "Parar" 5; sleep 1; para "com a barra na frente"; sleep 1
+open -a Safari; sleep 6
+pede "faça outra tarefa demorada"; espera "Parar" 5; sleep 1; open -a Safari; sleep 2; para "com o Safari na frente"
 echo "  teclas que ficaram apertadas: $(mao held)"
 foto "8-parou"
 
