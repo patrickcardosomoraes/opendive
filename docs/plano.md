@@ -2,6 +2,23 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.6.6
+
+- Corrigir a cidade ou o dia no meio de uma pergunta sobre o tempo ("Na verdade, é em Guarulhos") abre a busca nova na hora. No teste do Mac, em 01/01/2027, a IA levou 7,9 segundos só para entender a troca. Qualquer outra correção continua indo para ela.
+
+## Pronto na 1.6.5
+
+Veio do teste da 1.7.0 no Mac, em 01/01/2027.
+
+- Os acentos chegam certos ao app. Aberto pelo Finder, o OpenDive copiava o texto com a codificação antiga do Mac.
+- Uma resposta longa termina em palavra inteira, com reticências.
+- Um clique em Ajustes que já tinha começado vale mesmo que a barra perca o foco.
+- Um script sem resposta para em 60 segundos.
+
+## Pronto na 1.6.4
+
+- Aceita pedidos sem nenhuma janela aberta, espera a janela do app antes de consultar a IA e diz por que a voz parou.
+
 ## Pronto na 1.6.3
 
 Veio do teste da 1.6.2 no Mac, em 31/12/2026.
@@ -155,7 +172,7 @@ Veio da comparação com o Skydive no Mac, em 31/12/2026.
 
 ## 1. Provar no Mac
 
-O que o código não prova fora de um Mac: cliques e digitação reais, permissões, Chaves do macOS, atalhos globais, voz e posição da barra. O roteiro está em [testar-no-mac.md](testar-no-mac.md). Nada das etapas seguintes começa antes disso.
+O que o código não prova fora de um Mac: cliques e digitação reais, permissões, Chaves do macOS, atalhos globais, voz e posição da barra. O roteiro está em [testar-no-mac.md](testar-no-mac.md). Já passaram no Mac de uma pessoa: cliques, digitação com acentos, permissões, autorização, correção no meio da tarefa e posição da barra. Faltam a voz, o ensinar e repetir, Claude, Gemini e dois monitores de verdade. Em 01/01/2027 ficou decidido seguir para a etapa 2 com isso pendente.
 
 Pontos a olhar com atenção:
 
