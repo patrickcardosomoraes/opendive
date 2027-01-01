@@ -42,7 +42,7 @@ corrige() {
   read -r cx cy _ <<< "$(mao texts "$PID" | grep -E " AXButton Parar\$" | head -1)"
   mao click $((${cx:-0} - 60)) $((${cy:-0} + 12)); sleep 0.7; escreve "$1"; echo "  correção: $1"
 }
-acabou() { certo "terminou: $(mao texts "$PID" | grep -cE ' AXButton [0-9]+ passos?$') nota(s) com passos"; }
+recebeu() { echo "  o que a IA recebeu:"; grep -v '^$' "$OUT/ia.log" | tail -45 | cut -c1-110 | sed 's/^/    /'; }
 editor() { mao texts "$(pgrep -x TextEdit)" | grep AXTextArea | cut -d' ' -f6- | paste -sd'|' -; }
 fecha() { [ -n "$PID" ] && { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }; PID=""; sleep 1; }
 abre() { "$APP" > "$OUT/variados-app.log" 2>&1 & PID=$!; espera "Pergunte ou peça" 20; sleep 1; barra; }
@@ -71,17 +71,17 @@ hdiutil detach "$VOL" -force >/dev/null 2>&1
 APP="/Applications/OpenDive.app/Contents/MacOS/opendive"
 
 echo "== pedidos com vários cliques"
-killall "System Settings" TextEdit Calculator Safari 2>/dev/null; osascript -e 'tell application "Finder" to close every window' >/dev/null 2>&1; abre
+killall "System Settings" TextEdit Calculator Safari "Google Chrome" 2>/dev/null; sleep 2; osascript -e 'tell application "Finder" to close every window' >/dev/null 2>&1; abre
 echo "  janelas abertas: $(mao windows)"
 pede "me responda uma coisa"
-espera "Pronto." 12 && certo "responde sem nenhuma janela aberta" || errado "recusou sem nenhuma janela aberta"
+espera "Pronto" 12 && certo "responde sem nenhuma janela aberta" || errado "recusou sem nenhuma janela aberta"
 open "$HOME/Documents"; sleep 2
 pede "Abra os Ajustes do Sistema e entre em Geral, depois em Sobre"
-espera "Abri as informações" 30 && certo "disse que abriu" || { errado "não terminou"; echo "  o que a IA recebeu:"; grep -v '^$' "$OUT/ia.log" | tail -45 | cut -c1-110 | sed 's/^/    /'; }
+espera "Abri as informações" 30 && certo "disse que abriu" || { errado "não terminou"; recebeu; }
 no "System Settings" "macOS" 5 && mao texts "$(pgrep -x "System Settings")" | grep -qE "AXStaticText (Name|Chip|Memory|Serial number)" && certo "os Ajustes estão em Sobre" || { errado "os Ajustes não estão em Sobre"; mao texts "$(pgrep -x "System Settings")" | cut -d' ' -f5- | tail -25 | cut -c1-70 | paste -sd'|' -; }
 foto "2-sobre"
 pede "No Finder, passa por Aplicativos, Documentos e Transferências"
-espera "Passei pelas três" 40 && certo "disse que passou" || errado "não terminou"
+espera "Passei pelas três" 40 && certo "disse que passou" || { errado "não terminou"; recebeu; }
 mao texts "$(pgrep -x Finder)" | grep -q "AXWindow Downloads" && certo "o Finder está em Downloads" || { errado "o Finder não está em Downloads"; mao texts "$(pgrep -x Finder)" | grep AXWindow; }
 foto "3-finder"
 pede "abre a calculadora e aperta 7 vezes 8 igual pra mim"
