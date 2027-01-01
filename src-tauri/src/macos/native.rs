@@ -628,7 +628,13 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn sees_the_sections_of_system_settings() {
-        let seen = MacOsController::new().capture_context(false, 60).await.unwrap();
+        let mac = MacOsController::new();
+        for _ in 0..3 {
+            let start = Instant::now();
+            let seen = mac.capture_context(false, 45).await.unwrap();
+            println!("== Ajustes: {} controles em {} ms", seen.elements.len(), start.elapsed().as_millis());
+        }
+        let seen = mac.capture_context(false, 45).await.unwrap();
         let sections: Vec<&str> = seen.elements.iter().filter(|e| e.role == "AXRow").map(|e| e.title.as_str()).collect();
         println!("== Ajustes: app={}, lista={sections:?}", seen.active_app);
         println!("== Jev receberia: {:?}", crate::providers::jev::buttons_of(&seen).iter().map(|b| b.title.as_str()).collect::<Vec<_>>());

@@ -50,6 +50,9 @@ const AX_SIZE: u32 = 2;
 const ON_SCREEN: u32 = 1 | 16;
 /// Reading a huge page must not hold the task: what was found until then is enough to act.
 const TIME_LIMIT: Duration = Duration::from_millis(450);
+/// Windows that answer slowly, such as System Settings, get this much more until they show something.
+const MORE_TIME: Duration = Duration::from_millis(900);
+const FEW_CONTROLS: usize = 20;
 const MAX_NODES: usize = 1500;
 /// A web page has much more to read than a window, and its text is usually the answer.
 const PAGE_TIME_LIMIT: Duration = Duration::from_millis(900);
@@ -532,7 +535,8 @@ fn read_window(window: Element, max_elements: usize, has_sections: bool) -> (Vec
     let mut seen = 0;
     while let Some((element, in_list)) = queue.pop_front() {
         seen += 1;
-        if found.len() >= max_elements || seen > MAX_NODES || Instant::now() > deadline {
+        let limit = if page.is_some() || found.len() >= FEW_CONTROLS { deadline } else { deadline + MORE_TIME };
+        if found.len() >= max_elements || seen > MAX_NODES || Instant::now() > limit {
             break;
         }
         let Some(node) = reader.read(&element) else { continue };
