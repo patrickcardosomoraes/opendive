@@ -52,7 +52,7 @@ impl TestNotes {
             value: None,
             bounds: Rect { x: 80.0, y: 160.0 + 40.0 * id as f64, width: 120.0, height: 24.0 },
         };
-        let page = |text: String| WebPage { text, loading: false };
+        let page = |text: String| WebPage { text, loading: false, cut: false };
         let Some(open) = &self.open else {
             let shown: Vec<String> =
                 NOTES.iter().filter(|n| !self.hidden.iter().any(|h| h == n.0)).map(|n| format!("Nota {}", n.0)).collect();

@@ -596,7 +596,7 @@ mod tests {
         ScreenContext {
             active_app: app.into(),
             window_title: title.into(),
-            page: Some(WebPage { text: text.into(), loading: false }),
+            page: Some(WebPage { text: text.into(), loading: false, cut: false }),
             elements: links
                 .iter()
                 .enumerate()
