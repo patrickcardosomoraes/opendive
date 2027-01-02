@@ -83,23 +83,17 @@ describe('segundo plano', () => {
 });
 
 describe('setinha', () => {
-  it('entra ao lado, desliza até o botão e some quando a janela está coberta', () => {
-    vi.useFakeTimers();
-    try {
-      const { container, rerender } = render(<Pointer at={null} />);
-      expect(container).toBeEmptyDOMElement();
-      rerender(<Pointer at={{ x: 300, y: 200 }} />);
-      const arrow = () => container.querySelector<HTMLElement>('.pointer')!;
-      expect(arrow().dataset.shown).toBe('false');
-      act(() => vi.advanceTimersByTime(30));
-      expect(arrow().dataset.shown).toBe('true');
-      expect(arrow().style.translate).toBe('300px 200px');
-      rerender(<Pointer at={{ x: 500, y: 90 }} />);
-      expect([arrow().dataset.shown, arrow().style.translate]).toEqual(['true', '500px 90px']);
-      rerender(<Pointer at={null} />);
-      expect(arrow().dataset.shown).toBe('false');
-    } finally {
-      vi.useRealTimers();
-    }
+  it('fica com a ponta no mesmo lugar da janelinha, faz a onda a cada botão e some aos poucos', () => {
+    const { container, rerender } = render(<Pointer at={null} />);
+    expect(container).toBeEmptyDOMElement();
+    const arrow = () => container.querySelector<HTMLElement>('.pointer')!;
+    const wave = () => container.querySelector('.pointer-press');
+    rerender(<Pointer at={{ x: 46, y: 46, turn: 1 }} />);
+    expect([arrow().dataset.shown, arrow().style.translate]).toEqual(['true', '46px 46px']);
+    const first = wave();
+    rerender(<Pointer at={{ x: 46, y: 46, turn: 2 }} />);
+    expect(wave()).not.toBe(first);
+    rerender(<Pointer at={null} />);
+    expect([arrow().dataset.shown, arrow().style.translate, wave()]).toEqual(['false', '46px 46px', null]);
   });
 });

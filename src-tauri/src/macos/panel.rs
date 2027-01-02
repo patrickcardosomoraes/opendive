@@ -53,6 +53,12 @@ define_class!(
         fn can_become_main_window(&self) -> bool {
             false
         }
+
+        /// Next to an edge, part of its window is outside of the screen. Pushed back in, it would point at the wrong place.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain_frame(&self, frame: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            frame
+        }
     }
 );
 
@@ -107,16 +113,13 @@ pub unsafe fn float(window: *mut c_void) -> bool {
     true
 }
 
-/// Puts the window of the arrow on screen once, with nothing to see. Every time a window enters the screen, macOS can
-/// drop the letters that the person is typing in that quarter of a second, so it enters here and only ever changes
-/// from clear to drawn.
+/// Shows a window over the others without touching who has the keyboard.
 ///
 /// # Safety
 /// `window` is a live NSWindow.
-pub unsafe fn wait_unseen(window: *mut c_void) {
+pub unsafe fn show_quietly(window: *mut c_void) {
+    super::behind::diga("mostra a setinha");
     if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
-        if std::env::var_os("OD_ENTRA").is_some() { return; }
-        window.setAlphaValue(0.0);
         window.setIgnoresMouseEvents(true);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -128,30 +131,11 @@ pub unsafe fn wait_unseen(window: *mut c_void) {
     }
 }
 
-/// Makes it seen or unseen, without leaving the screen.
-///
-/// # Safety
-/// `window` is a live NSWindow.
-pub unsafe fn set_seen(window: *mut c_void, seen: bool) {
-    if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
-        super::behind::diga(if seen { "mostra a setinha" } else { "esconde a setinha" });
-        if std::env::var_os("OD_ENTRA").is_some() {
-            if seen { window.setIgnoresMouseEvents(true); window.orderFrontRegardless(); } else { window.orderOut(None); }
-            return;
-        }
-        if seen && !window.isVisible() {
-            window.orderFrontRegardless();
-        }
-        window.setAlphaValue(if seen { 1.0 } else { 0.0 });
-    }
-}
-
 /// The keyboard comes to the bar, and the app in front stays in front.
 ///
 /// # Safety
 /// `window` is a live NSWindow.
 pub unsafe fn take_keyboard(window: *mut c_void) {
-    super::behind::diga("barra pega o teclado");
     if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
         window.makeKeyAndOrderFront(None);
     }
@@ -163,7 +147,6 @@ pub unsafe fn take_keyboard(window: *mut c_void) {
 /// # Safety
 /// `window` is a live NSWindow.
 pub unsafe fn give_keyboard(window: *mut c_void) -> bool {
-    super::behind::diga("devolve o teclado");
     let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) else { return false };
     let had = window.isKeyWindow();
     if had {

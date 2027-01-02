@@ -115,14 +115,17 @@
   opacity: 0;
   pointer-events: none;
   /* Em uma camada própria: sem isso, a janela transparente guarda um rastro dela. */
-  will-change: translate, opacity;
+  will-change: opacity;
   transition: opacity 0.18s ease-out;
 }
 .pointer[data-shown='true'] {
   opacity: 1;
-  transition:
-    translate 0.34s cubic-bezier(0.22, 0.8, 0.24, 1),
-    opacity 0.14s ease-out;
+  transition: opacity 0.14s ease-out;
+}
+@starting-style {
+  .pointer[data-shown='true'] {
+    opacity: 0;
+  }
 }
 .pointer svg {
   position: absolute;
@@ -167,9 +170,6 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pointer[data-shown='true'] {
-    transition: opacity 0.14s ease-out;
-  }
   .pointer-press {
     animation: none;
   }

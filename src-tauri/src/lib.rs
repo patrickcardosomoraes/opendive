@@ -698,72 +698,94 @@ fn set_look(window: tauri::WebviewWindow, look: String) -> Result<(), String> {
     window.set_theme(theme).map_err(|e| e.to_string())
 }
 
+/// The window of the arrow is as big as the arrow, and it is the window that moves. One that takes the whole screen
+/// keeps macOS busy when it is drawn, and letters that the person was typing in that instant were lost.
+const ARROW_BOX: f64 = 120.0;
+/// Where the tip of the arrow is in its window.
+const ARROW_TIP: f64 = 46.0;
+/// Where it comes from, seen from the button: from below, as if it came from the bar.
+const ARROW_ENTRY: (f64, f64) = (64.0, 84.0);
+
 /// Moves the little arrow of OpenDive to where a task behind is about to act, and takes it away with None.
 /// The mouse of the person is another one, and stays where it is.
 fn point_at(app: &AppHandle, at: Option<(f64, f64)>) {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
     static TURN: AtomicU64 = AtomicU64::new(0);
+    // Where the tip is now, while it is on screen.
+    static PLACE: Mutex<Option<(f64, f64)>> = Mutex::new(None);
     let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(overlay) = app.get_webview_window("overlay") else { return };
-    let Some((x, y)) = at else {
+    let Some(to) = at else {
         let _ = app.emit("opendive://pointer", serde_json::Value::Null);
+        *PLACE.lock().unwrap() = None;
         tauri::async_runtime::spawn(async move {
             // It fades first.
-            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
             if TURN.load(Ordering::SeqCst) == turn && !MARKED.load(Ordering::SeqCst) {
-                set_overlay_seen(&overlay, false);
+                let _ = overlay.hide();
             }
         });
         return;
     };
-    let holds = |m: &tauri::Monitor| {
-        let (at, size) = (m.position().to_logical::<f64>(m.scale_factor()), m.size().to_logical::<f64>(m.scale_factor()));
-        (x >= at.x && x < at.x + size.width && y >= at.y && y < at.y + size.height).then_some((at, size))
+    let place = |window: &tauri::WebviewWindow, (x, y): (f64, f64)| {
+        let _ = window.set_position(tauri::LogicalPosition::new(x - ARROW_TIP, y - ARROW_TIP));
     };
-    let Some((origin, size)) = overlay.available_monitors().ok().and_then(|all| all.iter().find_map(holds)) else { return };
-    cover(&overlay, origin, size);
-    set_overlay_seen(&overlay, true);
-    let _ = app.emit("opendive://pointer", serde_json::json!({ "x": x - origin.x, "y": y - origin.y }));
+    let from = *PLACE.lock().unwrap();
+    let from = from.unwrap_or_else(|| {
+        let from = (to.0 + ARROW_ENTRY.0, to.1 + ARROW_ENTRY.1);
+        let _ = overlay.set_size(tauri::LogicalSize::new(ARROW_BOX, ARROW_BOX));
+        place(&overlay, from);
+        from
+    });
+    if !overlay.is_visible().unwrap_or(false) {
+        show_overlay(&overlay);
+    }
+    *PLACE.lock().unwrap() = Some(from);
+    let _ = app.emit("opendive://pointer", serde_json::json!({ "x": ARROW_TIP, "y": ARROW_TIP, "turn": turn }));
+    tauri::async_runtime::spawn(async move {
+        let start = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(16)).await;
+            if TURN.load(Ordering::SeqCst) != turn {
+                return;
+            }
+            let (now, there) = slide(from, to, start.elapsed().as_secs_f64() / 0.33);
+            *PLACE.lock().unwrap() = Some(now);
+            place(&overlay, now);
+            if there {
+                return;
+            }
+        }
+    });
 }
 
-/// The window of the drawings takes the whole screen. It is only touched when that changes.
-fn cover(overlay: &tauri::WebviewWindow, origin: tauri::LogicalPosition<f64>, size: tauri::LogicalSize<f64>) {
-    let scale = overlay.scale_factor().unwrap_or(1.0);
-    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
-    let there = overlay.outer_position().is_ok_and(|p| {
-        let p = p.to_logical::<f64>(scale);
-        near(p.x, origin.x) && near(p.y, origin.y)
-    });
-    let fits = overlay.inner_size().is_ok_and(|s| {
-        let s = s.to_logical::<f64>(scale);
-        near(s.width, size.width) && near(s.height, size.height)
-    });
-    if !there {
-        let _ = overlay.set_position(tauri::Position::Logical(origin));
+/// Fast at first and gentle at the end. Says when it got there.
+fn slide(from: (f64, f64), to: (f64, f64), part: f64) -> ((f64, f64), bool) {
+    if part >= 1.0 {
+        return (to, true);
     }
-    if !fits {
-        let _ = overlay.set_size(tauri::Size::Logical(size));
-    }
+    let eased = 1.0 - (1.0 - part.max(0.0)).powi(3);
+    ((from.0 + (to.0 - from.0) * eased, from.1 + (to.1 - from.1) * eased), false)
 }
 
-/// On the Mac the window never leaves the screen: see panel.rs.
-fn set_overlay_seen(overlay: &tauri::WebviewWindow, seen: bool) {
+/// It never takes the keyboard nor the clicks.
+fn show_overlay(overlay: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     {
         let window = overlay.clone();
         let _ = overlay.run_on_main_thread(move || {
             if let Ok(ns) = window.ns_window() {
                 // SAFETY: this runs on the main thread, with the window alive.
-                unsafe { macos::panel::set_seen(ns, seen) };
+                unsafe { macos::panel::show_quietly(ns) };
             }
         });
     }
     #[cfg(not(target_os = "macos"))]
-    if seen {
+    {
         let _ = overlay.show();
         let _ = overlay.set_ignore_cursor_events(true);
-    } else {
-        let _ = overlay.hide();
     }
 }
 
@@ -784,7 +806,7 @@ fn sync_overlay_window(
         #[cfg(not(target_os = "linux"))]
         let _ = overlay.set_ignore_cursor_events(true);
         if annotations.is_empty() && message.is_none() {
-            set_overlay_seen(&overlay, false);
+            let _ = overlay.hide();
         } else {
             if let Ok(Some(monitor)) = overlay.current_monitor() {
                 let scale = monitor.scale_factor().max(1.0);
@@ -792,9 +814,11 @@ fn sync_overlay_window(
                 let pos = monitor.position().to_logical::<f64>(scale);
                 logical_w = Some(sz.width);
                 logical_h = Some(sz.height);
-                cover(&overlay, pos, sz);
+                let _ = overlay.set_position(tauri::Position::Logical(pos));
+                let _ = overlay.set_size(tauri::Size::Logical(sz));
             }
-            set_overlay_seen(&overlay, true);
+            let _ = overlay.show();
+            let _ = overlay.set_ignore_cursor_events(true);
         }
     }
 
@@ -887,15 +911,8 @@ pub fn run() {
                 let _ = overlay.set_ignore_cursor_events(true);
                 #[cfg(target_os = "macos")]
                 if let Ok(ns) = overlay.ns_window() {
-                    if let Ok(Some(monitor)) = overlay.primary_monitor() {
-                        let scale = monitor.scale_factor().max(1.0);
-                        cover(&overlay, monitor.position().to_logical(scale), monitor.size().to_logical(scale));
-                    }
                     // SAFETY: setup runs on the main thread, and the window was just created.
-                    unsafe {
-                        macos::panel::only_to_look_at(ns);
-                        macos::panel::wait_unseen(ns);
-                    }
+                    unsafe { macos::panel::only_to_look_at(ns) };
                 }
             }
 
@@ -965,4 +982,19 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slide;
+
+    #[test]
+    fn the_arrow_slides_and_stops_on_the_button() {
+        let (from, to) = ((100.0, 200.0), (40.0, 80.0));
+        assert_eq!(slide(from, to, 0.0), (from, false));
+        let (half, there) = slide(from, to, 0.5);
+        assert!(!there && half.0 < 60.0 && half.0 > 40.0 && half.1 < 120.0 && half.1 > 80.0);
+        assert_eq!(slide(from, to, 1.0), (to, true));
+        assert_eq!(slide(from, to, 7.0), (to, true));
+    }
 }
