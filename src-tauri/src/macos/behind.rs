@@ -549,6 +549,8 @@ pub struct Place {
     person: Option<i32>,
     /// The person let this app use the screen.
     pub lent: bool,
+    /// The task is over and the screen it used is on its way back to the person.
+    going_back: bool,
     /// Until when the app may still come forward because of what was done in it.
     watch_until: Instant,
     ending: Option<Instant>,
@@ -597,12 +599,21 @@ const ON_THE_RIGHT: u16 = 54;
 const HARDWARE: i32 = 1;
 const MOUSE_DOWN: u32 = 1;
 
+fn since_a_click() -> f64 {
+    // SAFETY: a question to macOS, with constants that it defines.
+    unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, MOUSE_DOWN) }
+}
+
+fn ending(spot: &Spot) -> bool {
+    spot.lock().unwrap().as_ref().is_some_and(|place| place.ending.is_some())
+}
+
 /// A click on that app, near the edge where the Dock lives, or ⌘ for ⌘Tab.
 fn person_went_to(pid: i32, command_at: Option<Instant>) -> bool {
     if command_at.is_some_and(|at| at.elapsed() < Duration::from_millis(900)) {
         return true;
     }
-    if unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, MOUSE_DOWN) } > 0.8 {
+    if since_a_click() > 0.8 {
         return false;
     }
     let Some(at) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
@@ -680,6 +691,7 @@ pub fn start(spot: &Spot) {
         target,
         person: front().filter(|pid| *pid != own).or(Some(target)),
         lent: false,
+        going_back: false,
         watch_until: Instant::now(),
         ending: None,
         field: None,
@@ -708,6 +720,7 @@ async fn keep_in_front(spot: Spot, own: i32) {
             let mut guard = spot.lock().unwrap();
             let Some(place) = guard.as_mut() else { return };
             if now != place.target {
+                place.going_back = false;
                 // Only the person changes apps while the screen is lent, and then it is theirs again.
                 if place.lent && person_went_to(now, command_at) {
                     place.lent = false;
@@ -718,6 +731,15 @@ async fn keep_in_front(spot: Spot, own: i32) {
                 None
             } else if place.lent || place.person == Some(now) {
                 None
+            } else if let Some(over) = place.ending.filter(|_| place.going_back) {
+                // An open menu can hold the app in front for a moment. Only a click or ⌘Tab from now on is a choice to stay.
+                if command_at.is_some_and(|at| at > over) || since_a_click() < over.elapsed().as_secs_f64() {
+                    place.going_back = false;
+                    place.person = Some(now);
+                    None
+                } else {
+                    place.person
+                }
             } else if place.watch_until > Instant::now() && !person_went_to(now, command_at) {
                 place.person
             } else {
@@ -727,7 +749,7 @@ async fn keep_in_front(spot: Spot, own: i32) {
         };
         if let Some(person) = back.filter(|pid| is_running(*pid)) {
             bring(person);
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            tokio::time::sleep(Duration::from_millis(if ending(&spot) { 200 } else { 60 })).await;
         }
     }
     let mut guard = spot.lock().unwrap();
@@ -744,6 +766,7 @@ pub fn end(spot: &Spot) -> Option<i32> {
         place.ending = Some(Instant::now());
         let back = place.lent.then_some(place.person).flatten().filter(|pid| *pid != place.target);
         place.lent = false;
+        place.going_back = back.is_some();
         place.watch_until = Instant::now() + Duration::from_millis(1500);
         (place.target, back)
     };
