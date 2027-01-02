@@ -113,6 +113,7 @@ recebeu() {
 }
 
 [ "${3:-}" = velho ] && echo "jeito antigo"
+JX=0; JY=30; mao frame "$TE" $JX $JY "$LARGO" $((ALTO - 30)); sleep 0.5
 for v in $(seq 1 14); do
   echo "== volta $v"; open -a TextEdit; sleep 0.8; mao click $((JX + 60)) $((JY + 90)); sleep 0.2; mao cmd 125; sleep 0.3
   pergunta run_task '{"goal":"use o botão direito na pasta"}' > "$OUT/resposta.txt" & P=$!
