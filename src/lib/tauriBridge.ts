@@ -633,7 +633,7 @@ export async function subscribeOverlaySync(
 /** Onde a setinha do OpenDive deve estar. Vazio quando ela some. */
 export async function subscribePointer(handler: (at: { x: number; y: number } | null) => void): Promise<UnlistenFn> {
   return isTauriRuntime()
-    ? listen<{ x: number; y: number } | null>('opendive://pointer', (e) => handler(e.payload))
+    ? listen<{ x: number; y: number; turn: number } | null>('opendive://pointer', (e) => handler(e.payload))
     : () => {};
 }
 

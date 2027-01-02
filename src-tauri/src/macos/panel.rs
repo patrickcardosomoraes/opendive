@@ -53,6 +53,12 @@ define_class!(
         fn can_become_main_window(&self) -> bool {
             false
         }
+
+        /// Next to an edge, part of its window is outside of the screen. Pushed back in, it would point at the wrong place.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain_frame(&self, frame: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            frame
+        }
     }
 );
 

@@ -698,35 +698,84 @@ fn set_look(window: tauri::WebviewWindow, look: String) -> Result<(), String> {
     window.set_theme(theme).map_err(|e| e.to_string())
 }
 
+/// The window of the arrow is as big as the arrow, and it is the window that moves. One that takes the whole screen
+/// keeps macOS busy when it is drawn, and letters that the person was typing in that instant were lost.
+const ARROW_BOX: f64 = 120.0;
+/// Where the tip of the arrow is in its window.
+const ARROW_TIP: f64 = 46.0;
+/// Where it comes from, seen from the button: from below, as if it came from the bar.
+const ARROW_ENTRY: (f64, f64) = (64.0, 84.0);
+
 /// Moves the little arrow of OpenDive to where a task behind is about to act, and takes it away with None.
 /// The mouse of the person is another one, and stays where it is.
 fn point_at(app: &AppHandle, at: Option<(f64, f64)>) {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
     static TURN: AtomicU64 = AtomicU64::new(0);
+    // Where the tip is now, while it is on screen.
+    static PLACE: Mutex<Option<(f64, f64)>> = Mutex::new(None);
     let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(overlay) = app.get_webview_window("overlay") else { return };
-    let Some((x, y)) = at else {
+    let Some(to) = at else {
         let _ = app.emit("opendive://pointer", serde_json::Value::Null);
+        *PLACE.lock().unwrap() = None;
         tauri::async_runtime::spawn(async move {
             // It fades first.
-            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
             if TURN.load(Ordering::SeqCst) == turn && !MARKED.load(Ordering::SeqCst) {
                 let _ = overlay.hide();
             }
         });
         return;
     };
-    let holds = |m: &tauri::Monitor| {
-        let (at, size) = (m.position().to_logical::<f64>(m.scale_factor()), m.size().to_logical::<f64>(m.scale_factor()));
-        (x >= at.x && x < at.x + size.width && y >= at.y && y < at.y + size.height).then_some((at, size))
+    let place = |window: &tauri::WebviewWindow, (x, y): (f64, f64)| {
+        let _ = window.set_position(tauri::LogicalPosition::new(x - ARROW_TIP, y - ARROW_TIP));
     };
-    let Some((origin, size)) = overlay.available_monitors().ok().and_then(|all| all.iter().find_map(holds)) else { return };
-    let _ = overlay.set_position(tauri::Position::Logical(origin));
-    let _ = overlay.set_size(tauri::Size::Logical(size));
+    let from = *PLACE.lock().unwrap();
+    let from = from.unwrap_or_else(|| {
+        let from = (to.0 + ARROW_ENTRY.0, to.1 + ARROW_ENTRY.1);
+        let _ = overlay.set_size(tauri::LogicalSize::new(ARROW_BOX, ARROW_BOX));
+        place(&overlay, from);
+        from
+    });
+    if !overlay.is_visible().unwrap_or(false) {
+        show_overlay(&overlay);
+    }
+    *PLACE.lock().unwrap() = Some(from);
+    let _ = app.emit("opendive://pointer", serde_json::json!({ "x": ARROW_TIP, "y": ARROW_TIP, "turn": turn }));
+    tauri::async_runtime::spawn(async move {
+        let start = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(16)).await;
+            if TURN.load(Ordering::SeqCst) != turn {
+                return;
+            }
+            let (now, there) = slide(from, to, start.elapsed().as_secs_f64() / 0.33);
+            *PLACE.lock().unwrap() = Some(now);
+            place(&overlay, now);
+            if there {
+                return;
+            }
+        }
+    });
+}
+
+/// Fast at first and gentle at the end. Says when it got there.
+fn slide(from: (f64, f64), to: (f64, f64), part: f64) -> ((f64, f64), bool) {
+    if part >= 1.0 {
+        return (to, true);
+    }
+    let eased = 1.0 - (1.0 - part.max(0.0)).powi(3);
+    ((from.0 + (to.0 - from.0) * eased, from.1 + (to.1 - from.1) * eased), false)
+}
+
+/// It never takes the keyboard nor the clicks.
+fn show_overlay(overlay: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     {
         let window = overlay.clone();
-        let _ = app.run_on_main_thread(move || {
+        let _ = overlay.run_on_main_thread(move || {
             if let Ok(ns) = window.ns_window() {
                 // SAFETY: this runs on the main thread, with the window alive.
                 unsafe { macos::panel::show_quietly(ns) };
@@ -738,7 +787,6 @@ fn point_at(app: &AppHandle, at: Option<(f64, f64)>) {
         let _ = overlay.show();
         let _ = overlay.set_ignore_cursor_events(true);
     }
-    let _ = app.emit("opendive://pointer", serde_json::json!({ "x": x - origin.x, "y": y - origin.y }));
 }
 
 /// Marks drawn by the mode that only shows are on screen.
@@ -934,4 +982,19 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slide;
+
+    #[test]
+    fn the_arrow_slides_and_stops_on_the_button() {
+        let (from, to) = ((100.0, 200.0), (40.0, 80.0));
+        assert_eq!(slide(from, to, 0.0), (from, false));
+        let (half, there) = slide(from, to, 0.5);
+        assert!(!there && half.0 < 60.0 && half.0 > 40.0 && half.1 < 120.0 && half.1 > 80.0);
+        assert_eq!(slide(from, to, 1.0), (to, true));
+        assert_eq!(slide(from, to, 7.0), (to, true));
+    }
 }
