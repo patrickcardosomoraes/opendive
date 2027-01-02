@@ -40,7 +40,7 @@ define_class!(
     // SAFETY: adds no state of its own, and only answers questions that AppKit asks about a window.
     #[unsafe(super(NSPanel))]
     #[name = "OpenDiveArrow"]
-    struct ArrowPanel;
+    pub(super) struct ArrowPanel;
 
     impl ArrowPanel {
         /// The arrow is only looked at. With the keyboard, it would take letters from the person.
@@ -61,25 +61,6 @@ define_class!(
         }
     }
 );
-
-/// Makes the window of the arrow one that never takes the keyboard nor brings the app forward.
-///
-/// # Safety
-/// `window` is a live NSWindow, on the main thread, that nothing observes by key.
-pub unsafe fn only_to_look_at(window: *mut c_void) {
-    let (Some(_), Some(object)) = (MainThreadMarker::new(), window.cast::<AnyObject>().as_ref()) else { return };
-    if NSPanel::class().instance_size() > NSWindow::class().instance_size() {
-        return;
-    }
-    AnyObject::set_class(object, ArrowPanel::class());
-    let Some(window) = window.cast::<NSWindow>().as_ref() else { return };
-    window.setStyleMask(window.styleMask() | NSWindowStyleMask::NonactivatingPanel);
-    window.setHidesOnDeactivate(false);
-    let prevents = sel!(_setPreventsActivation:);
-    if window.respondsToSelector(prevents) {
-        let _: () = msg_send![window, _setPreventsActivation: true];
-    }
-}
 
 /// False when this macOS does not allow it, and then the bar goes on as a common window.
 ///
@@ -111,23 +92,6 @@ pub unsafe fn float(window: *mut c_void) -> bool {
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
     true
-}
-
-/// Shows a window over the others without touching who has the keyboard.
-///
-/// # Safety
-/// `window` is a live NSWindow.
-pub unsafe fn show_quietly(window: *mut c_void) {
-    if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
-        window.setIgnoresMouseEvents(true);
-        window.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::CanJoinAllApplications
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
-        window.orderFrontRegardless();
-    }
 }
 
 /// The keyboard comes to the bar, and the app in front stays in front.

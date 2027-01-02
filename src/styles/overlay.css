@@ -157,7 +157,7 @@
   border: 3px solid #0a4fd6;
   border-radius: 50%;
   opacity: 0;
-  animation: pointer-press 0.46s 0.3s ease-out;
+  animation: pointer-press 0.46s ease-out;
 }
 @keyframes pointer-press {
   from {
