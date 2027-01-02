@@ -112,6 +112,7 @@ pub unsafe fn float(window: *mut c_void) -> bool {
 /// # Safety
 /// `window` is a live NSWindow.
 pub unsafe fn show_quietly(window: *mut c_void) {
+    super::behind::diga("mostra a setinha");
     if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
         window.setIgnoresMouseEvents(true);
         window.setCollectionBehavior(
@@ -129,6 +130,7 @@ pub unsafe fn show_quietly(window: *mut c_void) {
 /// # Safety
 /// `window` is a live NSWindow.
 pub unsafe fn take_keyboard(window: *mut c_void) {
+    super::behind::diga("barra pega o teclado");
     if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
         window.makeKeyAndOrderFront(None);
     }
@@ -140,6 +142,7 @@ pub unsafe fn take_keyboard(window: *mut c_void) {
 /// # Safety
 /// `window` is a live NSWindow.
 pub unsafe fn give_keyboard(window: *mut c_void) -> bool {
+    super::behind::diga("devolve o teclado");
     let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) else { return false };
     let had = window.isKeyWindow();
     if had {

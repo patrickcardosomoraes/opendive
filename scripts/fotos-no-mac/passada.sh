@@ -116,4 +116,4 @@ open -a Safari "http://127.0.0.1:8897/?em=safari"; sleep 3; open -a "Google Chro
 echo "== com metade das janelas à vista, onde a setinha aparece"
 JX=$((LARGO / 2)); JY=120; mao frame "$TE" $JX $JY $((LARGO / 2)) $((ALTO - 200)); sleep 0.5
 mostra Safari; tarefa "safari à vista" "preencha o formulário no safari" 45 safari-a-vista; recebeu
-grep ESCUTA "$OUT/atras-app.log" | sort | uniq -c; echo "fim da passada"
+grep ESCUTA "$OUT/atras-app.log"; grep "^[0-9]" "$OUT/vigia-atras.log" | sed "s/^/ESCUTA tela /" | tail -4; echo "fim da passada"

@@ -41,6 +41,12 @@ const RETURN: CGKeyCode = 36;
 const PAGE_UP: CGKeyCode = 116;
 const PAGE_DOWN: CGKeyCode = 121;
 
+/// Experimento: só momentos e nomes de apps.
+pub(super) fn diga(what: &str) {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    eprintln!("ESCUTA {at:.3} {what}");
+}
+
 // MARK: one app
 
 fn app_of(pid: i32) -> Element {
@@ -174,6 +180,7 @@ fn until(wait: Duration, done: impl Fn() -> bool) -> bool {
 /// Chrome and the apps made with Electron are the other way around: the click shows the field as in use, but the
 /// letters do not reach it.
 fn enter(field: &Element, in_page: bool) -> bool {
+    diga("campo");
     let by_chromium = field.attribute("ChromeAXNodeId").is_some();
     if in_page && !by_chromium {
         return (0..2).any(|_| perform(field, "AXPress") && until(Duration::from_millis(1200), || has_focus(field)));
@@ -642,6 +649,10 @@ fn keep_the_keys(spot: Spot) -> Option<Watching> {
                     eprintln!("ESCUTA desligada pelo macOS: {:?}", kind as u32);
                 }
                 let goes_to = event.get_integer_value_field(EventField::EVENT_TARGET_UNIX_PROCESS_ID) as i32;
+                static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+                if LAST.swap(goes_to, Ordering::SeqCst) != goes_to {
+                    diga(&format!("teclas vão para {} ({goes_to})", name_of(goes_to).unwrap_or_default()));
+                }
                 let person = match spot.lock().unwrap().as_ref() {
                     Some(p) if !p.lent && p.target == goes_to && p.watch_until > Instant::now() => p.person,
                     _ => None,

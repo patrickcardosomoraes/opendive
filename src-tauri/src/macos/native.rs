@@ -336,6 +336,12 @@ impl PlatformController for MacOsController {
     }
 
     async fn execute_action(&self, action: &AgentAction) -> Result<String, String> {
+        behind::diga(match action {
+            AgentAction::Click { .. } => "ação: clique",
+            AgentAction::TypeText { .. } => "ação: escrever",
+            AgentAction::OpenApp { .. } => "ação: abrir app",
+            _ => "ação: outra",
+        });
         let on_the_app = matches!(
             action,
             AgentAction::Click { .. } | AgentAction::TypeText { .. } | AgentAction::PressHotkey { .. } | AgentAction::Scroll { .. }
