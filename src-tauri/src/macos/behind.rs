@@ -549,6 +549,9 @@ pub struct Place {
     person: Option<i32>,
     /// The person let this app use the screen.
     pub lent: bool,
+    /// It came to the front with the screen lent. The click that says yes lands over the window of the person, and until
+    /// then it must not be taken as going back to it.
+    pub arrived: bool,
     /// The task is over and the screen it used is on its way back to the person.
     going_back: bool,
     /// Until when the app may still come forward because of what was done in it.
@@ -691,6 +694,7 @@ pub fn start(spot: &Spot) {
         target,
         person: front().filter(|pid| *pid != own).or(Some(target)),
         lent: false,
+        arrived: false,
         going_back: false,
         watch_until: Instant::now(),
         ending: None,
@@ -722,7 +726,7 @@ async fn keep_in_front(spot: Spot, own: i32) {
             if now != place.target {
                 place.going_back = false;
                 // Only the person changes apps while the screen is lent, and then it is theirs again.
-                if place.lent && person_went_to(now, command_at) {
+                if place.lent && place.arrived && person_went_to(now, command_at) {
                     place.lent = false;
                 }
                 if !place.lent {
