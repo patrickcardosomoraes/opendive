@@ -304,6 +304,7 @@ impl PlatformController for MacOsController {
         let pid = self.hidden_target().ok_or("A tarefa não está em segundo plano.")?;
         if let Some(place) = self.spot.lock().unwrap().as_mut() {
             place.lent = true;
+            place.arrived = false;
         }
         for attempt in 0..25 {
             if attempt % 8 == 0 {
@@ -313,6 +314,9 @@ impl PlatformController for MacOsController {
             if behind::is_front(pid) {
                 // The window inside the app takes the keyboard a moment later.
                 tokio::time::sleep(Duration::from_millis(150)).await;
+                if let Some(place) = self.spot.lock().unwrap().as_mut() {
+                    place.arrived = true;
+                }
                 return Ok(());
             }
         }
