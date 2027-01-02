@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 export interface Point {
   x: number;
   y: number;
-  /** Muda a cada botão, para a onda aparecer de novo. */
+  /** Muda quando ela chega a cada botão, e então aparece a onda. */
   turn?: number;
 }
 
@@ -31,7 +31,7 @@ export function Pointer({ at }: { at: Point | null }) {
       style={{ translate: `${place.x}px ${place.y}px` }}
     >
       {/* Uma onda no ponto em que ele aperta, a cada botão. */}
-      {at && <i key={at.turn} className="pointer-press" />}
+      {!!at?.turn && <i key={at.turn} className="pointer-press" />}
       <svg width="62" height="66" viewBox="-12 -12 62 66" aria-hidden="true">
         {SHADE.map((width) => (
           <path
