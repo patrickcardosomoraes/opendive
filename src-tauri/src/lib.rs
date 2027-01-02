@@ -711,7 +711,7 @@ fn point_at(app: &AppHandle, at: Option<(f64, f64)>) {
             // It fades first.
             tokio::time::sleep(std::time::Duration::from_millis(700)).await;
             if TURN.load(Ordering::SeqCst) == turn && !MARKED.load(Ordering::SeqCst) {
-                let _ = overlay.hide();
+                set_overlay_seen(&overlay, false);
             }
         });
         return;
@@ -721,24 +721,50 @@ fn point_at(app: &AppHandle, at: Option<(f64, f64)>) {
         (x >= at.x && x < at.x + size.width && y >= at.y && y < at.y + size.height).then_some((at, size))
     };
     let Some((origin, size)) = overlay.available_monitors().ok().and_then(|all| all.iter().find_map(holds)) else { return };
-    let _ = overlay.set_position(tauri::Position::Logical(origin));
-    let _ = overlay.set_size(tauri::Size::Logical(size));
+    cover(&overlay, origin, size);
+    set_overlay_seen(&overlay, true);
+    let _ = app.emit("opendive://pointer", serde_json::json!({ "x": x - origin.x, "y": y - origin.y }));
+}
+
+/// The window of the drawings takes the whole screen. It is only touched when that changes.
+fn cover(overlay: &tauri::WebviewWindow, origin: tauri::LogicalPosition<f64>, size: tauri::LogicalSize<f64>) {
+    let scale = overlay.scale_factor().unwrap_or(1.0);
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    let there = overlay.outer_position().is_ok_and(|p| {
+        let p = p.to_logical::<f64>(scale);
+        near(p.x, origin.x) && near(p.y, origin.y)
+    });
+    let fits = overlay.inner_size().is_ok_and(|s| {
+        let s = s.to_logical::<f64>(scale);
+        near(s.width, size.width) && near(s.height, size.height)
+    });
+    if !there {
+        let _ = overlay.set_position(tauri::Position::Logical(origin));
+    }
+    if !fits {
+        let _ = overlay.set_size(tauri::Size::Logical(size));
+    }
+}
+
+/// On the Mac the window never leaves the screen: see panel.rs.
+fn set_overlay_seen(overlay: &tauri::WebviewWindow, seen: bool) {
     #[cfg(target_os = "macos")]
     {
         let window = overlay.clone();
-        let _ = app.run_on_main_thread(move || {
+        let _ = overlay.run_on_main_thread(move || {
             if let Ok(ns) = window.ns_window() {
                 // SAFETY: this runs on the main thread, with the window alive.
-                unsafe { macos::panel::show_quietly(ns) };
+                unsafe { macos::panel::set_seen(ns, seen) };
             }
         });
     }
     #[cfg(not(target_os = "macos"))]
-    {
+    if seen {
         let _ = overlay.show();
         let _ = overlay.set_ignore_cursor_events(true);
+    } else {
+        let _ = overlay.hide();
     }
-    let _ = app.emit("opendive://pointer", serde_json::json!({ "x": x - origin.x, "y": y - origin.y }));
 }
 
 /// Marks drawn by the mode that only shows are on screen.
@@ -758,7 +784,7 @@ fn sync_overlay_window(
         #[cfg(not(target_os = "linux"))]
         let _ = overlay.set_ignore_cursor_events(true);
         if annotations.is_empty() && message.is_none() {
-            let _ = overlay.hide();
+            set_overlay_seen(&overlay, false);
         } else {
             if let Ok(Some(monitor)) = overlay.current_monitor() {
                 let scale = monitor.scale_factor().max(1.0);
@@ -766,11 +792,9 @@ fn sync_overlay_window(
                 let pos = monitor.position().to_logical::<f64>(scale);
                 logical_w = Some(sz.width);
                 logical_h = Some(sz.height);
-                let _ = overlay.set_position(tauri::Position::Logical(pos));
-                let _ = overlay.set_size(tauri::Size::Logical(sz));
+                cover(&overlay, pos, sz);
             }
-            let _ = overlay.show();
-            let _ = overlay.set_ignore_cursor_events(true);
+            set_overlay_seen(&overlay, true);
         }
     }
 
@@ -863,8 +887,15 @@ pub fn run() {
                 let _ = overlay.set_ignore_cursor_events(true);
                 #[cfg(target_os = "macos")]
                 if let Ok(ns) = overlay.ns_window() {
+                    if let Ok(Some(monitor)) = overlay.primary_monitor() {
+                        let scale = monitor.scale_factor().max(1.0);
+                        cover(&overlay, monitor.position().to_logical(scale), monitor.size().to_logical(scale));
+                    }
                     // SAFETY: setup runs on the main thread, and the window was just created.
-                    unsafe { macos::panel::only_to_look_at(ns) };
+                    unsafe {
+                        macos::panel::only_to_look_at(ns);
+                        macos::panel::wait_unseen(ns);
+                    }
                 }
             }
 

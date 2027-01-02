@@ -1,7 +1,7 @@
 #!/bin/bash
 # cada passada começa do zero, com limite de tempo; a saída vai para um arquivo, que os apps abertos não seguram
-export VARIANTE="${3%[0-9]}"; export OD_HORA="$2/hora.txt"; case "$VARIANTE" in mao|ambos) export OD_MAO=1;; esac; case "$VARIANTE" in tecla|ambos) export OD_TECLA=1;; esac
-cd "$(dirname "$0")"; mkdir -p "$2"
+mkdir -p "$2"; cd "$(dirname "$0")"
+export VARIANTE="${3%[0-9]}"; export OD_HORA="$2/hora.txt"; case "$VARIANTE" in entra) export OD_ENTRA=1;; semseta) sed -i "" "1,/{/s/{/{ \"pointer\": false,/" config.json;; esac
 limpa() { for n in opendive opendive-mcp mao TextEdit Safari Electron "Google Chrome"; do pkill -9 -x "$n"; done; pkill -9 -f "ia-de-mentira.py|agente.py|passada.sh"; sleep 1; }
 for v in 1 2 3 4 5 6; do
   limpa; rm -f "$2/hora.txt"; echo "== volta $v $(date +%T)"

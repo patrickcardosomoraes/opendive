@@ -107,13 +107,16 @@ pub unsafe fn float(window: *mut c_void) -> bool {
     true
 }
 
-/// Shows a window over the others without touching who has the keyboard.
+/// Puts the window of the arrow on screen once, with nothing to see. Every time a window enters the screen, macOS can
+/// drop the letters that the person is typing in that quarter of a second, so it enters here and only ever changes
+/// from clear to drawn.
 ///
 /// # Safety
 /// `window` is a live NSWindow.
-pub unsafe fn show_quietly(window: *mut c_void) {
-    super::behind::diga("mostra a setinha");
+pub unsafe fn wait_unseen(window: *mut c_void) {
     if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
+        if std::env::var_os("OD_ENTRA").is_some() { return; }
+        window.setAlphaValue(0.0);
         window.setIgnoresMouseEvents(true);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -122,6 +125,24 @@ pub unsafe fn show_quietly(window: *mut c_void) {
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
         window.orderFrontRegardless();
+    }
+}
+
+/// Makes it seen or unseen, without leaving the screen.
+///
+/// # Safety
+/// `window` is a live NSWindow.
+pub unsafe fn set_seen(window: *mut c_void, seen: bool) {
+    if let (Some(_), Some(window)) = (MainThreadMarker::new(), window.cast::<NSWindow>().as_ref()) {
+        super::behind::diga(if seen { "mostra a setinha" } else { "esconde a setinha" });
+        if std::env::var_os("OD_ENTRA").is_some() {
+            if seen { window.setIgnoresMouseEvents(true); window.orderFrontRegardless(); } else { window.orderOut(None); }
+            return;
+        }
+        if seen && !window.isVisible() {
+            window.orderFrontRegardless();
+        }
+        window.setAlphaValue(if seen { 1.0 } else { 0.0 });
     }
 }
 
