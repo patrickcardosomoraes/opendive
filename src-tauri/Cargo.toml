@@ -1,6 +1,6 @@
 [package]
 name = "opendive"
-version = "1.8.0"
+version = "1.9.0"
 description = "OpenDive — Open-source multi-LLM macOS computer-use & visual guide agent"
 authors = ["OpenDive Contributors"]
 edition = "2021"
@@ -43,10 +43,11 @@ rmcp = { version = "3.17", default-features = false, features = ["base64", "macr
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSResponder", "NSView", "NSVisualEffectView", "NSWindow", "NSPanel", "NSScreen", "NSAnimation", "NSGraphics", "objc2-core-foundation", "objc2-quartz-core", "libc"] }
-objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSGeometry", "objc2-core-foundation"] }
-core-graphics = { version = "0.24", features = ["highsierra"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "NSPasteboard", "NSResponder", "NSView", "NSVisualEffectView", "NSWindow", "NSPanel", "NSScreen", "NSImage", "NSColor", "NSAnimation", "NSGraphics", "objc2-core-foundation", "objc2-quartz-core", "libc"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAAnimation", "CAMediaTiming", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSGeometry", "NSURL", "NSData", "NSValue", "objc2-core-foundation"] }
+core-graphics = { version = "0.24", features = ["elcapitan", "highsierra"] }
+foreign-types = "0.5"
 
 [dev-dependencies]
 tempfile = "3"

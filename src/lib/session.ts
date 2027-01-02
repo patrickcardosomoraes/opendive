@@ -20,6 +20,7 @@ export type ChatItem =
   | { kind: 'answer'; id: string; answer: Answer }
   | { kind: 'problem'; id: string; status: 'blocked' | 'error'; text: string }
   | { kind: 'notice'; id: string; text: string }
+  | { kind: 'place'; id: string; app: string }
   | StepItem;
 
 export interface Conversation {
@@ -31,6 +32,8 @@ export interface Conversation {
   requestedBy: string | null;
   /** O que está acontecendo enquanto não há um passo em andamento. */
   phase: string;
+  /** O app em que a tarefa está, quando ela segue atrás do que a pessoa usa. */
+  place: string | null;
   approval: ApprovalRequest | null;
   lastAction: AgentAction | null;
   /** Notas que a pessoa fechou, pelo id do pedido. */
@@ -46,6 +49,7 @@ export const EMPTY_CONVERSATION: Conversation = {
   task: 0,
   requestedBy: null,
   phase: LOOKING,
+  place: null,
   approval: null,
   lastAction: null,
   closed: [],
@@ -122,6 +126,7 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       task: state.task + 1,
       requestedBy: from,
       phase: LOOKING,
+      place: null,
       approval: null,
       lastAction: null,
       items:
@@ -130,6 +135,11 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
             put(state.items, { ...asked, during: false })
           : [...state.items, { kind: 'person', id: `${newId}-p`, text: ev.goal, from, during: false }],
     };
+  }
+
+  // Chega logo depois do fim, para a pessoa poder ver o que foi feito.
+  if (ev.kind === 'worked_behind') {
+    return { ...state, place: null, items: [...state.items, { kind: 'place', id: newId, app: ev.app }] };
   }
 
   if (!isActive(state.status)) return state;
@@ -146,7 +156,8 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
       }
       // Daqui até a próxima ação, a tela já foi lida e a espera é pela IA.
       const phase = state.phase === READING ? 'Preparando a resposta' : 'Pensando';
-      return { ...state, status: 'running', approval: null, items, phase };
+      const known = ev.behind && ev.active_app && ev.active_app !== '?';
+      return { ...state, status: 'running', approval: null, items, phase, place: known ? appName(ev.active_app) : null };
     }
     case 'saying': {
       const id = `${state.task}-say-${ev.turn}`;
@@ -187,10 +198,17 @@ export function conversationReducer(state: Conversation, ev: ConversationInput):
     case 'executed':
     case 'failed': {
       const id = `${state.task}-step-${ev.step}`;
+      // O app mudou, e a tela só é lida de novo no próximo passo.
+      const opened = ev.kind === 'executed' && state.lastAction;
+      const place =
+        !state.place || !opened || (opened.type !== 'open_app' && opened.type !== 'open_url')
+          ? state.place
+          : opened.type === 'open_app' ? appName(opened.app_name) : null;
       return {
         ...state,
         status: 'running',
         approval: null,
+        place,
         phase: ev.kind === 'executed' && state.lastAction?.type === 'open_url' ? READING : 'Conferindo a tela',
         items: state.items.map((i) =>
           i.kind === 'step' && i.id === id
@@ -372,7 +390,10 @@ export interface ApprovalText {
   claim: string | null;
 }
 
-export function approvalText({ action, object }: ApprovalRequest): ApprovalText {
+export function approvalText({ action, object, app, needsScreen }: ApprovalRequest): ApprovalText {
+  if (needsScreen) {
+    return { question: `Trazer ${appName(app)} para a frente?`, confirm: 'Pode trazer', exact: null, claim: null };
+  }
   const where = object ? ` em “${short(object, 40)}”` : '';
   switch (action.type) {
     case 'run_shell':

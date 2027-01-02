@@ -1,4 +1,4 @@
-use crate::macos::PlatformController;
+use crate::macos::{PlatformController, NEEDS_FRONT};
 use crate::models::{
     AgentAction, AgentMode, AppConfig, ApprovalRequest, ModelPlan, ScreenContext, SessionEvent, StepTiming, Turn,
 };
@@ -46,6 +46,8 @@ const PAGE_LIMIT: Duration = Duration::from_secs(8);
 const SAME_PAGE_LIMIT: Duration = Duration::from_secs(3);
 /// How long a click has to change something on screen.
 const FELT_LIMIT: Duration = Duration::from_millis(1500);
+/// A page covered by other windows is redrawn late.
+const FELT_BEHIND_LIMIT: Duration = Duration::from_millis(3000);
 /// How long the result of a quick task has to show on screen.
 const FIRST_START_LIMIT: Duration = Duration::from_secs(4);
 /// From the moment an app is in front until its window shows something.
@@ -222,6 +224,10 @@ pub struct AgentRuntime {
     steering: Steering,
     conversation: Vec<Turn>,
     requested_by: Option<String>,
+    /// The person did not lend the screen in this task.
+    screen_refused: AtomicBool,
+    /// The request itself is about copying, so what was copied may change.
+    may_copy: AtomicBool,
 }
 
 /// Every way out of `run_goal` must emit a final event: the window shows the task as running
@@ -268,6 +274,30 @@ enum Step {
 /// After this long, the person may be in another app already.
 const LONG_THOUGHT_MS: u64 = 300;
 
+/// How long the little arrow takes to get to a button. The drawing uses the same time.
+const POINTER_TRAVEL: Duration = Duration::from_millis(360);
+
+fn place_of(action: &AgentAction) -> Option<(f64, f64)> {
+    match action {
+        AgentAction::Click { x, y, .. } | AgentAction::Scroll { x, y, .. } => Some((*x, *y)),
+        _ => None,
+    }
+}
+
+fn uses_clipboard(action: &AgentAction) -> bool {
+    let AgentAction::PressHotkey { keys } = action else { return false };
+    let has = |names: &[&str]| keys.iter().any(|k| names.contains(&k.to_lowercase().as_str()));
+    has(&["cmd", "command", "meta", "super"]) && has(&["c", "x", "v"])
+}
+
+/// "Copie este texto", "cole na planilha".
+fn is_about_copying(goal: &str) -> bool {
+    let goal = goal.to_lowercase();
+    goal.split(|c: char| !c.is_alphanumeric())
+        .any(|w| ["copi", "recort", "colar", "cole", "cola", "copy", "paste"].iter().any(|s| w.starts_with(s)))
+        || goal.contains("área de transferência")
+}
+
 fn touches_front_app(action: &AgentAction) -> bool {
     matches!(
         action,
@@ -299,6 +329,8 @@ impl AgentRuntime {
             steering: Steering::default(),
             conversation: Vec::new(),
             requested_by: None,
+            screen_refused: Default::default(),
+            may_copy: Default::default(),
         }
     }
 
@@ -494,6 +526,11 @@ impl AgentRuntime {
         None
     }
 
+    /// Whether this click lands where another window covers the app.
+    fn is_covered(&self, action: &AgentAction) -> bool {
+        matches!(action, AgentAction::Click { x, y, .. } if self.platform.is_behind() && !self.platform.is_in_sight(*x, *y))
+    }
+
     /// A click that worked changes something: a window, a button, the text, or who has the keyboard.
     async fn click_was_felt(&self, config: &AppConfig, action: &AgentAction, before: &ScreenContext) -> bool {
         let AgentAction::Click { x, y, .. } = action else { return true };
@@ -512,11 +549,12 @@ impl AgentRuntime {
             (c.active_app.clone(), c.window_title.clone(), c.work_frame.clone(), names)
         };
         let content = |c: &ScreenContext| {
-            let controls: Vec<_> = c.elements.iter().map(|e| (e.role.clone(), e.title.clone(), e.value.clone(), e.bounds.clone())).collect();
+            let controls: Vec<_> = c.elements.iter().map(|e| (e.role.clone(), e.title.clone(), e.value.clone(), e.checked, e.bounds.clone())).collect();
             (controls, c.page.clone(), c.focus.clone())
         };
         let start = Instant::now();
-        while start.elapsed() < FELT_LIMIT && !self.kill_switch.is_tripped() {
+        let limit = if self.is_covered(action) { FELT_BEHIND_LIMIT } else { FELT_LIMIT };
+        while start.elapsed() < limit && !self.kill_switch.is_tripped() {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let Ok(now) = self.platform.capture_context(false, MAX_ELEMENTS).await else { return true };
             if windows(&now) != windows(before) {
@@ -641,7 +679,42 @@ impl AgentRuntime {
         true
     }
 
-    pub async fn run_goal<F>(
+    /// The task runs behind what the person is using, unless they asked to see something.
+    pub async fn run_goal<F>(&self, config: AppConfig, goal: String, mut emit: F) -> Result<String, String>
+    where
+        F: FnMut(SessionEvent) + Send,
+    {
+        self.screen_refused.store(false, Ordering::SeqCst);
+        self.may_copy.store(is_about_copying(&goal), Ordering::SeqCst);
+        let behind = config.behind && config.mode != AgentMode::Guide && !self.only_shows(&goal);
+        if !behind {
+            return self.run_in_place(config, goal, emit).await;
+        }
+        self.platform.go_behind();
+        let mut acted = false;
+        let result = self
+            .run_in_place(config, goal, |ev| {
+                acted |= matches!(ev, SessionEvent::Executed { .. });
+                emit(ev);
+            })
+            .await;
+        if let Some(app) = self.platform.come_back().filter(|_| acted) {
+            emit(SessionEvent::WorkedBehind { app });
+        }
+        result
+    }
+
+    /// "Abra o Safari" and "pesquise cortinas" are asked to be seen.
+    fn only_shows(&self, goal: &str) -> bool {
+        shortcut(goal, &self.conversation).is_none()
+            && follow_up(goal, &self.conversation).is_none()
+            && !is_question(goal)
+            && quick_plan(goal).is_some_and(|p| {
+                p.done && p.actions.iter().any(|a| matches!(a, AgentAction::OpenApp { .. } | AgentAction::OpenUrl { .. }))
+            })
+    }
+
+    async fn run_in_place<F>(
         &self,
         config: AppConfig,
         goal: String,
@@ -760,7 +833,9 @@ impl AgentRuntime {
                 elements_count: seen.context.elements.len(),
                 injection_warnings: seen.warnings.clone(),
                 picture_withheld: seen.picture_withheld && wants_picture,
-                work_frame: seen.context.work_frame.clone(),
+                // Behind, nothing of it is in the way of the bar.
+                work_frame: seen.context.work_frame.clone().filter(|_| !seen.context.behind),
+                behind: seen.context.behind,
             });
 
             // Ask the model, unless the request is plain enough
@@ -1062,6 +1137,87 @@ impl AgentRuntime {
         Ok(msg)
     }
 
+    /// The app only takes this action in front. Asks the person for the screen instead of taking their
+    /// mouse. None when the screen is ours and the action can go on.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_for_the_screen(
+        &self,
+        config: &AppConfig,
+        action: &AgentAction,
+        context: &ScreenContext,
+        step: u32,
+        record: &(impl Fn(&str, Option<String>, Option<StepTiming>) + Sync),
+        history: &mut Vec<String>,
+        failures: &mut u32,
+        emit: &mut (impl FnMut(SessionEvent) + Send),
+    ) -> Option<Step> {
+        let summary = describe_action(action);
+        let mut refuse = |history: &mut Vec<String>, emit: &mut dyn FnMut(SessionEvent)| {
+            record("needs_front", None, None);
+            *failures += 1;
+            let message = format!("O {} só aceita isto na frente, e a tela ficou com você.", context.active_app);
+            emit(SessionEvent::Failed { step, message });
+            history.push(format!("{summary}: NOT DONE. This app only takes it in front, and the person is using the screen. Try another way, such as a menu shortcut or another button, or end and say plainly what is missing."));
+            Some(Step::Replan)
+        };
+        if self.screen_refused.load(Ordering::SeqCst) {
+            return refuse(history, emit);
+        }
+        let request_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_approvals.lock().await.insert(request_id.clone(), tx);
+        emit(SessionEvent::ApprovalNeeded {
+            request: ApprovalRequest {
+                request_id: request_id.clone(),
+                reason: "Este app só aceita esta ação com a janela na frente.".to_string(),
+                risk_level: "low".to_string(),
+                irreversible: false,
+                app: context.active_app.clone(),
+                object: None,
+                asked_on_screen: None,
+                needs_screen: true,
+                action_summary: summary.clone(),
+                action: action.clone(),
+            },
+        });
+        let lent = tokio::select! {
+            biased;
+            _ = self.kill_switch.cancelled() => false,
+            _ = self.steering.arrived() => {
+                self.pending_approvals.lock().await.remove(&request_id);
+                history.push(format!("Not done, the person answered something else instead: {summary}"));
+                return Some(Step::Replan);
+            }
+            answer = rx => answer.unwrap_or(false),
+        };
+        if self.kill_switch.is_tripped() {
+            return Some(Step::End(Ok(stopped(emit, STOPPED))));
+        }
+        if !lent {
+            self.screen_refused.store(true, Ordering::SeqCst);
+            return refuse(history, emit);
+        }
+        record("screen_lent", None, None);
+        if let Err(err) = self.platform.borrow_screen().await {
+            return Some(Step::End(Err(fail(emit, err))));
+        }
+        // The same checks as after any other yes: it was for what was there.
+        let change = match self.look(config, false).await {
+            Ok(Look::Seen(now)) => changed_since(action, context, &now.context),
+            Ok(Look::Blocked { reason, .. }) => {
+                emit(SessionEvent::Blocked { reason: reason.clone() });
+                return Some(Step::End(Ok(reason)));
+            }
+            Err(err) => return Some(Step::End(Err(fail(emit, err)))),
+        };
+        if let Some(change) = change {
+            history.push(format!("Not done, {change}: {summary}"));
+            emit(SessionEvent::Failed { step, message: "A tela mudou antes disso, então não fiz.".to_string() });
+            return Some(Step::Replan);
+        }
+        None
+    }
+
     /// Checks, asks when needed and runs one action.
     #[allow(clippy::too_many_arguments)]
     async fn run_action(
@@ -1090,6 +1246,18 @@ impl AgentRuntime {
             action: action.clone(),
             by_jev: provider == jev::NAME,
         });
+
+        // What the person copied in their own app is not a place for a task behind to keep things.
+        if context.behind && uses_clipboard(action) && !self.may_copy.load(Ordering::SeqCst) {
+            record("clipboard_kept", None, None);
+            *failures += 1;
+            if *failures > MAX_FAILURES {
+                return Step::End(Err(fail(emit, "Não consegui fazer isso sem trocar o que você copiou.".to_string())));
+            }
+            emit(SessionEvent::Failed { step, message: "Não usei o copiar e colar, para não trocar o que você copiou.".to_string() });
+            history.push(format!("{summary}: NOT DONE. The clipboard belongs to the person, who is using the Mac now. Read the text from the screen and write it with type_text."));
+            return Step::Replan;
+        }
 
         let mut before = None;
         // Safety policy before touching the Mac
@@ -1129,6 +1297,7 @@ impl AgentRuntime {
                         app: if in_front { context.active_app.clone() } else { String::new() },
                         object: in_front.then(|| object_on_screen(context)).flatten(),
                         asked_on_screen: asked_on_screen.clone(),
+                        needs_screen: false,
                         action_summary: summary.clone(),
                         action: action.clone(),
                     },
@@ -1233,33 +1402,62 @@ impl AgentRuntime {
         if self.kill_switch.is_tripped() {
             return Step::End(Ok(stopped(emit, "Parei antes de agir.")));
         }
-        let acting = Instant::now();
+        if let Some((x, y)) = place_of(action).filter(|_| config.pointer && self.platform.is_behind()) {
+            let in_sight = self.platform.is_in_sight(x, y);
+            emit(SessionEvent::Pointing { x, y, in_sight });
+            if in_sight && config.safety.action_delay_ms > 0 {
+                tokio::time::sleep(POINTER_TRAVEL).await;
+            }
+        }
+        let mut acting = Instant::now();
         // Dropping the future also ends the command it was running.
-        let result = tokio::select! {
+        let mut result = tokio::select! {
             _ = self.kill_switch.cancelled() => {
                 record("stopped_by_user", None, None);
                 return Step::End(Ok(stopped(emit, "Parei no meio da ação.")));
             }
             result = self.platform.execute_action(action) => result,
         };
+        if result.as_ref().is_err_and(|e| e == NEEDS_FRONT) {
+            if let Some(other) = self.ask_for_the_screen(config, action, before.as_ref().unwrap_or(context), step, &record, history, failures, emit).await {
+                return other;
+            }
+            acting = Instant::now();
+            result = tokio::select! {
+                _ = self.kill_switch.cancelled() => {
+                    record("stopped_by_user", None, None);
+                    return Step::End(Ok(stopped(emit, "Parei no meio da ação.")));
+                }
+                result = self.platform.execute_action(action) => result,
+            };
+        }
         timing.act_ms = elapsed_ms(acting);
         match result {
             Ok(_) if !self.click_was_felt(config, action, before.as_ref().unwrap_or(context)).await => {
                 record("no_effect", None, Some(timing));
                 *failures += 1;
-                let message = "Cliquei, mas nada mudou na tela.".to_string();
+                // Behind other windows, a page may take the click and only show it later. Clicking again
+                // could send the same form twice.
+                let behind = self.is_covered(action);
+                let message = if behind { "Cliquei, mas ainda não vi o resultado." } else { "Cliquei, mas nada mudou na tela." }.to_string();
                 if *failures > MAX_FAILURES {
                     return Step::End(Err(fail(emit, format!("Não consegui: {}. Nada mudou na tela.", lower_first(&summary)))));
                 }
                 emit(SessionEvent::Failed { step, message });
-                history.push(format!("{summary}: NO EFFECT, nothing changed on screen after it. Check the picture. If it did not work, try another way, such as the keyboard, and never say that it was done."));
+                history.push(if behind {
+                    format!("{summary}: NOT CONFIRMED. The app is behind other windows and may show the result late, so the click may have worked. Do not click it again: wait and look. If it stays unclear, say that you clicked and could not confirm the result, never that it worked nor that it failed.")
+                } else {
+                    format!("{summary}: NO EFFECT, nothing changed on screen after it. Check the picture. If it did not work, try another way, such as the keyboard, and never say that it was done.")
+                });
                 Step::Unseen
             }
             Ok(output) => {
                 let flag = (!seen.warnings.is_empty()).then(|| "prompt_injection_warning_present".to_string());
                 record("executed", flag, Some(timing));
                 emit(SessionEvent::Executed { step, action_summary: summary.clone(), output: output.clone() });
-                history.push(format!("{summary}: {output}"));
+                // What a covered page shows can be from before the click.
+                let late = if self.is_covered(action) { ". The app is covered by other windows and may show the result late: not seeing it does not mean that it failed" } else { "" };
+                history.push(format!("{summary}: {output}{late}"));
                 Step::Next
             }
             Err(err) => {
@@ -1359,6 +1557,126 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.safety.action_delay_ms = 0;
         cfg
+    }
+
+    struct Behind {
+        sim: Arc<SimulatedMacController>,
+        script: Arc<ScriptedPlanner>,
+        events: Vec<SessionEvent>,
+        end: String,
+    }
+
+    /// Runs a task with an answer ready for every question.
+    async fn run_behind(config: AppConfig, goal: &str, sim: SimulatedMacController, actions: Vec<AgentAction>, yes: bool) -> Behind {
+        let dir = tempfile::tempdir().unwrap();
+        let (sim, script) = (Arc::new(sim), planner(actions));
+        let approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
+        let audit = AuditLogger::new(dir.path().join("audit.jsonl"));
+        let runtime = AgentRuntime::new(sim.clone(), script.clone(), audit, KillSwitch::new(), approvals.clone());
+        let mut events = Vec::new();
+        let end = runtime
+            .run_goal(config, goal.into(), |ev| {
+                if let SessionEvent::ApprovalNeeded { request } = &ev {
+                    let (approvals, id) = (approvals.clone(), request.request_id.clone());
+                    tokio::spawn(async move {
+                        let _ = approvals.lock().await.remove(&id).unwrap().send(yes);
+                    });
+                }
+                events.push(ev);
+            })
+            .await
+            .unwrap_or_else(|e| e);
+        Behind { sim, script, events, end }
+    }
+
+    fn asked_for_screen(events: &[SessionEvent]) -> usize {
+        events.iter().filter(|e| matches!(e, SessionEvent::ApprovalNeeded { request } if request.needs_screen)).count()
+    }
+
+    #[tokio::test]
+    async fn works_behind_and_says_where_it_acts_and_where_it_ended() {
+        let open = AgentAction::OpenApp { app_name: "Notes".into() };
+        let ran = run_behind(quick_config(), "organize minhas notas", SimulatedMacController::new(), vec![open.clone(), click("Share", 1350.0, 70.0), click("Search Layers", 100.0, 110.0)], true).await;
+        let points: Vec<_> = ran.events.iter().filter_map(|e| match e {
+            SessionEvent::Pointing { x, in_sight, .. } => Some((*x, *in_sight)),
+            _ => None,
+        }).collect();
+        assert_eq!(points, [(1350.0, true), (100.0, false)], "nothing is pointed at under another window");
+        assert!(ran.events.iter().any(|e| matches!(e, SessionEvent::Perceived { behind: true, work_frame: None, .. })));
+        assert!(matches!(ran.events.last(), Some(SessionEvent::WorkedBehind { app }) if app == "Notes"));
+        assert!(!ran.sim.is_behind(), "the next request starts from the app in front");
+
+        // The arrow can be off, and the whole thing too.
+        let mut config = quick_config();
+        config.pointer = false;
+        let ran = run_behind(config.clone(), "organize minhas notas", SimulatedMacController::new(), vec![open.clone(), click("Share", 1350.0, 70.0)], true).await;
+        assert!(!ran.events.iter().any(|e| matches!(e, SessionEvent::Pointing { .. })));
+        config.behind = false;
+        let ran = run_behind(config, "organize minhas notas", SimulatedMacController::new(), vec![open, click("Share", 1350.0, 70.0)], true).await;
+        assert!(!ran.events.iter().any(|e| matches!(e, SessionEvent::WorkedBehind { .. } | SessionEvent::Perceived { behind: true, .. })));
+    }
+
+    /// Real case, Jan 1: a covered page saved the form, and the task said that it had not.
+    #[tokio::test]
+    async fn a_click_behind_without_a_visible_result_is_not_repeated_nor_called_a_failure() {
+        let sim = SimulatedMacController::new();
+        sim.ignores_clicks.store(true, Ordering::SeqCst);
+        let open = AgentAction::OpenApp { app_name: "Notes".into() };
+        let ran = run_behind(AppConfig::default(), "guarde o formulário", sim, vec![open, click("Guardar", 100.0, 400.0)], true).await;
+        let saw = ran.script.saw.lock().unwrap();
+        let told = saw.last().unwrap().iter().find(|h| h.contains("Clique em \"Guardar\"")).unwrap();
+        assert!(told.contains("NOT CONFIRMED") && told.contains("Do not click it again"), "{told}");
+        assert!(ran.events.iter().any(|e| matches!(e, SessionEvent::Failed { message, .. } if message.contains("ainda não vi"))));
+    }
+
+    #[tokio::test]
+    async fn what_is_asked_to_be_seen_comes_to_the_front() {
+        for goal in ["Abra o Safari", "pesquise cortinas de linho no Google"] {
+            let ran = run_behind(quick_config(), goal, SimulatedMacController::new(), vec![], true).await;
+            assert!(!ran.events.iter().any(|e| matches!(e, SessionEvent::WorkedBehind { .. } | SessionEvent::Perceived { behind: true, .. })), "{goal}");
+        }
+        // A question is answered in the bar, and the page stays behind.
+        let ran = run_behind(quick_config(), "Qual a previsão do tempo para Santos amanhã?", SimulatedMacController::new(), vec![], true).await;
+        assert!(ran.events.iter().any(|e| matches!(e, SessionEvent::WorkedBehind { .. })), "{:?}", ran.events);
+    }
+
+    #[tokio::test]
+    async fn a_protected_app_is_closed_to_a_task_behind_whatever_is_in_front() {
+        // The person is in Figma, and the task goes into the password app behind it.
+        let open = AgentAction::OpenApp { app_name: "1Password".into() };
+        let ran = run_behind(quick_config(), "organize meus itens", SimulatedMacController::new(), vec![open, click("Share", 1350.0, 70.0)], true).await;
+        assert!(ran.end.contains("lista de bloqueio"), "{}", ran.end);
+        assert!(!ran.sim.executed_actions().iter().any(|a| a.contains("Share")), "{:?}", ran.sim.executed_actions());
+        assert_eq!(ran.sim.screenshots_taken(), 0);
+    }
+
+    #[tokio::test]
+    async fn asks_for_the_screen_instead_of_taking_the_mouse() {
+        let only_in_front = || {
+            let sim = SimulatedMacController::new();
+            sim.only_works_in_front();
+            sim
+        };
+        let acts = || vec![click("Share", 1350.0, 70.0), click("Export PNG", 1300.0, 708.0)];
+        let ran = run_behind(quick_config(), "exporte o desenho", only_in_front(), acts(), true).await;
+        assert_eq!(asked_for_screen(&ran.events), 1, "once lent, it is not asked again");
+        let did = ran.sim.executed_actions();
+        assert!(did[0] == "Trazer para a frente" && did.len() == 3, "{did:?}");
+
+        let ran = run_behind(quick_config(), "exporte o desenho", only_in_front(), acts(), false).await;
+        assert_eq!(asked_for_screen(&ran.events), 1, "a no is for the whole task");
+        assert!(ran.sim.executed_actions().is_empty());
+        assert!(ran.script.saw.lock().unwrap().last().unwrap().iter().any(|h| h.contains("only takes it in front")));
+    }
+
+    #[tokio::test]
+    async fn what_the_person_copied_is_not_replaced_unless_they_ask_to_copy() {
+        let copy = AgentAction::PressHotkey { keys: vec!["cmd".into(), "c".into()] };
+        let ran = run_behind(quick_config(), "passe o título para o documento", SimulatedMacController::new(), vec![copy.clone()], true).await;
+        assert!(ran.sim.executed_actions().is_empty(), "{:?}", ran.sim.executed_actions());
+        assert!(ran.script.saw.lock().unwrap()[1].iter().any(|h| h.contains("clipboard belongs to the person")));
+        let ran = run_behind(quick_config(), "copie o título", SimulatedMacController::new(), vec![copy], true).await;
+        assert_eq!(ran.sim.executed_actions().len(), 1);
     }
 
     #[tokio::test]

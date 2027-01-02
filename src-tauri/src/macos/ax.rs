@@ -18,13 +18,13 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-type AXUIElementRef = CFTypeRef;
+pub(super) type AXUIElementRef = CFTypeRef;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    pub(super) fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
-    fn AXUIElementGetPid(el: AXUIElementRef, pid: *mut i32) -> i32;
+    pub(super) fn AXUIElementGetPid(el: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(el: AXUIElementRef, name: CFStringRef, out: *mut CFTypeRef) -> i32;
     fn AXUIElementCopyMultipleAttributeValues(
         el: AXUIElementRef,
@@ -32,10 +32,10 @@ extern "C" {
         options: u32,
         out: *mut CFArrayRef,
     ) -> i32;
-    fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, out: *mut CFTypeRef) -> i32;
-    fn AXUIElementSetAttributeValue(el: AXUIElementRef, name: CFStringRef, value: CFTypeRef) -> i32;
-    fn AXUIElementPerformAction(el: AXUIElementRef, name: CFStringRef) -> i32;
-    fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, seconds: f32) -> i32;
+    pub(super) fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, out: *mut CFTypeRef) -> i32;
+    pub(super) fn AXUIElementSetAttributeValue(el: AXUIElementRef, name: CFStringRef, value: CFTypeRef) -> i32;
+    pub(super) fn AXUIElementPerformAction(el: AXUIElementRef, name: CFStringRef) -> i32;
+    pub(super) fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, seconds: f32) -> i32;
     fn AXUIElementGetTypeID() -> usize;
     fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
@@ -91,9 +91,12 @@ pub struct Inspection {
 /// at every look would keep the pages empty forever. Each open browser is asked once, and again only
 /// when it still has nothing to show a good while later.
 const ASK_AGAIN: Duration = Duration::from_secs(6);
+const BROWSER: &str = "AXEnhancedUserInterface";
+/// For apps made with Electron. The others ignore it.
+const ELECTRON: &str = "AXManualAccessibility";
 static ASKED: Mutex<Vec<(i32, Instant)>> = Mutex::new(Vec::new());
 
-fn ask_for_pages(pid: i32, again: bool) {
+fn ask_for_pages(pid: i32, how: &str, again: bool) {
     let mut asked = ASKED.lock().unwrap();
     match asked.iter_mut().find(|(p, _)| *p == pid) {
         Some((_, at)) if again && at.elapsed() > ASK_AGAIN => *at = Instant::now(),
@@ -102,35 +105,40 @@ fn ask_for_pages(pid: i32, again: bool) {
     }
     let app = Element(unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) });
     unsafe { AXUIElementSetMessagingTimeout(app.0.as_CFTypeRef(), 0.4) };
-    app.turn_on("AXEnhancedUserInterface");
+    let said = app.turn_on(how);
+    if said == CANNOT_COMPLETE {
+        // Too busy to hear it. The next look asks again.
+        asked.retain(|(p, _)| *p != pid);
+    }
 }
 
 /// Browsers open behind other windows are asked ahead of time: the two seconds pass while the
-/// person's request is still on its way to them.
-fn ask_open_browsers() {
+/// person's request is still on its way to them. A page that is fully covered only answers after it
+/// has been in sight once, which is one more reason to ask early.
+pub(super) fn ask_open_browsers() {
     let running = NSWorkspace::sharedWorkspace().runningApplications();
     for app in (0..running.count()).map(|i| running.objectAtIndex(i)) {
         let is_chromium = app.bundleIdentifier().is_some_and(|b| is_chromium(&b.to_string()));
         if is_chromium && app.processIdentifier() > 0 {
-            ask_for_pages(app.processIdentifier(), false);
+            ask_for_pages(app.processIdentifier(), BROWSER, false);
         }
     }
 }
 
 /// Beta versions and installed pages have longer names.
-fn is_chromium(bundle_id: &str) -> bool {
+pub(super) fn is_chromium(bundle_id: &str) -> bool {
     CHROMIUM.iter().any(|id| bundle_id.starts_with(id)) && !bundle_id.contains(".helper")
 }
 
 /// An Accessibility object that this side owns.
-struct Element(CFType);
+pub(super) struct Element(pub(super) CFType);
 
 impl Element {
-    fn from_type(value: &CFType) -> Option<Self> {
+    pub(super) fn from_type(value: &CFType) -> Option<Self> {
         (value.type_of() == unsafe { AXUIElementGetTypeID() }).then(|| Self(value.clone()))
     }
 
-    fn attribute(&self, name: &str) -> Option<CFType> {
+    pub(super) fn attribute(&self, name: &str) -> Option<CFType> {
         let name = CFString::new(name);
         let mut out: CFTypeRef = std::ptr::null();
         let status = unsafe {
@@ -139,7 +147,7 @@ impl Element {
         (status == 0 && !out.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(out) })
     }
 
-    fn turn_on(&self, name: &str) {
+    pub(super) fn turn_on(&self, name: &str) -> i32 {
         let name = CFString::new(name);
         unsafe {
             AXUIElementSetAttributeValue(
@@ -147,11 +155,11 @@ impl Element {
                 name.as_concrete_TypeRef(),
                 CFBoolean::true_value().as_CFTypeRef(),
             )
-        };
+        }
     }
 
     /// Every property in one message.
-    fn attributes(&self, names: &CFArray<CFString>) -> Option<CFArray<CFType>> {
+    pub(super) fn attributes(&self, names: &CFArray<CFString>) -> Option<CFArray<CFType>> {
         let mut out: CFArrayRef = std::ptr::null();
         let status = unsafe {
             AXUIElementCopyMultipleAttributeValues(
@@ -165,14 +173,19 @@ impl Element {
     }
 }
 
-fn text(value: Option<&CFType>) -> String {
+pub(super) fn text(value: Option<&CFType>) -> String {
     value
         .and_then(|v| v.downcast::<CFString>())
         .map(|s| s.to_string().trim().to_string())
         .unwrap_or_default()
 }
 
-fn children(value: Option<&CFType>) -> Vec<Element> {
+fn is_on(value: &CFType) -> Option<bool> {
+    let number = value.downcast::<CFNumber>().and_then(|n| n.to_i32()).map(|n| n != 0);
+    number.or_else(|| value.downcast::<CFBoolean>().map(bool::from))
+}
+
+pub(super) fn children(value: Option<&CFType>) -> Vec<Element> {
     let Some(value) = value else { return Vec::new() };
     if !value.instance_of::<CFArray>() {
         return Vec::new();
@@ -181,7 +194,7 @@ fn children(value: Option<&CFType>) -> Vec<Element> {
     list.iter().filter_map(|v| Element::from_type(&v)).collect()
 }
 
-fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<Rect> {
+pub(super) fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<Rect> {
     let (position, size) = (position?, size?);
     let ax_value = unsafe { AXValueGetTypeID() };
     if position.type_of() != ax_value || size.type_of() != ax_value {
@@ -196,15 +209,25 @@ fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<Rect> {
     ok.then_some(Rect { x: p.x, y: p.y, width: s.width, height: s.height })
 }
 
-struct OnScreen {
-    pid: i32,
-    frame: Option<Rect>,
+pub(super) struct OnScreen {
+    pub(super) pid: i32,
+    pub(super) number: i32,
+    pub(super) frame: Option<Rect>,
     window: VisibleWindow,
 }
 
 /// Normal windows, front to back, without this app's own.
-fn windows_on_screen() -> Vec<OnScreen> {
-    let list = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN, 0) };
+pub(super) fn windows_on_screen() -> Vec<OnScreen> {
+    windows(ON_SCREEN)
+}
+
+/// The windows of one app, also the ones set aside by Stage Manager or on another desktop.
+pub(super) fn windows_of(pid: i32) -> Vec<OnScreen> {
+    windows(0).into_iter().filter(|w| w.pid == pid).collect()
+}
+
+fn windows(which: u32) -> Vec<OnScreen> {
+    let list = unsafe { CGWindowListCopyWindowInfo(which, 0) };
     if list.is_null() {
         return Vec::new();
     }
@@ -229,6 +252,7 @@ fn windows_on_screen() -> Vec<OnScreen> {
                 .map(|r| Rect { x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height });
             (!app.is_empty()).then(|| OnScreen {
                 pid,
+                number: number("kCGWindowNumber").unwrap_or(0),
                 frame,
                 window: VisibleWindow { app, title: text(get("kCGWindowName").as_ref()) },
             })
@@ -238,6 +262,10 @@ fn windows_on_screen() -> Vec<OnScreen> {
 
 /// The app the person is using. The OpenDive bar itself may have the focus: then it is the app
 /// right behind it.
+pub fn app_in_use() -> Option<i32> {
+    target_pid(&windows_on_screen())
+}
+
 fn target_pid(windows: &[OnScreen]) -> Option<i32> {
     let own_pid = std::process::id() as i32;
     let front = NSWorkspace::sharedWorkspace()
@@ -251,7 +279,7 @@ fn target_pid(windows: &[OnScreen]) -> Option<i32> {
 const PRESSABLE: [&str; 6] =
     ["AXButton", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXPopUpButton", "AXDisclosureTriangle"];
 
-fn inside(frame: &Rect, x: f64, y: f64) -> bool {
+pub(super) fn inside(frame: &Rect, x: f64, y: f64) -> bool {
     x >= frame.x && x < frame.x + frame.width && y >= frame.y && y < frame.y + frame.height
 }
 
@@ -369,7 +397,7 @@ impl Field {
 }
 
 /// The smallest button under a point, outside of web pages.
-fn button_at(window: Element, x: f64, y: f64) -> Option<Element> {
+pub(super) fn button_at(window: Element, x: f64, y: f64) -> Option<Element> {
     let reader = Reader::new();
     let deadline = Instant::now() + TIME_LIMIT;
     let mut best: Option<(f64, Element)> = None;
@@ -400,7 +428,7 @@ fn button_at(window: Element, x: f64, y: f64) -> Option<Element> {
     best.map(|(_, button)| button)
 }
 
-const CANNOT_COMPLETE: i32 = -25204;
+pub(super) const CANNOT_COMPLETE: i32 = -25204;
 
 /// Whether what is typed now lands on OpenDive. A floating panel has the keyboard without its app
 /// being the one in front.
@@ -516,17 +544,21 @@ pub async fn hand_over_focus() -> Result<(), String> {
 }
 
 /// `Err` when the front app is unknown: without it there is no privacy check, so nothing is read.
-pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
+/// With a target, it reads that app, and only its windows, whatever is in front of it.
+pub fn inspect(max_elements: usize, target: Option<i32>) -> Result<Inspection, String> {
     let unknown = || {
         "Não consegui ver qual app está aberto, então não olhei a tela. Tente de novo com uma janela aberta.".to_string()
     };
-    let windows = windows_on_screen();
+    let windows = match target {
+        Some(pid) => windows_of(pid),
+        None => windows_on_screen(),
+    };
     // With no window open, what the person sees is the desktop, which belongs to the Finder.
     let desktop = || {
         let finder = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("com.apple.finder"));
         finder.firstObject().map(|app| app.processIdentifier()).filter(|pid| *pid > 0)
     };
-    let pid = target_pid(&windows).or_else(desktop).ok_or_else(unknown)?;
+    let pid = target.or_else(|| target_pid(&windows)).or_else(desktop).ok_or_else(unknown)?;
     let running = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
     let active_app = running
         .as_ref()
@@ -549,8 +581,7 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
     }
     ask_open_browsers();
     if max_elements > 0 && !is_chromium(&bundle_id) {
-        // Apps made with Electron. The others ignore it.
-        app.turn_on("AXManualAccessibility");
+        ask_for_pages(pid, ELECTRON, false);
     }
     let window = ["AXFocusedWindow", "AXMainWindow"]
         .iter()
@@ -581,8 +612,8 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
             .filter(|_| max_elements > 0)
             .map(|w| read_window(w, max_elements, bundle_id == SYSTEM_SETTINGS))
             .unwrap_or_default();
-    if max_elements > 0 && page.is_none() && is_chromium(&bundle_id) {
-        ask_for_pages(pid, true);
+    if max_elements > 0 && page.is_none() {
+        ask_for_pages(pid, if is_chromium(&bundle_id) { BROWSER } else { ELECTRON }, true);
     }
     Ok(Inspection {
         active_app,
@@ -597,24 +628,25 @@ pub fn inspect(max_elements: usize) -> Result<Inspection, String> {
 }
 
 /// One node of the tree, read in one message.
-struct Node {
-    role: String,
+pub(super) struct Node {
+    pub(super) role: String,
     title: String,
     value: String,
-    bounds: Option<Rect>,
-    children: Vec<Element>,
+    checked: Option<bool>,
+    pub(super) bounds: Option<Rect>,
+    pub(super) children: Vec<Element>,
 }
 
-struct Reader(CFArray<CFString>);
+pub(super) struct Reader(CFArray<CFString>);
 
 impl Reader {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let names = ["AXRole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXChildren"]
             .map(CFString::new);
         Self(CFArray::from_CFTypes(&names))
     }
 
-    fn read(&self, element: &Element) -> Option<Node> {
+    pub(super) fn read(&self, element: &Element) -> Option<Node> {
         let values = element.attributes(&self.0)?;
         let at = |i: isize| values.get(i).map(|v| v.clone());
         Some(Node {
@@ -624,6 +656,7 @@ impl Reader {
                 .find(|t| !t.is_empty())
                 .unwrap_or_default(),
             value: text(at(3).as_ref()),
+            checked: at(3).as_ref().and_then(is_on),
             bounds: frame(at(4).as_ref(), at(5).as_ref()),
             children: children(at(6).as_ref()),
         })
@@ -643,6 +676,7 @@ impl Node {
             role: self.role.clone(),
             title: title.chars().take(120).collect(),
             value: (!value.is_empty()).then_some(value.clone()),
+            checked: self.checked.filter(|_| ["AXCheckBox", "AXRadioButton"].contains(&self.role.as_str())),
             bounds,
         })
     }

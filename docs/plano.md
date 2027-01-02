@@ -2,6 +2,36 @@
 
 Onde o projeto está e o que vem depois, em ordem. Cada etapa sai em um PR próprio.
 
+## Pronto na 1.9.0
+
+Trabalhar em segundo plano: a pessoa pede, continua no próprio app, e o OpenDive faz a tarefa no app de trás.
+
+- O mouse, o teclado e o texto copiado continuam com a pessoa. Uma setinha azul do OpenDive mostra onde ele age. Se a janela estiver coberta, a setinha não aparece, e a barra diz em que app ele está.
+- "Abra o Safari" e uma busca simples continuam trazendo o app para a frente, porque é isso que a pessoa quer ver.
+- No fim, a nota traz um botão para ver o app em que ele mexeu.
+- Se o app só aceitar a ação na frente, o OpenDive pergunta antes de usar a tela, e devolve no fim.
+- A lista de bloqueio vale para o app em que ele age, e não para o que está na frente. O sim antes de apagar, enviar, pagar e rodar comandos, o botão Parar e a conferência de cada passo são os mesmos.
+- Em **Ajustes**, **Geral**, dá para desligar o segundo plano e a setinha.
+
+### Como funciona
+
+Botões, links e menus são acionados pela Acessibilidade do macOS, e as letras vão direto para o app de trás. Tudo com funções públicas do sistema. Alguns apps saltam para a frente quando recebem um comando: o OpenDive devolve a tela na hora, e o que a pessoa digita nesse instante continua indo para o documento dela. Para isso ele olha só para qual app cada tecla vai, durante a tarefa, e não lê nem guarda o que foi digitado.
+
+### Onde funciona
+
+| Em segundo plano | Precisa da tela |
+| --- | --- |
+| Botões, links, caixas e campos em Safari, Chrome e apps em Electron, a base do Slack e do Notion | Botão direito, arrastar e clicar em lugar sem botão |
+| Apps do Mac: Calculadora, Editor de Texto, Notas Autoadesivas, Ajustes do Sistema, janela nova no Finder | Trocar de pasta pela barra lateral do Finder |
+| | Apps que desenham a própria tela, como jogos, Blender e a área de desenho do Figma |
+| ⌘N, fechar a janela e rolar a página | Salvar, selecionar tudo, imprimir e localizar por atalho: o macOS desliga esses comandos num app que está atrás |
+| | Página do Chrome ou app em Electron que ficou totalmente coberto desde que abriu |
+| | Copiar e colar, que usam o texto copiado da pessoa: atrás, só quando o pedido é sobre isso |
+
+Provado em um Mac do GitHub em 01/01/2027, com alguém escrevendo no Editor de Texto ao mesmo tempo e respostas prontas no lugar da IA. Safari, Chrome, um app de teste em Electron, Calculadora, Notas Autoadesivas, Ajustes do Sistema e Finder fizeram a tarefa atrás, com o mouse parado, o texto copiado intacto e nenhuma letra perdida. No Mac, a setinha é desenhada pelo próprio sistema: feita por uma página, a primeira aparição dela fazia sumir letras de quem estava digitando. O texto que ele escreve atrás conta como alteração, e o Mac pergunta antes de fechar sem salvar. Só o Finder ainda salta para a frente por 0,1 a 0,2 segundo ao abrir uma janela. O Chrome e os apps em Electron só descrevem a página depois que a janela aparece na tela uma vez, mesmo que só um pedaço, e coberta ela pode mostrar o resultado com atraso: nesse caso o OpenDive não repete o clique e diz que não conseguiu confirmar. Até lá, o OpenDive vê a imagem da janela, mas precisa pedir a tela para clicar. Jogos e apps de desenho não foram testados: o limite vem da forma como eles são feitos.
+
+O ensinar e repetir ainda usa o app na frente.
+
 ## Pronto na 1.7.0
 
 Ensinar uma vez e repetir, primeira etapa. A pessoa mostra a tarefa com um item, e o OpenDive repete com os outros. A IA não participa: cada passo procura na tela o que foi mostrado e confere antes e depois.

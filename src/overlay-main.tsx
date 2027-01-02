@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import './styles/base.css';
 import './styles/overlay.css';
 import { OverlayCanvas } from './components/OverlayCanvas';
-import { subscribeOverlaySync } from './lib/tauriBridge';
+import { Pointer, type Point } from './components/Pointer';
+import { subscribeOverlaySync, subscribePointer } from './lib/tauriBridge';
 import type { OverlayAnnotation } from './types/opendive';
 
 function OverlayApp() {
@@ -12,6 +13,12 @@ function OverlayApp() {
     width: window.innerWidth || 1440,
     height: window.innerHeight || 900,
   }));
+
+  const [pointer, setPointer] = useState<Point | null>(null);
+  useEffect(() => {
+    const listening = subscribePointer(setPointer);
+    return () => void listening.then((end) => end());
+  }, []);
 
   useEffect(() => {
     const onResize = () => {
@@ -46,11 +53,14 @@ function OverlayApp() {
   }, []);
 
   return (
-    <OverlayCanvas
-      annotations={annotations}
-      sourceWidth={viewport.width}
-      sourceHeight={viewport.height}
-    />
+    <>
+      <OverlayCanvas
+        annotations={annotations}
+        sourceWidth={viewport.width}
+        sourceHeight={viewport.height}
+      />
+      <Pointer at={pointer} />
+    </>
   );
 }
 

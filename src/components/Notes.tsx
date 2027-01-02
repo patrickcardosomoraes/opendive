@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { exchangesOf, hasContent, noteText, splitDetail, stepText, type Exchange } from '../lib/notes';
-import { fixTargetFor, type Conversation, type FixTarget, type StepItem } from '../lib/session';
+import { appName, fixTargetFor, type Conversation, type FixTarget, type StepItem } from '../lib/session';
 import { IconCheck, IconClose } from './Icons';
 
 const FIX_LABEL: Record<FixTarget, string> = {
@@ -67,9 +67,11 @@ interface OpenNoteProps {
   onFold?: () => void;
   onFix: (target: FixTarget) => void;
   onRetry: (request: string) => void;
+  /** Só a última tarefa sabe qual app trazer para a frente. */
+  onShow?: () => void;
 }
 
-function OpenNote({ exchange: e, onClose, onFold, onFix, onRetry }: OpenNoteProps) {
+function OpenNote({ exchange: e, onClose, onFold, onFix, onRetry, onShow }: OpenNoteProps) {
   const [whole, setWhole] = useState(false);
   const [showSteps, setShowSteps] = useState(false);
   const { title, body } = noteText(e);
@@ -128,6 +130,11 @@ function OpenNote({ exchange: e, onClose, onFold, onFix, onRetry }: OpenNoteProp
             {FIX_LABEL[fix]}
           </button>
         )}
+        {onShow && e.place && !e.live && (
+          <button type="button" className="link" onClick={onShow}>
+            Ver {appName(e.place)}
+          </button>
+        )}
         {e.problem?.status === 'error' && !fix && e.request && !e.live && (
           <button type="button" className="link" onClick={() => onRetry(e.request)}>
             Tentar de novo
@@ -171,9 +178,10 @@ interface NotesProps {
   onClearMarks: () => void;
   onFix: (target: FixTarget) => void;
   onRetry: (request: string) => void;
+  onShow: () => void;
 }
 
-export function Notes({ chat, hasMarks, onClose, onClearMarks, onFix, onRetry }: NotesProps) {
+export function Notes({ chat, hasMarks, onClose, onClearMarks, onFix, onRetry, onShow }: NotesProps) {
   // A pessoa abre e recolhe à vontade. Sem escolha dela, só a do pedido atual fica aberta.
   const [chosen, setChosen] = useState<Record<string, 'open' | 'folded'>>({});
   const all = exchangesOf(chat);
@@ -206,6 +214,7 @@ export function Notes({ chat, hasMarks, onClose, onClearMarks, onFix, onRetry }:
             onFold={e.id !== newest ? () => setChosen({ ...chosen, [e.id]: 'folded' }) : undefined}
             onFix={onFix}
             onRetry={onRetry}
+            onShow={e.id === newest ? onShow : undefined}
           />
         ) : (
           <FoldedNote

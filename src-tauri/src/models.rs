@@ -134,6 +134,12 @@ pub struct AppConfig {
     pub safety: SafetyPolicy,
     #[serde(default)]
     pub jev: JevSettings,
+    /// Tasks go on behind what the person is using, with their mouse and keyboard free.
+    #[serde(default = "yes")]
+    pub behind: bool,
+    /// The little arrow that shows where a task behind is acting.
+    #[serde(default = "yes")]
+    pub pointer: bool,
 }
 
 /// The helper that only picks the next button. Off until the person turns it on.
@@ -218,6 +224,8 @@ impl Default for AppConfig {
             providers: default_providers(),
             safety: SafetyPolicy::default(),
             jev: JevSettings::default(),
+            behind: true,
+            pointer: true,
         }
     }
 }
@@ -387,6 +395,9 @@ pub struct UiElement {
     pub role: String,
     pub title: String,
     pub value: Option<String>,
+    /// A box or an option, on or off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
     pub bounds: Rect,
 }
 
@@ -431,6 +442,9 @@ pub struct ScreenContext {
     /// The window being worked on, or the panel that came down over it.
     #[serde(default)]
     pub work_frame: Option<Rect>,
+    /// This app is behind what the person is using.
+    #[serde(default)]
+    pub behind: bool,
     pub screenshot_base64: Option<String>,
     pub screenshot_mime: Option<String>,
 }
@@ -585,6 +599,9 @@ pub struct ApprovalRequest {
     pub app: String,
     pub object: Option<String>,
     pub asked_on_screen: Option<String>,
+    /// The action was allowed, and the app only takes it in front: this asks for the screen.
+    #[serde(default)]
+    pub needs_screen: bool,
     pub action_summary: String,
     pub action: AgentAction,
 }
@@ -640,6 +657,19 @@ pub enum SessionEvent {
         /// So the bar can step aside.
         #[serde(skip_serializing_if = "Option::is_none")]
         work_frame: Option<Rect>,
+        /// The person has the screen, and this goes on behind it.
+        #[serde(default)]
+        behind: bool,
+    },
+    /// Where a task behind is about to act. Nothing is drawn over a window that covers it.
+    Pointing {
+        x: f64,
+        y: f64,
+        in_sight: bool,
+    },
+    /// The task ended in an app that is not in front.
+    WorkedBehind {
+        app: String,
     },
     /// The model's sentence, sent again each time it grows.
     Saying {

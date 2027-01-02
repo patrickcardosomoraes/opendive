@@ -36,6 +36,32 @@ define_class!(
     }
 );
 
+define_class!(
+    // SAFETY: adds no state of its own, and only answers questions that AppKit asks about a window.
+    #[unsafe(super(NSPanel))]
+    #[name = "OpenDiveArrow"]
+    pub(super) struct ArrowPanel;
+
+    impl ArrowPanel {
+        /// The arrow is only looked at. With the keyboard, it would take letters from the person.
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+
+        /// Next to an edge, part of its window is outside of the screen. Pushed back in, it would point at the wrong place.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain_frame(&self, frame: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            frame
+        }
+    }
+);
+
 /// False when this macOS does not allow it, and then the bar goes on as a common window.
 ///
 /// # Safety

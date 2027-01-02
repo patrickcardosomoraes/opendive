@@ -50,6 +50,7 @@ const request = (action: AgentAction): ApprovalRequest => ({
 const lines = (c: Conversation) =>
   c.items.map((i) => {
     if (i.kind === 'step') return `passo ${i.state}`;
+    if (i.kind === 'place') return `em ${i.app}`;
     return i.kind === 'answer' ? `resposta: ${i.answer.headline}` : `${i.kind}: ${i.text}`;
   });
 

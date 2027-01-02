@@ -71,6 +71,10 @@ export interface AppConfig {
   providers: ProviderProfile[];
   safety: SafetyPolicy;
   jev: JevSettings;
+  /** As tarefas seguem atrás do que a pessoa está usando. */
+  behind: boolean;
+  /** A setinha que mostra onde uma tarefa de trás está agindo. */
+  pointer: boolean;
 }
 
 /** O ajudante que só escolhe o próximo botão. Desligado até a pessoa ligar. */
@@ -181,6 +185,8 @@ export interface ApprovalRequest {
   app: string;
   object: string | null;
   askedOnScreen: string | null;
+  /** A ação já pode ser feita, mas o app só a aceita na frente: o pedido é da tela. */
+  needsScreen?: boolean;
   actionSummary: string;
   action: AgentAction;
 }
@@ -243,7 +249,11 @@ export type SessionEvent =
       picture_withheld?: boolean;
       /** A janela em que o OpenDive está trabalhando, para a barra sair da frente. */
       work_frame?: { x: number; y: number; width: number; height: number };
+      /** A tela está com a pessoa, e a tarefa segue atrás. */
+      behind?: boolean;
     }
+  /** A tarefa terminou em um app que não está na frente. */
+  | { kind: 'worked_behind'; app: string }
   | {
       kind: 'planned';
       step: number;

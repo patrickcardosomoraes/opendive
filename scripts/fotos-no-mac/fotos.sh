@@ -86,7 +86,7 @@ for look in claro escuro; do
   tem "Escrevi" "a nota conta:"
   mao texts "$(pgrep -x TextEdit)" | grep -qF "Teste da versão, com ação" && certo "os acentos chegaram certos ao Editor de Texto" || errado "os acentos não chegaram certos"
   presas="$(mao held)"; [ -z "$presas" ] && certo "nenhuma tecla ficou presa depois do atalho" || errado "ficou presa: $presas"
-  aviso
+  aviso Safari
   mao click "$X" "$Y"; sleep 0.6
   mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 1.2; foto "$look-8-fechando"
   sleep 2.8; foto "$look-8-autorizacao"
@@ -95,13 +95,13 @@ for look in claro escuro; do
   read -r x y w h <<< "$(acha "Agora não")"
   [ -n "${x:-}" ] && { mao click $((x + w / 2)) $((y + h / 2)); sleep 1.5; }
   [ -z "$(acha "Agora não")" ] && certo "o não vale com o mouse" || errado "o cartão continua na tela"
-  segue TextEdit "depois do não"
-  aviso
+  segue Safari "depois do não"
+  aviso Safari
   mao click "$X" "$Y"; sleep 0.6
   mao type "Feche sem salvar"; sleep 0.3; mao key 36; sleep 3
   aperta "Clicar"; for _ in $(seq 1 12); do sleep 0.5; [ -n "$(acha "Fechei")" ] && break; done; foto "$look-9-fechado"
   tem "Fechei" "o sim vale na primeira vez:"
-  segue TextEdit "depois do sim"
+  segue Safari "depois do sim"
   fecha
   killall -9 TextEdit 2>/dev/null; sleep 0.5
 done
@@ -128,13 +128,13 @@ done
 echo "== com o Organizador Visual ligado"
 aparencia false
 defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 2
-abre "" palco
+abre "" palco; DONO="$(frente)"
 mao click "$X" "$Y"; sleep 0.8
 mao type "Abra o Editor de Texto e escreva num documento novo: Teste da versão, com ação."; sleep 0.3; mao key 36
 for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Escrevi")" ] && break; done
 foto "palco-1-escreveu"; tem "Escrevi" "escreveu (volta $t):"
 aviso
-mao click "$X" "$Y"; sleep 0.8; segue TextEdit "barra aberta"
+mao click "$X" "$Y"; sleep 0.8; segue "$DONO" "barra aberta"
 mao type "Feche o documento Sem Título do Editor de Texto sem salvar"; sleep 0.3; mao key 36
 for t in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.7; [ -n "$(acha "Agora não")" ] && break; done
 foto "palco-2-autorizacao"; echo "  cartão na volta $t"

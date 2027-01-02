@@ -27,6 +27,8 @@ const DEFAULT_BROWSER_CONFIG: AppConfig = {
   globalShortcut: 'CommandOrControl+Shift+Space',
   voiceLanguage: 'pt-BR',
   jev: { enabled: false, hasApiKey: false },
+  behind: true,
+  pointer: true,
   providers: [
     {
       id: 'claude-code-sub',
@@ -626,6 +628,18 @@ export async function subscribeOverlaySync(
     );
   }
   return () => {};
+}
+
+/** Onde a setinha do OpenDive deve estar. Vazio quando ela some. */
+export async function subscribePointer(handler: (at: { x: number; y: number } | null) => void): Promise<UnlistenFn> {
+  return isTauriRuntime()
+    ? listen<{ x: number; y: number; turn: number } | null>('opendive://pointer', (e) => handler(e.payload))
+    : () => {};
+}
+
+/** Traz para a frente o app em que a última tarefa trabalhou. */
+export async function showLastApp(): Promise<void> {
+  if (isTauriRuntime()) await invoke('show_last_app');
 }
 
 /** O motor trouxe a barra de volta para uma tela. */

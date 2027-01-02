@@ -61,6 +61,24 @@ export function GeneralSettings({
         />
       </div>
       <div className="group">
+        <h3>Enquanto você usa o Mac</h3>
+        <Switch
+          id="behind"
+          title="Trabalhar em segundo plano"
+          detail="Ele age no app do pedido sem tirar o seu da frente. O seu mouse e o que você copiou ficam como estão."
+          checked={config.behind}
+          onChange={(behind) => onSave({ ...config, behind })}
+        />
+        <Switch
+          id="pointer"
+          title="Mostrar a setinha do OpenDive"
+          detail="Ela aponta onde ele está agindo e some quando a janela está coberta."
+          checked={config.behind && config.pointer}
+          disabled={!config.behind}
+          onChange={(pointer) => onSave({ ...config, pointer })}
+        />
+      </div>
+      <div className="group">
         <h3>Atalhos</h3>
         <SettingRow title="Chamar o OpenDive" detail="De qualquer app.">
           <kbd>⌘⇧Espaço</kbd>
