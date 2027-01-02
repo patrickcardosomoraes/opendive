@@ -96,10 +96,15 @@ case "drag":
   }
   pause(0.15); mouse(.leftMouseUp, n(4), n(5))
 case "type":
+  // Como num teclado: cada letra tem a sua tecla. Com o mesmo número em todas, duas letras parecem uma só apertada.
+  let teclas: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
+    "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, ",": 43, "n": 45, "m": 46, ".": 47, " ": 49]
+  let real = ProcessInfo.processInfo.environment["OD_MAO"] != nil
+  if let t = ProcessInfo.processInfo.environment["OD_HORA"] { let f = fopen(t, "a")!; fputs(String(format: "%.3f %@\n", Date().timeIntervalSince1970, a[2]), f); fclose(f) }
   for c in a[2] {
     let units = Array(String(c).utf16)
     for down in [true, false] {
-      let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+      let e = CGEvent(keyboardEventSource: nil, virtualKey: real ? teclas[c] ?? 50 : 0, keyDown: down)
       e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
       e?.post(tap: .cghidEventTap)
     }

@@ -338,7 +338,7 @@ pub async fn write(pid: i32, text: String, press_enter: bool, last: Option<(f64,
                 '\n' => send(pid, RETURN, None, CGEventFlags::empty())?,
                 '\r' => {}
                 '\t' => send(pid, 48, None, CGEventFlags::empty())?,
-                _ => send(pid, 0, Some(&letter.to_string()), CGEventFlags::empty())?,
+                _ => send(pid, if std::env::var_os("OD_TECLA").is_some() { 255 } else { 0 }, Some(&letter.to_string()), CGEventFlags::empty())?,
             }
             tokio::time::sleep(Duration::from_millis(4)).await;
         }
