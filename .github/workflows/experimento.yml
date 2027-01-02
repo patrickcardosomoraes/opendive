@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        prova: [nat1, nat2, nat3, vazio1, vazio2]
+        prova: [velho, novo1, novo2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -32,4 +32,4 @@ jobs:
           ditto $A "$RUNNER_TEMP/OpenDive.app"
       - run: |
           nohup ./scripts/fotos-no-mac/vigia.sh "$RUNNER_TEMP/fotos" >/dev/null 2>&1 &
-          ./scripts/fotos-no-mac/letras.sh "$RUNNER_TEMP/OpenDive.app" "$RUNNER_TEMP/fotos" ${{ matrix.prova }} 2>&1
+          ./scripts/fotos-no-mac/devolve.sh "$RUNNER_TEMP/OpenDive.app" "$RUNNER_TEMP/fotos" ${{ matrix.prova }} 2>&1

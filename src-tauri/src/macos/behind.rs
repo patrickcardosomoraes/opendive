@@ -41,12 +41,6 @@ const RETURN: CGKeyCode = 36;
 const PAGE_UP: CGKeyCode = 116;
 const PAGE_DOWN: CGKeyCode = 121;
 
-/// Experimento: só momentos e nomes de apps.
-pub(super) fn diga(what: &str) {
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-    eprintln!("ESCUTA {at:.3} {what}");
-}
-
 // MARK: one app
 
 fn app_of(pid: i32) -> Element {
@@ -180,7 +174,6 @@ fn until(wait: Duration, done: impl Fn() -> bool) -> bool {
 /// Chrome and the apps made with Electron are the other way around: the click shows the field as in use, but the
 /// letters do not reach it.
 fn enter(field: &Element, in_page: bool) -> bool {
-    diga("campo");
     let by_chromium = field.attribute("ChromeAXNodeId").is_some();
     if in_page && !by_chromium {
         return (0..2).any(|_| perform(field, "AXPress") && until(Duration::from_millis(1200), || has_focus(field)));
@@ -338,7 +331,7 @@ pub async fn write(pid: i32, text: String, press_enter: bool, last: Option<(f64,
                 '\n' => send(pid, RETURN, None, CGEventFlags::empty())?,
                 '\r' => {}
                 '\t' => send(pid, 48, None, CGEventFlags::empty())?,
-                _ => send(pid, if std::env::var_os("OD_TECLA").is_some() { 255 } else { 0 }, Some(&letter.to_string()), CGEventFlags::empty())?,
+                _ => send(pid, 0, Some(&letter.to_string()), CGEventFlags::empty())?,
             }
             tokio::time::sleep(Duration::from_millis(4)).await;
         }
@@ -556,6 +549,8 @@ pub struct Place {
     person: Option<i32>,
     /// The person let this app use the screen.
     pub lent: bool,
+    /// The task is over and the screen it used is on its way back to the person.
+    going_back: bool,
     /// Until when the app may still come forward because of what was done in it.
     watch_until: Instant,
     ending: Option<Instant>,
@@ -604,12 +599,21 @@ const ON_THE_RIGHT: u16 = 54;
 const HARDWARE: i32 = 1;
 const MOUSE_DOWN: u32 = 1;
 
+fn since_a_click() -> f64 {
+    // SAFETY: a question to macOS, with constants that it defines.
+    unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, MOUSE_DOWN) }
+}
+
+fn ending(spot: &Spot) -> bool {
+    spot.lock().unwrap().as_ref().is_some_and(|place| place.ending.is_some())
+}
+
 /// A click on that app, near the edge where the Dock lives, or ⌘ for ⌘Tab.
 fn person_went_to(pid: i32, command_at: Option<Instant>) -> bool {
     if command_at.is_some_and(|at| at.elapsed() < Duration::from_millis(900)) {
         return true;
     }
-    if unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, MOUSE_DOWN) } > 0.8 {
+    if since_a_click() > 0.8 {
         return false;
     }
     let Some(at) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
@@ -630,9 +634,6 @@ fn person_went_to(pid: i32, command_at: Option<Instant>) -> bool {
 ///
 /// Only looks at where a key is going, and lets go of it. Nothing that is typed is read or kept.
 fn keep_the_keys(spot: Spot) -> Option<Watching> {
-    if std::env::var_os("OD_SEM_ESCUTA").is_some() {
-        return None;
-    }
     let own = i64::from(std::process::id());
     let (ready, is_ready) = std::sync::mpsc::channel::<bool>();
     let over = Arc::new(AtomicBool::new(false));
@@ -644,15 +645,8 @@ fn keep_the_keys(spot: Spot) -> Option<Watching> {
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::Default,
             vec![CGEventType::KeyDown, CGEventType::KeyUp],
-            move |_, kind, event| {
-                if !matches!(kind, CGEventType::KeyDown | CGEventType::KeyUp) {
-                    eprintln!("ESCUTA desligada pelo macOS: {:?}", kind as u32);
-                }
+            move |_, _, event| {
                 let goes_to = event.get_integer_value_field(EventField::EVENT_TARGET_UNIX_PROCESS_ID) as i32;
-                static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-                if LAST.swap(goes_to, Ordering::SeqCst) != goes_to {
-                    diga(&format!("teclas vão para {} ({goes_to})", name_of(goes_to).unwrap_or_default()));
-                }
                 let person = match spot.lock().unwrap().as_ref() {
                     Some(p) if !p.lent && p.target == goes_to && p.watch_until > Instant::now() => p.person,
                     _ => None,
@@ -664,7 +658,6 @@ fn keep_the_keys(spot: Spot) -> Option<Watching> {
                     return None;
                 }
                 event.post_to_pid(person);
-                eprintln!("ESCUTA mandou uma tecla de {goes_to} para {person}");
                 event.set_type(CGEventType::Null);
                 None
             },
@@ -698,6 +691,7 @@ pub fn start(spot: &Spot) {
         target,
         person: front().filter(|pid| *pid != own).or(Some(target)),
         lent: false,
+        going_back: false,
         watch_until: Instant::now(),
         ending: None,
         field: None,
@@ -726,6 +720,7 @@ async fn keep_in_front(spot: Spot, own: i32) {
             let mut guard = spot.lock().unwrap();
             let Some(place) = guard.as_mut() else { return };
             if now != place.target {
+                place.going_back = false;
                 // Only the person changes apps while the screen is lent, and then it is theirs again.
                 if place.lent && person_went_to(now, command_at) {
                     place.lent = false;
@@ -736,6 +731,15 @@ async fn keep_in_front(spot: Spot, own: i32) {
                 None
             } else if place.lent || place.person == Some(now) {
                 None
+            } else if let Some(over) = place.ending.filter(|_| place.going_back) {
+                // An open menu can hold the app in front for a moment. Only a click or ⌘Tab from now on is a choice to stay.
+                if command_at.is_some_and(|at| at > over) || since_a_click() < over.elapsed().as_secs_f64() {
+                    place.going_back = false;
+                    place.person = Some(now);
+                    None
+                } else {
+                    place.person
+                }
             } else if place.watch_until > Instant::now() && !person_went_to(now, command_at) {
                 place.person
             } else {
@@ -745,7 +749,7 @@ async fn keep_in_front(spot: Spot, own: i32) {
         };
         if let Some(person) = back.filter(|pid| is_running(*pid)) {
             bring(person);
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            tokio::time::sleep(Duration::from_millis(if ending(&spot) { 200 } else { 60 })).await;
         }
     }
     let mut guard = spot.lock().unwrap();
@@ -762,6 +766,7 @@ pub fn end(spot: &Spot) -> Option<i32> {
         place.ending = Some(Instant::now());
         let back = place.lent.then_some(place.person).flatten().filter(|pid| *pid != place.target);
         place.lent = false;
+        place.going_back = back.is_some() && std::env::var_os("OD_VELHO").is_none();
         place.watch_until = Instant::now() + Duration::from_millis(1500);
         (place.target, back)
     };

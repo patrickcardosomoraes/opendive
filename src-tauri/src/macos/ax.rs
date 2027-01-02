@@ -97,7 +97,6 @@ const ELECTRON: &str = "AXManualAccessibility";
 static ASKED: Mutex<Vec<(i32, Instant)>> = Mutex::new(Vec::new());
 
 fn ask_for_pages(pid: i32, how: &str, again: bool) {
-    super::behind::diga(&format!("pede a página a {pid} de novo={again}"));
     let mut asked = ASKED.lock().unwrap();
     match asked.iter_mut().find(|(p, _)| *p == pid) {
         Some((_, at)) if again && at.elapsed() > ASK_AGAIN => *at = Instant::now(),

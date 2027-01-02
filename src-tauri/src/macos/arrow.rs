@@ -78,14 +78,14 @@ fn picture(png: &[u8], x: f64, y: f64, width: f64, height: f64) -> Option<Retain
 
 /// Puts the tip at this point, counted from the top left of the main screen. It never takes the keyboard.
 pub fn place(x: f64, y: f64) {
-    if std::env::var_os("OD_VAZIO").is_some() { return; }
     ARROW.with_borrow(|arrow| {
-        let Some(Arrow { panel, .. }) = arrow else { return };
+        let Some(Arrow { panel, wave }) = arrow else { return };
+        // The wave belongs to the button it is leaving.
+        wave.removeAllAnimations();
         let height = CGDisplay::main().bounds().size.height;
         panel.setFrameOrigin(NSPoint::new(x - TIP, height - y + TIP - BOX));
         if !panel.isVisible() {
             panel.orderFrontRegardless();
-            super::behind::diga("mostra a setinha");
         }
         panel.setAlphaValue(1.0);
     });
